@@ -1,10 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
+import { RouteNormalizer } from '../packages/routing/src/arbitration/routeNormalizer';
 import { defaultTokenService } from '../packages/tokens/src';
 import { defaultChainRegistry } from '../packages/chains/src';
 import { ExecutionPlanBuilder, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
+import { BroadcastAuthorizationGate } from '../packages/execution/src/security/broadcastAuthorizationGate';
 import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
+import { ethers } from 'ethers';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const RECIPIENT_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
@@ -252,6 +255,68 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
       assert.equal(quote.isExecutable, false);
       assert.equal(quote.unexecutableReason, 'INVALID_AMOUNT');
     });
+
+    it('1.17 Rejects non-positive expectedOutputAmount (0) fail-closed with INVALID_AMOUNT', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '0',
+        minOutputAmount: '0'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const quote = await provider.getQuote(createBaseRequest());
+
+      assert.ok(quote);
+      assert.equal(quote.isExecutable, false);
+      assert.equal(quote.unexecutableReason, 'INVALID_AMOUNT');
+    });
+
+    it('1.18 Rejects non-numeric, decimal, or negative amountInRaw by returning null safely', async () => {
+      const mockFetch = createMockResponse({});
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+
+      // Non-numeric string
+      const quote1 = await provider.getQuote(createBaseRequest({ amountInRaw: 'not_a_number' }));
+      assert.equal(quote1, null);
+
+      // Decimal amount string
+      const quote2 = await provider.getQuote(createBaseRequest({ amountInRaw: '100.50' }));
+      assert.equal(quote2, null);
+
+      // Negative amount string
+      const quote3 = await provider.getQuote(createBaseRequest({ amountInRaw: '-1000' }));
+      assert.equal(quote3, null);
+
+      // Zero amount string
+      const quote4 = await provider.getQuote(createBaseRequest({ amountInRaw: '0' }));
+      assert.equal(quote4, null);
+    });
+
+    it('1.19 Rejects out-of-range (> UINT256_MAX) amountInRaw by returning null safely', async () => {
+      const mockFetch = createMockResponse({});
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const outOfRange = ((1n << 256n) + 1n).toString();
+      const quote = await provider.getQuote(createBaseRequest({ amountInRaw: outOfRange }));
+      assert.equal(quote, null);
+    });
+
+    it('1.20 Rejects invalid token precision (decimals < 0, > 36, or non-integer) safely', async () => {
+      const mockFetch = createMockResponse({});
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+
+      // Negative decimals
+      const badTokenNeg = { ...usdcArb, decimals: -1 };
+      const quote1 = await provider.getQuote(createBaseRequest({ tokenIn: badTokenNeg }));
+      assert.equal(quote1, null);
+
+      // Excessive decimals (> 36)
+      const badTokenHigh = { ...usdcArb, decimals: 37 };
+      const quote2 = await provider.getQuote(createBaseRequest({ tokenIn: badTokenHigh }));
+      assert.equal(quote2, null);
+
+      // Non-integer decimals
+      const badTokenFloat = { ...usdcArb, decimals: 18.5 };
+      const quote3 = await provider.getQuote(createBaseRequest({ tokenIn: badTokenFloat }));
+      assert.equal(quote3, null);
+    });
   });
 
   // =========================================================================
@@ -453,6 +518,50 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
       assert.equal(quote.destinationAmountRaw, '999500000000000000');
       assert.equal(quote.minDestinationAmountRaw, '994502500000000000');
     });
+
+    it('2.15 Rejects provider minOutputAmount that is non-positive (0) fail-closed with INVALID_AMOUNT', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1000000000',
+        minOutputAmount: '0'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const quote = await provider.getQuote(createBaseRequest());
+
+      assert.ok(quote);
+      assert.equal(quote.isExecutable, false);
+      assert.equal(quote.unexecutableReason, 'INVALID_AMOUNT');
+    });
+
+    it('2.16 Resolved minimum destination amount is non-positive fails closed with INVALID_AMOUNT', async () => {
+      // 1 wei output with 50% slippage produces 0 wei minimum
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1',
+        minOutputAmount: undefined
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const quote = await provider.getQuote(createBaseRequest({ slippageTolerancePercent: 50.0 }));
+
+      assert.ok(quote);
+      assert.equal(quote.isExecutable, false);
+      assert.equal(quote.unexecutableReason, 'INVALID_AMOUNT');
+    });
+
+    it('2.17 Strict executability requires destinationAmountRaw > 0 and minDestinationAmountRaw > 0 and min <= expected', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1000000000',
+        minOutputAmount: '995000000'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const quote = await provider.getQuote(createBaseRequest());
+
+      assert.ok(quote);
+      assert.equal(quote.isExecutable, true);
+      const dstBig = BigInt(quote.destinationAmountRaw);
+      const minDstBig = BigInt(quote.minDestinationAmountRaw);
+      assert.ok(dstBig > 0n);
+      assert.ok(minDstBig > 0n);
+      assert.ok(minDstBig <= dstBig);
+    });
   });
 
   // =========================================================================
@@ -523,6 +632,167 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
       (sealedPlan as any).minimumAmountOutRaw = '950000000'; // loosened bound
 
       assert.throws(() => assertPlanIntegrity(sealedPlan), /INTEGRITY_BREACH/);
+    });
+
+    it('3.3 RouteNormalizer preserves quote destinationAmountRaw and minDestinationAmountRaw as expectedOutputRaw and minimumOutputRaw', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1000000000',
+        minOutputAmount: '997500000'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const req = createBaseRequest({ slippageTolerancePercent: 0.25 });
+      const quote = await provider.getQuote(req);
+      assert.ok(quote);
+
+      const normalized = RouteNormalizer.normalizeQuote(quote, req);
+      assert.equal(normalized.expectedOutputRaw, '1000000000');
+      assert.equal(normalized.minimumOutputRaw, '997500000');
+      assert.equal(normalized.isExecutable, true);
+    });
+
+    it('3.4 ExecutionPlanBuilder preserves normalized route expectedOutputRaw and minimumOutputRaw', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1000000000',
+        minOutputAmount: '997500000'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const req = createBaseRequest({ slippageTolerancePercent: 0.25 });
+      const quote = await provider.getQuote(req);
+      assert.ok(quote);
+
+      const normalized = RouteNormalizer.normalizeQuote(quote, req);
+      const plan = ExecutionPlanBuilder.buildPlanFromNormalizedRoute({
+        normalizedRoute: normalized,
+        request: req
+      });
+
+      assert.equal(plan.expectedAmountOutRaw, '1000000000');
+      assert.equal(plan.minimumAmountOutRaw, '997500000');
+      assert.equal(plan.isExecutable, true);
+
+      const sealed = sealPlan(plan);
+      assert.doesNotThrow(() => assertPlanIntegrity(sealed));
+    });
+
+    it('3.5 BroadcastAuthorizationGate locks in minimum output and calldata hash, rejecting tampered calldata', async () => {
+      const mockFetch = createMockResponse({
+        expectedOutputAmount: '1000000000',
+        minOutputAmount: '999000000'
+      });
+      const provider = new AcrossProvider({ apiKey: MOCK_API_KEY, integratorId: MOCK_INTEGRATOR_ID, fetchFn: mockFetch });
+      const quote = await provider.getQuote(createBaseRequest({ slippageTolerancePercent: 0.1 }));
+      assert.ok(quote);
+
+      const spokePoolInterface = new ethers.Interface([
+        'function depositV3(address depositor, address recipient, address inputToken, address outputToken, uint256 inputAmount, uint256 outputAmount, uint256 destinationChainId, address exclusiveRelayer, uint32 quoteTimestamp, uint32 fillDeadline, uint32 exclusivityDeadline, bytes calldata message) external payable'
+      ]);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const originalCalldata = spokePoolInterface.encodeFunctionData('depositV3', [
+        USER_ADDR,
+        RECIPIENT_ADDR,
+        usdcArb.address,
+        usdcBase.address,
+        BigInt('1000000000'),
+        BigInt(quote.minDestinationAmountRaw), // 999,000,000
+        8453,
+        ethers.ZeroAddress,
+        nowSec,
+        nowSec + 1800,
+        0,
+        '0x'
+      ]);
+
+      const auth = BroadcastAuthorizationGate.issueAuthorization({
+        sourceChainId: 42161,
+        destinationChainId: 8453,
+        signerAddress: USER_ADDR,
+        recipientAddress: RECIPIENT_ADDR,
+        sourceToken: usdcArb.address,
+        destinationToken: usdcBase.address,
+        sourceSpokePool: SPOKE_POOL_ARB,
+        destinationSpokePool: SPOKE_POOL_ARB,
+        inputAmountRaw: '1000000000',
+        quotedOutputAmountRaw: quote.destinationAmountRaw,
+        minimumOutputAmountRaw: quote.minDestinationAmountRaw,
+        quoteTimestamp: nowSec,
+        quoteExpiry: Date.now() + 300000,
+        routeId: 'route-auth-test',
+        calldata: originalCalldata,
+        simulationStatus: 'SUCCESS',
+        simulationClassification: 'SIMULATION_PASS',
+        gasReadiness: 'READY',
+        balanceReadiness: 'SUFFICIENT',
+        allowanceReadiness: 'SUFFICIENT',
+        authorizedBy: 'OPERATOR_CEREMONY'
+      });
+
+      // Verify original succeeds
+      const verifyRes = BroadcastAuthorizationGate.verifyAuthorization(auth, {
+        sourceChainId: 42161,
+        destinationChainId: 8453,
+        signerAddress: USER_ADDR,
+        recipientAddress: RECIPIENT_ADDR,
+        sourceToken: usdcArb.address,
+        destinationToken: usdcBase.address,
+        sourceSpokePool: SPOKE_POOL_ARB,
+        inputAmountRaw: '1000000000',
+        calldata: originalCalldata,
+        currentChainTimestamp: nowSec
+      });
+      assert.equal(verifyRes.authorized, true);
+
+      // Attempt to tamper with calldata (loosened minimum output in calldata: 900,000,000)
+      const tamperedCalldata = spokePoolInterface.encodeFunctionData('depositV3', [
+        USER_ADDR,
+        RECIPIENT_ADDR,
+        usdcArb.address,
+        usdcBase.address,
+        BigInt('1000000000'),
+        BigInt('900000000'), // tampered
+        8453,
+        ethers.ZeroAddress,
+        nowSec,
+        nowSec + 1800,
+        0,
+        '0x'
+      ]);
+
+      assert.throws(() => {
+        BroadcastAuthorizationGate.verifyAuthorization(auth, {
+          sourceChainId: 42161,
+          destinationChainId: 8453,
+          signerAddress: USER_ADDR,
+          recipientAddress: RECIPIENT_ADDR,
+          sourceToken: usdcArb.address,
+          destinationToken: usdcBase.address,
+          sourceSpokePool: SPOKE_POOL_ARB,
+          inputAmountRaw: '1000000000',
+          calldata: tamperedCalldata,
+          currentChainTimestamp: nowSec
+        });
+      }, /CALLDATA_HASH_MISMATCH/);
+    });
+
+    it('3.6 Pre-broadcast readiness evaluation remains strictly blocked without operator broadcast authorization', () => {
+      const state = BroadcastAuthorizationGate.evaluateReadinessState({
+        signerConfigured: true,
+        signerAddress: USER_ADDR,
+        nativeBalanceSufficient: true,
+        usdcBalanceSufficient: true,
+        allowanceSufficient: true,
+        sourceRpcHealthy: true,
+        destinationRpcHealthy: true,
+        routeSupported: true,
+        quoteValid: true,
+        quoteExpired: false,
+        simulationExecution: 'SUCCESS',
+        simulationClassification: 'SIMULATION_PASS'
+      });
+
+      assert.equal(state.authorized, false);
+      assert.equal(state.state, 'BROADCAST_AUTHORIZATION_REQUIRED');
+      assert.match(state.reason, /Explicit operator authorization required before broadcast/);
     });
   });
 });

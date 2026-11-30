@@ -273,6 +273,10 @@ const KNOWN_BINANCE_SYMBOLS = new Set([
     'TIA', 'PENDLE', 'MKR', 'CRV', 'LDO', 'RAY', 'PYTH', 'ARB', 'OP', 'FTM',
     'STX', 'ORDI', 'GRT', 'SNX', 'BLUR', 'GMX', 'TON', 'HBAR', 'XLM', 'USDC'
 ]);
+export interface MarketDataServiceOptions {
+    fetchFn?: typeof fetch;
+    timeoutMs?: number;
+}
 export class MarketDataService {
     private static instance: MarketDataService;
     private cache: Map<string, LiveMarketData> = new Map();
@@ -286,13 +290,17 @@ export class MarketDataService {
     private storeUpdateCallbacks: Set<StoreTickCallback> = new Set();
     private pairListeners: Set<PairListener> = new Set();
     private trackedTokens: Token[] = DEFAULT_TOKENS;
+    private fetchFn: typeof fetch;
+    private timeoutMs: number;
     public static getInstance(): MarketDataService {
         if (!MarketDataService.instance) {
             MarketDataService.instance = new MarketDataService();
         }
         return MarketDataService.instance;
     }
-    constructor() {
+    constructor(options?: MarketDataServiceOptions) {
+        this.fetchFn = options?.fetchFn || fetch;
+        this.timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 8000;
         DEFAULT_TOKENS.forEach((t) => {
             const key = this.getKey(t.chainId, t.address);
             const sym = t.symbol.toUpperCase();
@@ -372,19 +380,23 @@ export class MarketDataService {
             }
             const idsParam = cgIdsArray.join(',');
             const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(idsParam)}&vs_currencies=usd&include_24hr_vol=true&include_24hr_change=true`;
-            const response = await fetch(url, {
+            const response = await this.fetchFn(url, {
                 headers: { Accept: 'application/json' },
-                signal: AbortSignal.timeout(8000)
+                signal: AbortSignal.timeout(this.timeoutMs)
             });
             if (!response.ok) {
                 throw new Error(`CoinGecko HTTP ${response.status}: ${response.statusText}`);
             }
             const data = await response.json();
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new Error('Malformed CoinGecko response payload');
+            }
+            let validTokenUpdates = 0;
             Object.entries(data).forEach(([cgId, info]: [
                 string,
                 any
             ]) => {
-                if (info && typeof info.usd === 'number' && info.usd > 0) {
+                if (info && typeof info.usd === 'number' && Number.isFinite(info.usd) && info.usd > 0) {
                     const matchingTokens = idToTokensMap.get(cgId) || [];
                     matchingTokens.forEach((t) => {
                         const sym = t.symbol.toUpperCase();
@@ -394,8 +406,8 @@ export class MarketDataService {
                         const liveData: LiveMarketData = {
                             symbol: sym,
                             priceUSD: info.usd,
-                            change24hUSD: typeof info.usd_24h_change === 'number' ? Number(info.usd_24h_change.toFixed(2)) : 0,
-                            volume24hUSD: typeof info.usd_24h_vol === 'number' ? Math.round(info.usd_24h_vol) : 0,
+                            change24hUSD: typeof info.usd_24h_change === 'number' && Number.isFinite(info.usd_24h_change) ? Number(info.usd_24h_change.toFixed(2)) : 0,
+                            volume24hUSD: typeof info.usd_24h_vol === 'number' && Number.isFinite(info.usd_24h_vol) && info.usd_24h_vol >= 0 ? Math.round(info.usd_24h_vol) : 0,
                             marketCapUSD: cap,
                             lastUpdated: now,
                             isLive: true,
@@ -405,9 +417,13 @@ export class MarketDataService {
                         this.cache.set(key, liveData);
                         this.cache.set(sym.toLowerCase(), liveData);
                         this.notifyStoreListeners(t.chainId, t.address, liveData);
+                        validTokenUpdates++;
                     });
                 }
             });
+            if (validTokenUpdates === 0) {
+                throw new Error('CoinGecko returned no valid positive token prices');
+            }
             this.lastFetchTime = now;
             this.lastError = null;
             this.overallStatus = 'LIVE';
@@ -448,8 +464,8 @@ export class MarketDataService {
         }
     }
     private async executeFetchBinanceFallback(tokens: Token[]): Promise<void> {
-        const res = await fetch('https://api.binance.com/api/v3/ticker/24hr', {
-            signal: AbortSignal.timeout(12000)
+        const res = await this.fetchFn('https://api.binance.com/api/v3/ticker/24hr', {
+            signal: AbortSignal.timeout(this.timeoutMs)
         });
         if (!res.ok) {
             throw new Error(`Binance HTTP ${res.status}: ${res.statusText}`);
@@ -462,6 +478,9 @@ export class MarketDataService {
             highPrice?: string;
             lowPrice?: string;
         }> = await res.json();
+        if (!Array.isArray(tickers)) {
+            throw new Error('Malformed Binance ticker response payload');
+        }
         const tickerMap = new Map<string, {
             price: number;
             change: number;
@@ -471,24 +490,35 @@ export class MarketDataService {
         }>();
         let usdcUsdtRate = 1.0;
         tickers.forEach((item) => {
+            if (!item || typeof item.symbol !== 'string') {
+                return;
+            }
             if (item.symbol === 'USDCUSDT') {
                 const p = parseFloat(item.lastPrice);
-                if (p > 0)
+                if (Number.isFinite(p) && p > 0)
                     usdcUsdtRate = p;
             }
             if (item.symbol.endsWith('USDT')) {
                 const base = item.symbol.replace(/USDT$/, '');
-                tickerMap.set(base, {
-                    price: parseFloat(item.lastPrice) || 0,
-                    change: parseFloat(item.priceChangePercent) || 0,
-                    volume: parseFloat(item.quoteVolume) || 0,
-                    high: parseFloat(item.highPrice || '0') || 0,
-                    low: parseFloat(item.lowPrice || '0') || 0
-                });
+                const parsedPrice = parseFloat(item.lastPrice);
+                if (Number.isFinite(parsedPrice) && parsedPrice > 0) {
+                    const parsedChange = parseFloat(item.priceChangePercent);
+                    const parsedVolume = parseFloat(item.quoteVolume);
+                    const parsedHigh = parseFloat(item.highPrice || '0');
+                    const parsedLow = parseFloat(item.lowPrice || '0');
+                    tickerMap.set(base, {
+                        price: parsedPrice,
+                        change: Number.isFinite(parsedChange) ? parsedChange : 0,
+                        volume: Number.isFinite(parsedVolume) && parsedVolume >= 0 ? parsedVolume : 0,
+                        high: Number.isFinite(parsedHigh) && parsedHigh > 0 ? parsedHigh : 0,
+                        low: Number.isFinite(parsedLow) && parsedLow > 0 ? parsedLow : 0
+                    });
+                }
             }
         });
         const derivedUsdtPrice = usdcUsdtRate > 0 ? Number((1 / usdcUsdtRate).toFixed(6)) : 1.0;
         const now = Date.now();
+        let validUpdates = 0;
         tokens.forEach((t) => {
             const sym = t.symbol.toUpperCase();
             const baseSymbol = this.resolveSymbol(sym);
@@ -497,14 +527,14 @@ export class MarketDataService {
             let volume = 0;
             let high = 0;
             let low = 0;
-            if (sym === 'USDT') {
+            if (sym === 'USDT' && tickerMap.size > 0) {
                 price = derivedUsdtPrice;
                 change = 0;
                 volume = tickerMap.get('USDC')?.volume || 0;
             }
             else {
                 const ticker = tickerMap.get(baseSymbol);
-                if (ticker && ticker.price > 0) {
+                if (ticker && Number.isFinite(ticker.price) && ticker.price > 0) {
                     price = ticker.price;
                     change = ticker.change;
                     volume = ticker.volume;
@@ -512,7 +542,7 @@ export class MarketDataService {
                     low = ticker.low || 0;
                 }
             }
-            if (price !== null && price > 0) {
+            if (price !== null && Number.isFinite(price) && price > 0) {
                 const key = this.getKey(t.chainId, t.address);
                 const supply = VERIFIED_CIRCULATING_SUPPLY[sym] || VERIFIED_CIRCULATING_SUPPLY[baseSymbol] || null;
                 const cap = supply ? price * supply : null;
@@ -534,8 +564,12 @@ export class MarketDataService {
                 if (baseSymbol)
                     this.cache.set(baseSymbol.toLowerCase(), liveData);
                 this.notifyStoreListeners(t.chainId, t.address, liveData);
+                validUpdates++;
             }
         });
+        if (validUpdates === 0) {
+            throw new Error('Binance returned no valid positive token prices');
+        }
     }
     public startGlobalWebSocket(tokens: Token[] = this.trackedTokens): void {
         this.trackedTokens = tokens;
@@ -766,7 +800,7 @@ export class MarketDataService {
         try {
             if (!pair.isCrossRate) {
                 const url = `https://api.binance.com/api/v3/klines?symbol=${pair.binanceSymbol}&interval=${interval}&limit=${limit}`;
-                const res = await fetch(url);
+                const res = await this.fetchFn(url, { signal: AbortSignal.timeout(this.timeoutMs) });
                 if (res.ok) {
                     const rawData: any[][] = await res.json();
                     if (Array.isArray(rawData) && rawData.length > 0) {
@@ -796,8 +830,8 @@ export class MarketDataService {
             }
             else {
                 const [resBase, resQuote] = await Promise.all([
-                    fetch(`https://api.binance.com/api/v3/klines?symbol=${pair.baseSymbol}USDT&interval=${interval}&limit=${limit}`),
-                    fetch(`https://api.binance.com/api/v3/klines?symbol=${pair.quoteSymbol}USDT&interval=${interval}&limit=${limit}`)
+                    this.fetchFn(`https://api.binance.com/api/v3/klines?symbol=${pair.baseSymbol}USDT&interval=${interval}&limit=${limit}`, { signal: AbortSignal.timeout(this.timeoutMs) }),
+                    this.fetchFn(`https://api.binance.com/api/v3/klines?symbol=${pair.quoteSymbol}USDT&interval=${interval}&limit=${limit}`, { signal: AbortSignal.timeout(this.timeoutMs) })
                 ]);
                 if (resBase.ok && resQuote.ok) {
                     const baseData: any[][] = await resBase.json();
@@ -839,7 +873,7 @@ export class MarketDataService {
         const pair = this.getPairConfig(symbolIn, symbolOut);
         try {
             if (!pair.isCrossRate) {
-                const res = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.binanceSymbol}`);
+                const res = await this.fetchFn(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.binanceSymbol}`, { signal: AbortSignal.timeout(this.timeoutMs) });
                 if (res.ok) {
                     const data = await res.json();
                     let price = parseFloat(data.lastPrice);
@@ -859,8 +893,8 @@ export class MarketDataService {
             }
             else {
                 const [resBase, resQuote] = await Promise.all([
-                    fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.baseSymbol}USDT`),
-                    fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.quoteSymbol}USDT`)
+                    this.fetchFn(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.baseSymbol}USDT`, { signal: AbortSignal.timeout(this.timeoutMs) }),
+                    this.fetchFn(`https://api.binance.com/api/v3/ticker/24hr?symbol=${pair.quoteSymbol}USDT`, { signal: AbortSignal.timeout(this.timeoutMs) })
                 ]);
                 if (resBase.ok && resQuote.ok) {
                     const b = await resBase.json();

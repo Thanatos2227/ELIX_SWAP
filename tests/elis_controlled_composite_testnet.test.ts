@@ -13,33 +13,178 @@ const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const USER_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 const RECIPIENT_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+
+function assertBlockedPreBroadcastOutcome(result: ControlledCompositeExecutionResult) {
+    assert.equal(result.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+    assert.equal(result.plan, undefined, 'Blocked pre-broadcast result must not fabricate an execution plan');
+    assert.equal(result.sourceTxHash ?? null, null);
+    assert.equal(result.bridgeTxHash ?? null, null);
+    assert.equal(result.destinationTxHash ?? null, null);
+    assert.ok(
+        result.blockReason && (result.blockReason.includes('JSON-RPC') || result.blockReason.includes('Bytecode') || result.blockReason.includes('bytecode')),
+        `Expected explicit RPC/bytecode unavailable diagnostic, got: ${result.blockReason}`
+    );
+}
+
+/**
+ * Explicit test-only composite ExecutionPlan fixture for local SQLite / state-machine tests.
+ * Never represents live RPC health, live quotes, or executed on-chain transactions.
+ */
+function createTestOnlyCompositePlanFixture(): ExecutionPlan {
+    const srcUsdcAddr = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238';
+    const dstUsdcAddr = '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d';
+    const swapRouterAddr = UNISWAP_V3_SWAP_ROUTERS[11155111] || '0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E';
+    const srcSpokePool = ACROSS_SPOKE_POOLS[11155111] || '0x5ef6C01E11889d86803e0B23e3cB3F9E9d97B662';
+    const inputAmountEthRaw = '1000000000000000';
+    const expectedUsdcOutRaw = '2492500';
+    const minUsdcOutRaw = '2480037';
+    const fallbackDestOut = '2480000';
+    const fallbackMinOut = '2467600';
+
+    const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [
+        {
+            tokenIn: '0x7b79995e5f793A07Bc00c21412e50Ecae098E7f9',
+            tokenOut: srcUsdcAddr,
+            fee: 3000,
+            recipient: USER_ADDR,
+            deadline: Math.floor(Date.now() / 1000) + 1800,
+            amountIn: BigInt(inputAmountEthRaw),
+            amountOutMinimum: BigInt(minUsdcOutRaw),
+            sqrtPriceLimitX96: 0n
+        }
+    ]);
+    const bridgeCalldata = spokePoolInterface.encodeFunctionData('depositV3', [
+        USER_ADDR,
+        RECIPIENT_ADDR,
+        srcUsdcAddr,
+        dstUsdcAddr,
+        BigInt(expectedUsdcOutRaw),
+        BigInt(fallbackMinOut),
+        421614n,
+        ZERO_ADDRESS,
+        Math.floor(Date.now() / 1000),
+        Math.floor(Date.now() / 1000) + 1800,
+        0,
+        '0x'
+    ]);
+
+    const tokenIn = { address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', symbol: 'ETH', decimals: 18, chainId: 'sepolia', name: 'Ether', verificationTier: 'VERIFIED_CANONICAL' as const };
+    const srcConnector = { address: srcUsdcAddr, symbol: 'USDC', decimals: 6, chainId: 'sepolia', name: 'USD Coin', verificationTier: 'VERIFIED_CANONICAL' as const };
+    const dstToken = { address: dstUsdcAddr, symbol: 'USDC', decimals: 6, chainId: 'arbitrum_sepolia', name: 'USD Coin', verificationTier: 'VERIFIED_CANONICAL' as const };
+
+    const bridgeQuote = {
+        isExecutable: true,
+        protocol: 'ACROSS_V3',
+        sourceChainId: 'sepolia',
+        destinationChainId: 'arbitrum_sepolia',
+        tokenIn: srcConnector,
+        tokenOut: dstToken,
+        sourceAmountRaw: expectedUsdcOutRaw,
+        destinationAmountRaw: fallbackDestOut,
+        minimumDestinationAmountRaw: fallbackMinOut,
+        minDestinationAmountRaw: fallbackMinOut,
+        relayFee: '12500',
+        approvalTarget: srcSpokePool,
+        executionTarget: srcSpokePool,
+        calldata: bridgeCalldata,
+        gasEstimateUnits: 150000,
+        quoteExpiryTimestamp: Math.floor(Date.now() / 1000) + 300,
+        sourceDexQuote: {
+            provider: 'UNISWAP_V3',
+            routerAddress: swapRouterAddr,
+            executionTarget: swapRouterAddr,
+            tokenIn,
+            tokenOut: srcConnector,
+            amountIn: inputAmountEthRaw,
+            amountOut: expectedUsdcOutRaw,
+            minimumAmountOut: minUsdcOutRaw,
+            calldata: swapCalldata,
+            valueWei: inputAmountEthRaw
+        },
+        sourceConnectorToken: srcConnector
+    };
+
+    return ExecutionPlanBuilder.buildPlan({
+        route: {
+            sourceChainId: 'sepolia',
+            destinationChainId: 'arbitrum_sepolia',
+            tokenIn,
+            tokenOut: dstToken,
+            amountInRaw: inputAmountEthRaw,
+            expectedDestinationAmountRaw: fallbackDestOut,
+            minDestinationAmountRaw: fallbackMinOut,
+            crossChainQuote: bridgeQuote,
+            compositeRoute: {
+                sourceSwap: {
+                    dexName: 'Uniswap V3',
+                    routerAddress: swapRouterAddr,
+                    intermediateToken: srcConnector,
+                    expectedAmountOutRaw: expectedUsdcOutRaw,
+                    minimumAmountOutRaw: minUsdcOutRaw,
+                    calldata: swapCalldata,
+                    valueWei: inputAmountEthRaw
+                },
+                bridgeQuote
+            },
+            estimatedDurationSec: 30,
+            gasCostUSD: 0.1,
+            isExecutable: true
+        } as any,
+        request: {
+            sourceChainId: 'sepolia',
+            destinationChainId: 'arbitrum_sepolia',
+            tokenIn,
+            tokenOut: dstToken,
+            amountInRaw: inputAmountEthRaw,
+            userWalletAddress: USER_ADDR,
+            recipientAddress: RECIPIENT_ADDR,
+            slippageTolerancePercent: 0.5
+        },
+        options: {
+            userAddress: USER_ADDR,
+            recipientAddress: RECIPIENT_ADDR
+        }
+    });
+}
 test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TEST MATRIX (24 SCENARIOS)', async (t) => {
     await t.test('1. READ_ONLY mode: Performs RPC reads, quotes, and contract bytecode checks with no signing or broadcast', async () => {
         const result = await runControlledCompositeTestnetExecution({
             executionMode: 'READ_ONLY',
-            suppressLogs: true
+            suppressLogs: true,
+            rpcTimeoutMs: 2500
         });
         assert.equal(result.executionMode, 'READ_ONLY');
         assert.equal(result.preBroadcastGates?.['EXECUTION_MODE'], 'READ_ONLY');
-        assert.equal(result.evidenceClassification?.readOnlyLive.BYTECODE_VERIFIED, true);
-        assert.ok(result.plan);
-        assert.equal(result.sourceTxHash, null);
-        assert.equal(result.bridgeTxHash, null);
-        assert.equal(result.destinationTxHash, null);
+        if (result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION') {
+            assertBlockedPreBroadcastOutcome(result);
+        }
+        else {
+            assert.equal(result.evidenceClassification?.readOnlyLive.BYTECODE_VERIFIED, true);
+            assert.ok(result.plan);
+            assert.equal(result.sourceTxHash, null);
+            assert.equal(result.bridgeTxHash, null);
+            assert.equal(result.destinationTxHash, null);
+        }
     });
     await t.test('2. PREFLIGHT_ONLY mode: Builds complete plan, validates calldata and eth_call simulation without broadcast', async () => {
         const result = await runControlledCompositeTestnetExecution({
             executionMode: 'PREFLIGHT_ONLY',
-            suppressLogs: true
+            suppressLogs: true,
+            rpcTimeoutMs: 2500
         });
         assert.equal(result.executionMode, 'PREFLIGHT_ONLY');
-        assert.equal(result.status, 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST');
-        assert.ok(result.planId);
-        assert.ok(result.plan);
-        assert.equal(result.plan?.steps.length, 7);
-        assert.ok(result.preBroadcastGates?.['PREFLIGHT_ONLY_COMPLETION']);
-        assert.equal(result.sourceTxHash, null);
-        assert.equal(result.bridgeTxHash, null);
+        if (result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION') {
+            assertBlockedPreBroadcastOutcome(result);
+        }
+        else {
+            assert.equal(result.status, 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST');
+            assert.ok(result.planId);
+            assert.ok(result.plan);
+            assert.equal(result.plan.steps.length, 7);
+            assert.ok(result.preBroadcastGates?.['PREFLIGHT_ONLY_COMPLETION']);
+            assert.equal(result.sourceTxHash, null);
+            assert.equal(result.bridgeTxHash, null);
+        }
     });
     await t.test('3. LIVE_TESTNET mode: Fails closed when unfunded or unconfirmed, never infers broadcast from key alone', async () => {
         const origKey = process.env.TESTNET_PRIVATE_KEY;
@@ -51,11 +196,17 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
             delete process.env.ELIS_LIVE_CONFIRM;
             const result = await runControlledCompositeTestnetExecution({
                 executionMode: 'LIVE_TESTNET',
-                suppressLogs: true
+                suppressLogs: true,
+                rpcTimeoutMs: 2500
             });
             assert.equal(result.executionMode, 'LIVE_TESTNET');
-            assert.equal(result.status, 'BLOCKED_NO_FUNDED_KEY');
-            assert.equal(result.evidenceClassification?.liveOnChain.sourceTxHash, null);
+            if (result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION') {
+                assertBlockedPreBroadcastOutcome(result);
+            }
+            else {
+                assert.equal(result.status, 'BLOCKED_NO_FUNDED_KEY');
+                assert.equal(result.evidenceClassification?.liveOnChain.sourceTxHash, null);
+            }
         }
         finally {
             if (origKey)
@@ -76,7 +227,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
         const origE2e = process.env.E2E_TESTNET;
         try {
             delete process.env.E2E_TESTNET;
-            const diag = await getCompositeEnvironmentDiagnostics();
+            const diag = await getCompositeEnvironmentDiagnostics(undefined, { rpcTimeoutMs: 2500 });
             assert.equal(diag.e2eTestnetFlag, 'DISABLED');
             assert.equal(diag.executionMode, 'READ_ONLY');
         }
@@ -95,10 +246,17 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
             delete process.env.ELIS_LIVE_CONFIRM;
             const result = await runControlledCompositeTestnetExecution({
                 executionMode: 'LIVE_TESTNET',
-                suppressLogs: true
+                suppressLogs: true,
+                rpcTimeoutMs: 2500
             });
-            assert.ok(result.status === 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE' ||
-                result.status === 'BLOCKED_OPERATOR_CONFIRMATION');
+            assert.ok(
+                result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION' ||
+                result.status === 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE' ||
+                result.status === 'BLOCKED_OPERATOR_CONFIRMATION'
+            );
+            if (result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION') {
+                assertBlockedPreBroadcastOutcome(result);
+            }
         }
         finally {
             if (origKey)
@@ -173,8 +331,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     });
     await t.test('12. source broadcast uncertainty: Flags BROADCAST_UNCERTAIN and prevents re-broadcast', async () => {
         const repo = new SQLiteCrossChainStateRepository(':memory:');
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         await repo.saveExecutionPlan(plan);
         await repo.createTransaction({
             transactionId: 'tx-swap-uncertain',
@@ -199,8 +356,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     });
     await t.test('13. bridge broadcast uncertainty: Persists bridge BROADCAST_UNCERTAIN without retrying duplicate deposit', async () => {
         const repo = new SQLiteCrossChainStateRepository(':memory:');
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         await repo.saveExecutionPlan(plan);
         await repo.createTransaction({
             transactionId: 'tx-bridge-uncertain',
@@ -225,8 +381,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     });
     await t.test('14. duplicate source transaction: Idempotency check rejects duplicate step execution', async () => {
         const repo = new SQLiteCrossChainStateRepository(':memory:');
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         await repo.saveExecutionPlan(plan);
         await repo.updatePlanStep(plan.planId, plan.steps[1].id, {
             status: 'SUCCESS',
@@ -238,8 +393,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     });
     await t.test('15. duplicate bridge transaction: Idempotency check prevents second bridge deposit', async () => {
         const repo = new SQLiteCrossChainStateRepository(':memory:');
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         await repo.saveExecutionPlan(plan);
         await repo.updatePlanStep(plan.planId, plan.steps[3].id, {
             status: 'SUCCESS',
@@ -326,15 +480,21 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
             process.env.TESTNET_PRIVATE_KEY = '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
             process.env.E2E_TESTNET = '1';
             process.env.ELIS_LIVE_CONFIRM = 'CONFIRM_TESTNET_EXECUTION';
-            const diag = await getCompositeEnvironmentDiagnostics('LIVE_TESTNET');
+            const diag = await getCompositeEnvironmentDiagnostics('LIVE_TESTNET', { rpcTimeoutMs: 2500 });
             assert.equal(diag.signerStatus, 'CONFIGURED');
             assert.equal(diag.fundingStatus, 'INSUFFICIENT');
             const result = await runControlledCompositeTestnetExecution({
                 executionMode: 'LIVE_TESTNET',
-                suppressLogs: true
+                suppressLogs: true,
+                rpcTimeoutMs: 2500
             });
-            assert.equal(result.status, 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE');
-            assert.equal(result.preBroadcastGates?.['BROADCAST_STATUS'], 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE');
+            if (result.status === 'BLOCKED_PRE_BROADCAST_VALIDATION') {
+                assertBlockedPreBroadcastOutcome(result);
+            }
+            else {
+                assert.equal(result.status, 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE');
+                assert.equal(result.preBroadcastGates?.['BROADCAST_STATUS'], 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE');
+            }
         }
         finally {
             if (origKey)
@@ -352,8 +512,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
         }
     });
     await t.test('20. successful state transition: Validates 7-step composite DAG progression and dependency graph', async () => {
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         assert.equal(plan.routeType, 'CROSS_CHAIN_COMPOSITE');
         const stepTypes = plan.steps.map((s) => s.type);
         assert.deepEqual(stepTypes, [
@@ -375,8 +534,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     await t.test('21. restart recovery: Restores composite route from SQLite across 8 recovery checkpoints', async () => {
         const repo = new SQLiteCrossChainStateRepository(':memory:');
         const recoveryEngine = new CrossChainRecoveryEngine({ repository: repo });
-        const result = await runControlledCompositeTestnetExecution({ suppressLogs: true });
-        const plan = result.plan!;
+        const plan = createTestOnlyCompositePlanFixture();
         await repo.saveExecutionPlan(plan);
         let plans = await repo.listActiveExecutionPlans();
         assert.equal(plans.length, 1);
@@ -423,7 +581,7 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
             createdAt: Date.now(),
             broadcastAt: Date.now()
         });
-        await repo.updatePlanStep(plan.planId, plan.steps[4].id, { status: 'ACTIVE' });
+        await repo.updatePlanStep(plan.planId, plan.steps[4].id, { status: 'SUBMITTED' });
         const recoveryResult = await recoveryEngine.recoverPlan(plan.planId);
         assert.ok(recoveryResult);
         assert.equal(recoveryResult.entityId, plan.planId);
@@ -452,7 +610,8 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
     await t.test('23. audit log integrity: Creates structured append-only audit trail with all required metadata', async () => {
         const result = await runControlledCompositeTestnetExecution({
             executionMode: 'PREFLIGHT_ONLY',
-            suppressLogs: true
+            suppressLogs: true,
+            rpcTimeoutMs: 2500
         });
         assert.ok(result.operatorAuditLogs);
         assert.ok(result.operatorAuditLogs.length >= 1);

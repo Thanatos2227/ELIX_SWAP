@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 
 /**
  * ELIXSWAP — ZERO LEGACY RESIDUE AUDIT SUITE
@@ -52,6 +53,7 @@ export interface AuditFinding {
 export interface AuditReport {
   scannedFiles: number;
   scannedDirectories: number;
+  skippedIgnoredFiles: string[];
   totalFindings: number;
   pathFindings: AuditFinding[];
   contentFindings: AuditFinding[];
@@ -59,11 +61,63 @@ export interface AuditReport {
   timestamp: string;
 }
 
-export function runZeroResidueAudit(targetDir: string = REPO_ROOT): AuditReport {
+export interface ZeroResidueAuditOptions {
+  skipIgnoredMarkdown?: boolean;
+  ignoredFilesOverride?: Set<string>;
+}
+
+function getGitIgnoredMarkdownFiles(targetDir: string): Set<string> {
+  const ignored = new Set<string>();
+  try {
+    const out = execFileSync(
+      'git',
+      [
+        'ls-files',
+        '--others',
+        '--ignored',
+        '--exclude-standard',
+        '--',
+        '*.md',
+        ':!node_modules',
+        ':!**/node_modules',
+        ':!dist',
+        ':!**/dist',
+        ':!.next',
+        ':!**/.next',
+        ':!.turbo'
+      ],
+      {
+        cwd: targetDir,
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }
+    );
+    for (const rawLine of out.split(/\r?\n/)) {
+      const rel = rawLine.trim().replace(/\\/g, '/');
+      if (rel && rel.toLowerCase().endsWith('.md')) {
+        ignored.add(rel);
+      }
+    }
+  } catch {
+    // Non-git directory or git unavailable: do not skip any markdown files automatically.
+  }
+  return ignored;
+}
+
+export function runZeroResidueAudit(
+  targetDir: string = REPO_ROOT,
+  options?: ZeroResidueAuditOptions
+): AuditReport {
   const pathFindings: AuditFinding[] = [];
   const contentFindings: AuditFinding[] = [];
+  const skippedIgnoredFiles: string[] = [];
   let scannedFiles = 0;
   let scannedDirectories = 0;
+  const skipIgnoredMd = options?.skipIgnoredMarkdown !== false;
+  const gitIgnoredMd = skipIgnoredMd
+    ? (options?.ignoredFilesOverride || getGitIgnoredMarkdownFiles(targetDir))
+    : new Set<string>();
 
   function scan(dir: string) {
     let entries: fs.Dirent[] = [];
@@ -94,6 +148,11 @@ export function runZeroResidueAudit(targetDir: string = REPO_ROOT): AuditReport 
         scan(fullPath);
       } else {
         if (IGNORED_FILES.has(entry.name)) {
+          skippedIgnoredFiles.push(relPath);
+          continue;
+        }
+        if (skipIgnoredMd && entry.name.toLowerCase().endsWith('.md') && gitIgnoredMd.has(relPath)) {
+          skippedIgnoredFiles.push(relPath);
           continue;
         }
 
@@ -145,6 +204,7 @@ export function runZeroResidueAudit(targetDir: string = REPO_ROOT): AuditReport 
   return {
     scannedFiles,
     scannedDirectories,
+    skippedIgnoredFiles,
     totalFindings,
     pathFindings,
     contentFindings,
@@ -165,6 +225,7 @@ if (require.main === module || (typeof process !== 'undefined' && process.argv[1
 
   console.log(`Files Scanned:        ${report.scannedFiles}`);
   console.log(`Directories Scanned:  ${report.scannedDirectories}`);
+  console.log(`Skipped Ignored Docs: ${report.skippedIgnoredFiles.length}`);
   console.log(`Total Findings:       ${report.totalFindings}`);
   console.log(`Path Violations:      ${report.pathFindings.length}`);
   console.log(`Content Violations:   ${report.contentFindings.length}`);

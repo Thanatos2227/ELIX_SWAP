@@ -50,7 +50,3 @@ contract ElisCircuitBreaker {
         emergencyGuardian = newGuardian;
     }
 }
-
-
-
-}

@@ -51,7 +51,3 @@ contract ElisV1Factory {
         feeToSetter = _feeToSetter;
     }
 }
-
-
-
-}
