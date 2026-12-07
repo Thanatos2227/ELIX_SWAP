@@ -529,13 +529,13 @@ export async function runControlledCompositeTestnetExecution(options?: {
     const userAddress = diagnostics.signerAddress || '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
     const expectedUsdcOutRaw = '2492500';
     const minUsdcOutRaw = '2480037';
-    const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [
+    const sepoliaWeth9 = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14';
+    const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))', [
         {
-            tokenIn: '0x7b79995e5f793A07Bc00c21412e50Ecae098E7f9',
+            tokenIn: sepoliaWeth9,
             tokenOut: srcUsdcAddress,
             fee: 3000,
             recipient: userAddress,
-            deadline: Math.floor(Date.now() / 1000) + 1800,
             amountIn: BigInt(inputAmountEthRaw),
             amountOutMinimum: BigInt(minUsdcOutRaw),
             sqrtPriceLimitX96: 0n

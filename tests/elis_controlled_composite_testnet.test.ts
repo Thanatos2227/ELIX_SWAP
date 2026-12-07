@@ -37,13 +37,12 @@ function createTestOnlyCompositePlanFixture(): ExecutionPlan {
     const fallbackDestOut = '2480000';
     const fallbackMinOut = '2467600';
 
-    const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [
+    const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))', [
         {
-            tokenIn: '0x7b79995e5f793A07Bc00c21412e50Ecae098E7f9',
+            tokenIn: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14',
             tokenOut: srcUsdcAddr,
             fee: 3000,
             recipient: USER_ADDR,
-            deadline: Math.floor(Date.now() / 1000) + 1800,
             amountIn: BigInt(inputAmountEthRaw),
             amountOutMinimum: BigInt(minUsdcOutRaw),
             sqrtPriceLimitX96: 0n
@@ -625,5 +624,77 @@ test('ELIS — PHASE 0 / TASK 11: LIVE E2E EXECUTION GATE & OPERATOR CONTROL TES
         const delivered = balAfter - balBefore;
         assert.equal(delivered, 2415161n);
         assert.ok(delivered >= 2403085n);
+    });
+    await t.test('25. SwapRouter02 regression: Encodes 0x04e45aaf with canonical Sepolia WETH9 and preserves fail-closed source preflight', async () => {
+        let capturedTx: any = null;
+        let destroyCount = 0;
+        const okResult = await runControlledCompositeTestnetExecution({
+            executionMode: 'PREFLIGHT_ONLY',
+            suppressLogs: true,
+            rpcTimeoutMs: 500,
+            providerFactory: ({ chainKey }) => ({
+                async getBlockNumber() {
+                    return chainKey === 'sepolia' ? 12000000 : 330000000;
+                },
+                async getBalance() {
+                    return 0n;
+                },
+                async getCode() {
+                    return '0x6080604052';
+                },
+                async call(tx: any) {
+                    capturedTx = tx;
+                    return '0x0000000000000000000000000000000000000000000000000000000002cc08d3';
+                },
+                async estimateGas() {
+                    return 165000n;
+                },
+                async getTransactionReceipt() {
+                    return null;
+                },
+                destroy() {
+                    destroyCount++;
+                }
+            })
+        });
+
+        assert.equal(okResult.status, 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST');
+        assert.ok(capturedTx && typeof capturedTx.data === 'string');
+        assert.equal(capturedTx.data.slice(0, 10), '0x04e45aaf');
+        const [decodedParams] = swapRouterInterface.decodeFunctionData(
+            'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))',
+            capturedTx.data
+        );
+        assert.equal(decodedParams.tokenIn.toLowerCase(), '0xfff9976782d46cc05630d1f6ebab18b2324d6b14');
+        assert.equal(decodedParams.tokenOut.toLowerCase(), '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238');
+        assert.equal(destroyCount, 2);
+
+        const revertResult = await runControlledCompositeTestnetExecution({
+            executionMode: 'PREFLIGHT_ONLY',
+            suppressLogs: true,
+            rpcTimeoutMs: 500,
+            providerFactory: () => ({
+                async getBlockNumber() {
+                    return 12000000;
+                },
+                async getBalance() {
+                    return 0n;
+                },
+                async getCode() {
+                    return '0x6080604052';
+                },
+                async call() {
+                    throw new Error('execution reverted');
+                },
+                async estimateGas() {
+                    return 0n;
+                },
+                async getTransactionReceipt() {
+                    return null;
+                }
+            })
+        });
+        assert.equal(revertResult.status, 'BLOCKED_SOURCE_PREFLIGHT');
+        assert.match(revertResult.blockReason || '', /execution reverted/);
     });
 });
