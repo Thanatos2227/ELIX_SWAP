@@ -1,11 +1,11 @@
-import test, { describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ElisRouter, defaultElisRouter, RouteArbitrator, RouteNormalizer, RouteCapabilityFilter, CostNormalizer, RouteFreshnessValidator, ProviderHealthRegistry, defaultProviderHealthRegistry, defaultRouteSelectionTelemetry, CrossChainAggregator, defaultCrossChainAggregator } from '@elis/routing';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, ExecutionCoordinator } from '@elis/execution';
+import { ElisRouter, RouteArbitrator, RouteCapabilityFilter, CostNormalizer, RouteFreshnessValidator, ProviderHealthRegistry, defaultRouteSelectionTelemetry, CrossChainAggregator } from '@elis/routing';
+import { ExecutionPlanBuilder, ExecutionPlanValidator } from '@elis/execution';
 import { CrossChainProviderCapabilityMatrix } from '../packages/routing/src/crosschain/crossChainProviderCapabilityMatrix';
 import { DEFAULT_TOKENS } from '@elis/tokens';
 import { ZERO_ADDRESS, ExecutionUnavailableError } from '@elis/contracts';
-import { NormalizedRoute, QuoteRequest, CrossChainQuote, SwapRoute, Token } from '@elis/types';
+import { NormalizedRoute, QuoteRequest, Token } from '@elis/types';
 const POLYGON_USDC: Token = {
     chainId: 'polygon',
     address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
@@ -13,7 +13,8 @@ const POLYGON_USDC: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ARBITRUM_USDC: Token = {
     chainId: 'arbitrum',
@@ -22,7 +23,8 @@ const ARBITRUM_USDC: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ETHEREUM_USDC: Token = {
     chainId: 'ethereum',
@@ -31,7 +33,8 @@ const ETHEREUM_USDC: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ETHEREUM_WETH: Token = {
     chainId: 'ethereum',
@@ -40,7 +43,8 @@ const ETHEREUM_WETH: Token = {
     symbol: 'WETH',
     decimals: 18,
     isNative: false,
-    priceUSD: 3000.0
+    priceUSD: 3000.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const DEFAULT_USER = '0x1234567890123456789012345678901234567890';
 const DEFAULT_SPOKE_POOL = '0x9295ee1d8C5b022Be115A805381f71b5F4099740';

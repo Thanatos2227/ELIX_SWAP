@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { DexLiveCapabilityVerifier, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, DexAddressVerifier, DexSimulationPipeline, computeBoundedDexCapability, isCapabilityAtLeast, buildDexIdentityKey, parseDexIdentityKey, CANONICAL_DEX_DEFINITIONS } from '../packages/routing/src/dex/authoritative';
-import { defaultAuthoritativeNetworkRegistry, AuthoritativeNetworkRegistry, AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { defaultAuthoritativeTokenRegistry, AuthoritativeTokenRegistry } from '@elis/tokens';
+import { DexLiveCapabilityVerifier, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, DexAddressVerifier, DexSimulationPipeline, computeBoundedDexCapability, isCapabilityAtLeast, CANONICAL_DEX_DEFINITIONS } from '../packages/routing/src/dex/authoritative';
+import { defaultAuthoritativeNetworkRegistry, AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
+import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import { LiveDexVerificationError, LiveExecutionBlockedError, DexNetworkMismatchError } from '@elis/contracts';
-import type { LiveDexPathConfig, LiveDexVerificationMode, CapabilityLevel } from '@elis/types';
+import type { LiveDexPathConfig } from '@elis/types';
 import type { Provider } from 'ethers';
 class DeterministicPRNG {
     private state: number;
@@ -49,19 +49,19 @@ function createDeterministicTestProvider(overrides?: {
 }): Provider {
     return {
         getBlockNumber: async () => overrides?.blockNumber ?? 20500000,
-        call: async (tx: any) => {
+        call: async (_tx: any) => {
             if (overrides?.callShouldRevert) {
                 throw new Error(overrides.revertMessage || 'execution reverted: UniswapV3: STF');
             }
             return overrides?.callReturn ?? '0x0000000000000000000000000000000000000000000000000de0b6b3a7640000';
         },
-        estimateGas: async (tx: any) => {
+        estimateGas: async (_tx: any) => {
             if (overrides?.estimateGasShouldFail) {
                 throw new Error('gas estimation reverted');
             }
             return overrides?.estimateGasValue ?? 185000n;
         },
-        getCode: async (addr: string) => overrides?.bytecode ?? '0x608060405234801561001057600080fd5b50'
+        getCode: async (_addr: string) => overrides?.bytecode ?? '0x608060405234801561001057600080fd5b50'
     } as unknown as Provider;
 }
 const CANONICAL_USER_ADDRESS = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
@@ -111,15 +111,15 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         });
         it('1.6 Reject non-EVM network for EVM live verifier (fail closed with LiveDexVerificationError)', async () => {
             const badConfig = { ...CANONICAL_ETH_UNIV3_CONFIG, dexId: 'solana:raydium', networkId: 'solana' };
-            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && (err.code === 'NETWORK_VERIFICATION' || err.stage === 'NETWORK_VERIFICATION'));
+            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'NETWORK_VERIFICATION');
         });
         it('1.7 Reject network mismatch between DEX and target network', async () => {
             const badConfig = { ...CANONICAL_ETH_UNIV3_CONFIG, networkId: 'polygon' };
             await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof DexNetworkMismatchError);
         });
-        it('1.8 Network capability check enforces READ_ONLY_LIVE or higher for execution readiness', () => {
+        it('1.8 Network capability check enforces EXECUTION_AVAILABLE or higher for execution readiness', () => {
             const net = defaultAuthoritativeNetworkRegistry.getNetwork('ethereum')!;
-            assert.ok(isCapabilityAtLeast(net.capabilityLevel, 'READ_ONLY_LIVE'));
+            assert.ok(isCapabilityAtLeast(net.capabilityLevel, 'EXECUTION_AVAILABLE'));
         });
         it('1.9 Native asset is bound to ETH for Ethereum mainnet', () => {
             const net = defaultAuthoritativeNetworkRegistry.getNetwork('ethereum')!;
@@ -157,7 +157,8 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         });
         it('1.15 Enforce active network status for Ethereum mainnet', () => {
             const net = defaultAuthoritativeNetworkRegistry.getNetwork('ethereum')!;
-            assert.ok(net.status === 'ACTIVE' || net.status === 'SUPPORTED');
+            const statusStr: string = net.status;
+            assert.ok(statusStr === 'ACTIVE' || statusStr === 'SUPPORTED');
         });
         it('1.16 Network execution target verification matches router network', () => {
             const dex = defaultAuthoritativeDexRegistry.getDex('ethereum:uniswap-v3')!;
@@ -191,7 +192,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
             assert.strictEqual(res.status, 'RESOLVED_EXACT');
             assert.ok(res.token);
             assert.strictEqual(res.token.decimals, 18);
-            assert.strictEqual(res.token.address.toLowerCase(), '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2');
+            assert.strictEqual(res.token.address!.toLowerCase(), '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2');
         });
         it('2.2 Resolve canonical USDC on Ethereum (address, 6 decimals, ERC20)', () => {
             const res = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({
@@ -201,20 +202,20 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
             assert.strictEqual(res.status, 'RESOLVED_EXACT');
             assert.ok(res.token);
             assert.strictEqual(res.token.decimals, 6);
-            assert.strictEqual(res.token.address.toLowerCase(), '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48');
+            assert.strictEqual(res.token.address!.toLowerCase(), '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48');
         });
         it('2.3 Distinct token identity: Polygon USDC != Ethereum USDC', () => {
             const ethUSDC = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'USDC' });
             const polyUSDC = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'USDC' });
             assert.ok(ethUSDC.token && polyUSDC.token);
-            assert.notStrictEqual(ethUSDC.token.address.toLowerCase(), polyUSDC.token.address.toLowerCase());
+            assert.notStrictEqual(ethUSDC.token.address!.toLowerCase(), polyUSDC.token.address!.toLowerCase());
             assert.notStrictEqual(ethUSDC.token.tokenId, polyUSDC.token.tokenId);
         });
         it('2.4 Distinct token identity: Arbitrum USDC != Ethereum USDC', () => {
             const ethUSDC = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'USDC' });
             const arbUSDC = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'arbitrum', symbol: 'USDC' });
             if (arbUSDC.token) {
-                assert.notStrictEqual(ethUSDC.token!.address.toLowerCase(), arbUSDC.token.address.toLowerCase());
+                assert.notStrictEqual(ethUSDC.token!.address!.toLowerCase(), arbUSDC.token.address!.toLowerCase());
             }
         });
         it('2.5 Rejection of token resolution by bare symbol without network binding', () => {
@@ -244,7 +245,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 tokenOutSymbol: 'WETH',
                 tokenOutAddress: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
             };
-            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && (err.code === 'TOKEN_PARITY' || err.stage === 'TOKEN_PARITY'));
+            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'TOKEN_PARITY');
         });
         it('2.9 Exact integer unit scaling: 1 USDC = 1,000,000 raw units (6 decimals)', () => {
             const usdc = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'USDC' }).token!;
@@ -276,7 +277,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         });
         it('2.14 Rejection of unknown token symbol in verification path', async () => {
             const badConfig = { ...CANONICAL_ETH_UNIV3_CONFIG, tokenInSymbol: 'UNKNOWN_SCAM_TOKEN' };
-            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && (err.code === 'TOKEN_IN_VERIFICATION' || err.stage === 'TOKEN_IN_VERIFICATION'));
+            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'TOKEN_IN_VERIFICATION');
         });
         it('2.15 Token pair compatibility check passes for WETH/USDC on Uniswap V3 adapter', () => {
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('ethereum:uniswap-v3')!;
@@ -339,7 +340,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         it('3.5 Rejection of unregistered DEX ID in live verifier', async () => {
             const verifier = new DexLiveCapabilityVerifier();
             const badConfig = { ...CANONICAL_ETH_UNIV3_CONFIG, dexId: 'ethereum:non-existent-dex' };
-            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && (err.code === 'DEX_LOOKUP' || err.stage === 'DEX_LOOKUP'));
+            await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'DEX_LOOKUP');
         });
         it('3.6 Rejection of network mismatch between DEX and target network', async () => {
             const verifier = new DexLiveCapabilityVerifier();
@@ -440,7 +441,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 networkCapability: 'LIVE_VERIFIED',
                 tokenInCapability: 'LIVE_VERIFIED',
                 tokenOutCapability: 'LIVE_VERIFIED',
-                verificationStatus: 'UNKNOWN'
+                verificationStatus: 'UNVERIFIED'
             });
             assert.strictEqual(boundedCap, 'CONFIGURED');
             assert.strictEqual(isCapabilityAtLeast(boundedCap, 'EXECUTION_AVAILABLE'), false);
@@ -512,8 +513,7 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            quote.quoteTimestamp = testTime;
-            quote.expiration = testTime + 15000;
+            assert.ok(quote);
             await assert.rejects(async () => verifier.verifyLiveDexPath(CANONICAL_ETH_UNIV3_CONFIG, 'READ_ONLY_LIVE', {
                 quoteTimestamp: testTime,
                 currentTime: expiredTime
@@ -600,16 +600,16 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         });
         it('4.20 Quote price impact estimation & bounds check', async () => {
             const res = await verifier.verifyLiveDexPath(CANONICAL_ETH_UNIV3_CONFIG, 'READ_ONLY_LIVE');
-            assert.ok(res.evidence.quote!.priceImpact >= 0);
-            assert.ok(res.evidence.quote!.priceImpact <= 1.0);
+            assert.ok(res.evidence.quote!.priceImpact! >= 0);
+            assert.ok(res.evidence.quote!.priceImpact! <= 1.0);
         });
     });
     describe('Suite 5: Simulation, Security Gates & Live Readiness (20 Tests)', () => {
         const verifier = new DexLiveCapabilityVerifier();
         it('5.1 Task 40 10-step simulation pipeline passes for valid quote & transaction', async () => {
             const res = await verifier.verifyLiveDexPath(CANONICAL_ETH_UNIV3_CONFIG, 'READ_ONLY_LIVE');
-            assert.strictEqual(res.evidence.simulationChecks.isSuccess, true);
-            assert.strictEqual(res.evidence.simulationChecks.preflightPassed, true);
+            assert.strictEqual(res.evidence.simulationChecks!.isSuccess, true);
+            assert.strictEqual(res.evidence.simulationChecks!.preflightPassed, true);
         });
         it('5.2 Step 1 failure: rejects capability level below threshold', async () => {
             const badDexRegistry = new AuthoritativeDexRegistry();
@@ -634,8 +634,8 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 slippageToleranceBps: 50
             });
             (quote as any).networkId = 'polygon';
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 3);
         });
@@ -649,9 +649,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).calldata = '0x1234';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 4);
         });
@@ -665,9 +665,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).router = ROGUE_RECIPIENT_ADDRESS;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 5);
         });
@@ -681,9 +681,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).value = '1000000000000000000';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 6);
         });
@@ -697,9 +697,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).semanticHash = '0000000000000000000000000000000000000000000000000000000000000000';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 7);
         });
@@ -714,8 +714,8 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 slippageToleranceBps: 50
             });
             (quote as any).minimumAmountOut = 0n;
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
             assert.strictEqual(sim.failedStep?.stepNumber, 8);
         });
@@ -729,8 +729,8 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter, {
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter, {
                 userAddress: CANONICAL_USER_ADDRESS,
                 userNativeBalance: 1000n
             });
@@ -781,16 +781,12 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 seedFromAuthoritativeRegistry: false
             });
             badRpcRegistry.registerProvider({
+                ...defaultAuthoritativeRpcProviderRegistry.getProviders('ethereum')[0],
                 providerId: 'unhealthy-eth-rpc',
-                networkId: 'ethereum',
-                name: 'Unhealthy RPC',
-                endpointUrl: 'https://unhealthy.example.com',
-                tier: 'TIER_1_ENTERPRISE',
-                capabilities: ['HTTP_JSON_RPC'],
+                providerName: 'Unhealthy RPC',
+                endpoint: 'https://unhealthy.example.com',
                 healthState: 'UNHEALTHY',
-                supportedFeatures: [],
-                weight: 10,
-                rateLimits: { requestsPerSecond: 100, burstLimit: 200 }
+                priority: 10
             });
             const res = await verifier.verifyLiveDexPath(CANONICAL_ETH_UNIV3_CONFIG, 'READ_ONLY_LIVE', {
                 rpcRegistry: badRpcRegistry
@@ -853,7 +849,6 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
             await assert.rejects(async () => customVerifier.verifyLiveDexPath(attackConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'ROUTER_ADDRESS_VERIFICATION');
         });
         it('6.5 Fake pool address injection fails closed', async () => {
-            const attackConfig = { ...CANONICAL_ETH_UNIV3_CONFIG, feeTierBps: 99999 };
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('ethereum:uniswap-v3')!;
             const pool = await adapter.discoverPool(defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'WETH' }).token!, defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'USDC' }).token!, 99999);
             assert.strictEqual(pool.poolFound, false);
@@ -882,9 +877,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).calldata = tx.calldata.slice(0, -2) + 'ff';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.9 Altered recipient address in transaction fails closed', async () => {
@@ -897,9 +892,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS, ALTERNATIVE_RECIPIENT_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS, ALTERNATIVE_RECIPIENT_ADDRESS);
             (tx as any).recipient = ROGUE_RECIPIENT_ADDRESS;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.10 Altered amountIn parameter fails closed', async () => {
@@ -912,9 +907,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).amountIn = 2000000000000000000n;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.11 Altered amountOutMinimum parameter fails closed', async () => {
@@ -927,9 +922,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).amountOutMinimum = 0n;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.12 Altered chainId in transaction fails closed', async () => {
@@ -942,9 +937,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).chainId = 137;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.13 Altered transaction value (overpaying value on ERC20 swap) fails closed', async () => {
@@ -957,9 +952,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).value = '500000000000000000';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.14 Unauthorized target contract fails closed', async () => {
@@ -972,9 +967,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).router = ROGUE_RECIPIENT_ADDRESS;
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.15 Unauthorized token fails closed', async () => {
@@ -1002,16 +997,12 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 seedFromAuthoritativeRegistry: false
             });
             badRpcRegistry.registerProvider({
+                ...defaultAuthoritativeRpcProviderRegistry.getProviders('ethereum')[0],
                 providerId: 'lagging-provider',
-                networkId: 'ethereum',
-                name: 'Lagging RPC',
-                endpointUrl: 'https://lagging.example.com',
-                tier: 'TIER_1_ENTERPRISE',
-                capabilities: ['HTTP_JSON_RPC'],
+                providerName: 'Lagging RPC',
+                endpoint: 'https://lagging.example.com',
                 healthState: 'UNHEALTHY',
-                supportedFeatures: [],
-                weight: 10,
-                rateLimits: { requestsPerSecond: 100, burstLimit: 200 }
+                priority: 10
             });
             const res = await verifier.verifyLiveDexPath(CANONICAL_ETH_UNIV3_CONFIG, 'READ_ONLY_LIVE', {
                 rpcRegistry: badRpcRegistry
@@ -1049,9 +1040,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+            const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
             (tx as any).semanticHash = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
-            const sim = await DexSimulationPipeline.execute(tx, quote, adapter);
+            const sim = await DexSimulationPipeline.execute(tx, quote!, adapter);
             assert.strictEqual(sim.isAuthorized, false);
         });
         it('6.22 Capability downgrade attempt fails closed', () => {
@@ -1165,7 +1156,6 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
         it('8.1 Runs 4,000 deterministic fuzz iterations validating arithmetic, bounds & fail-closed invariants', async () => {
             const prng = new DeterministicPRNG(0x7a5c41);
             const iterations = 4000;
-            const verifier = new DexLiveCapabilityVerifier();
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('ethereum:uniswap-v3')!;
             const weth = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'WETH' }).token!;
             const usdc = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'ethereum', symbol: 'USDC' }).token!;
@@ -1185,14 +1175,14 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                         feeTierBps: feeTier / 100,
                         slippageToleranceBps: slippageBps
                     });
-                    assert.strictEqual(typeof quote.amountIn, 'bigint');
-                    assert.strictEqual(typeof quote.expectedAmountOut, 'bigint');
-                    assert.strictEqual(typeof quote.minimumAmountOut, 'bigint');
-                    assert.ok(quote.minimumAmountOut <= quote.expectedAmountOut);
-                    const expectedMin = (quote.expectedAmountOut * (10000n - BigInt(slippageBps))) / 10000n;
-                    assert.strictEqual(quote.minimumAmountOut, expectedMin);
-                    assert.ok(quote.expectedAmountOut > 0n);
-                    assert.ok(quote.minimumAmountOut > 0n);
+                    assert.strictEqual(typeof quote!.amountIn, 'bigint');
+                    assert.strictEqual(typeof quote!.expectedAmountOut, 'bigint');
+                    assert.strictEqual(typeof quote!.minimumAmountOut, 'bigint');
+                    assert.ok(quote!.minimumAmountOut <= quote!.expectedAmountOut);
+                    const expectedMin = (quote!.expectedAmountOut * (10000n - BigInt(slippageBps))) / 10000n;
+                    assert.strictEqual(quote!.minimumAmountOut, expectedMin);
+                    assert.ok(quote!.expectedAmountOut > 0n);
+                    assert.ok(quote!.minimumAmountOut > 0n);
                     validPasses++;
                 }
                 else {
@@ -1237,9 +1227,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                             feeTierBps: feeTier / 100,
                             slippageToleranceBps: slippageBps
                         });
-                        const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+                        const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
                         (tx as any).router = prng.nextAddress();
-                        const sim = await DexSimulationPipeline.execute(tx, quote, adapter, {
+                        const sim = await DexSimulationPipeline.execute(tx, quote!, adapter, {
                             userAddress: CANONICAL_USER_ADDRESS
                         });
                         assert.strictEqual(sim.isAuthorized, false);
@@ -1254,9 +1244,9 @@ describe('ELIS — PHASE 2 TASK 41: LIVE DEX / AMM CAPABILITY VERIFICATION & CON
                             feeTierBps: feeTier / 100,
                             slippageToleranceBps: slippageBps
                         });
-                        const tx = await adapter.buildSwapTransaction(quote, CANONICAL_USER_ADDRESS);
+                        const tx = await adapter.buildSwapTransaction(quote!, CANONICAL_USER_ADDRESS);
                         (tx as any).semanticHash = prng.nextHex(32).slice(2);
-                        const sim = await DexSimulationPipeline.execute(tx, quote, adapter, {
+                        const sim = await DexSimulationPipeline.execute(tx, quote!, adapter, {
                             userAddress: CANONICAL_USER_ADDRESS
                         });
                         assert.strictEqual(sim.isAuthorized, false);

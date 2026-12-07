@@ -5,14 +5,19 @@ import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { Interface } from 'ethers';
 import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateEvmAddress, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, RecipientMismatchError } from '@elis/contracts';
-import { defaultAcrossProvider, AcrossProvider } from '@elis/routing';
-import { ExecutionPlanBuilder, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, defaultEVMAdapter } from '@elis/execution';
+import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI } from '@elis/contracts';
+import { AcrossProvider } from '@elis/routing';
+import { ExecutionPlanBuilder, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '@elis/execution';
 import { QuoteRequest, PersistentIntent } from '@elis/types';
 import { runControlledTestnetExecution } from '../scripts/execute-controlled-testnet';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
+const LIVE_INTEGRATION_ENABLED = process.env.ELIS_LIVE_INTEGRATION_TESTS === '1' || process.env.LIVE_RPC_TESTS === '1';
 describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain Execution & Pre-Broadcast Safety Suite', () => {
-    test('1. Gate 1 & 2: Real Testnet JSON-RPC Health and Chain ID Verification', async () => {
+    test('1. Gate 1 & 2: Real Testnet JSON-RPC Health and Chain ID Verification', async (t) => {
+        if (!LIVE_INTEGRATION_ENABLED) {
+            t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Sepolia/Arbitrum Sepolia live RPC requires ELIS_LIVE_INTEGRATION_TESTS=1');
+            return;
+        }
         const sepoliaRpc = defaultChainRegistry.getHealthyRPC('sepolia');
         const arbSepoliaRpc = defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
         const [resSep, resArb] = await Promise.all([
@@ -29,16 +34,18 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
                 signal: AbortSignal.timeout(6000)
             })
         ]);
-        if (resSep.ok) {
-            const jSep = await resSep.json();
-            assert.equal(parseInt(jSep.result, 16), 11155111, 'Sepolia chain ID must be 11155111');
-        }
-        if (resArb.ok) {
-            const jArb = await resArb.json();
-            assert.equal(parseInt(jArb.result, 16), 421614, 'Arbitrum Sepolia chain ID must be 421614');
-        }
+        assert.ok(resSep.ok, 'Sepolia RPC HTTP response must succeed');
+        const jSep = await resSep.json();
+        assert.equal(parseInt(jSep.result, 16), 11155111, 'Sepolia chain ID must be 11155111');
+        assert.ok(resArb.ok, 'Arbitrum Sepolia RPC HTTP response must succeed');
+        const jArb = await resArb.json();
+        assert.equal(parseInt(jArb.result, 16), 421614, 'Arbitrum Sepolia chain ID must be 421614');
     });
-    test('2. Gate 3: Live On-Chain Contract Bytecode Verification (SpokePools & USDC)', async () => {
+    test('2. Gate 3: Live On-Chain Contract Bytecode Verification (SpokePools & USDC)', async (t) => {
+        if (!LIVE_INTEGRATION_ENABLED) {
+            t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Sepolia/Arbitrum Sepolia live bytecode verification requires ELIS_LIVE_INTEGRATION_TESTS=1');
+            return;
+        }
         const sepoliaRpc = defaultChainRegistry.getHealthyRPC('sepolia');
         const arbSepoliaRpc = defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
         const sepSpokePool = getAcrossSpokePool(11155111);
@@ -101,21 +108,23 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 11155111,
+                chainId: 'sepolia',
                 isNative: false,
-                priceUSD: 1.0
+                priceUSD: 1.0,
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             tokenOut: {
                 address: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d',
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 421614,
+                chainId: 'arbitrum_sepolia',
                 isNative: false,
-                priceUSD: 1.0
+                priceUSD: 1.0,
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             amountInRaw: '100000',
-            amountInFormatted: '0.1',
+            amountIn: '0.1',
             userWalletAddress: '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B',
             recipientAddress: '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B',
             slippageTolerancePercent: 0.5
@@ -156,21 +165,24 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 11155111,
+                chainId: 'sepolia',
                 isNative: false,
-                priceUSD: 1.0
+                priceUSD: 1.0,
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             tokenOut: {
                 address: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d',
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 421614,
+                chainId: 'arbitrum_sepolia',
                 isNative: false,
-                priceUSD: 1.0
+                priceUSD: 1.0,
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             amountInRaw: '100000',
-            amountInFormatted: '0.1',
+            amountIn: '0.1',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B',
             recipientAddress: '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B'
         };
@@ -197,14 +209,13 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
         const plan = ExecutionPlanBuilder.buildPlan({
             route: {
                 id: 'route-testnet-01',
-                protocol: 'ACROSS',
-                dexProtocol: 'ACROSS',
-                path: ['USDC', 'USDC'],
+                routeType: 'CROSS_CHAIN',
+                path: [quoteReq.tokenIn, quoteReq.tokenOut],
                 pools: [],
-                amountIn: '100000',
-                amountOut: quote.destinationAmountRaw,
-                priceImpactUSD: 0,
+                amountInRaw: '100000',
+                amountOutRaw: quote.destinationAmountRaw,
                 gasCostUSD: 0.1,
+                estimatedGasUnits: 200000n,
                 effectiveExecutionScore: 99,
                 hops: [],
                 crossChainQuote: quote
@@ -292,7 +303,11 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
         assert.equal(parsedAllowance, 100000n);
         assert.notEqual(parsedAllowance, BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'));
     });
-    test('8. Gate 9: Controlled Testnet Runner Fails Closed with BLOCKED_PRE_BROADCAST_VALIDATION when Unfunded', async () => {
+    test('8. Gate 9: Controlled Testnet Runner Fails Closed with BLOCKED_PRE_BROADCAST_VALIDATION when Unfunded', async (t) => {
+        if (!LIVE_INTEGRATION_ENABLED) {
+            t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Live testnet runner key gate requires ELIS_LIVE_INTEGRATION_TESTS=1 (deterministic gate covered in elis_controlled_testnet_rpc_lifecycle.test.ts)');
+            return;
+        }
         const prevKey = process.env.TESTNET_PRIVATE_KEY;
         const prevE2E = process.env.E2E_TESTNET;
         delete process.env.TESTNET_PRIVATE_KEY;
@@ -306,8 +321,12 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
         finally {
             if (prevKey)
                 process.env.TESTNET_PRIVATE_KEY = prevKey;
+            else
+                delete process.env.TESTNET_PRIVATE_KEY;
             if (prevE2E)
                 process.env.E2E_TESTNET = prevE2E;
+            else
+                delete process.env.E2E_TESTNET;
         }
     });
     test('9. Gate 10: SQLite State Persistence and Idempotency Verification for Testnet Intent', async () => {
@@ -398,7 +417,11 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
         assert.equal(results.length, 0);
     });
     describe('Task 7: Live Execution Environment & Evidence Integrity Gate (Tests A–M)', () => {
-        test('Test A: Missing private key returns BLOCKED_NO_FUNDED_KEY / BLOCKED_PRE_BROADCAST_VALIDATION', async () => {
+        test('Test A: Missing private key returns BLOCKED_NO_FUNDED_KEY / BLOCKED_PRE_BROADCAST_VALIDATION', async (t) => {
+            if (!LIVE_INTEGRATION_ENABLED) {
+                t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Live testnet runner key gate requires ELIS_LIVE_INTEGRATION_TESTS=1 (deterministic gate covered in elis_controlled_testnet_rpc_lifecycle.test.ts)');
+                return;
+            }
             const prevKey = process.env.TESTNET_PRIVATE_KEY;
             const prevE2E = process.env.E2E_TESTNET;
             delete process.env.TESTNET_PRIVATE_KEY;
@@ -413,8 +436,12 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
             finally {
                 if (prevKey)
                     process.env.TESTNET_PRIVATE_KEY = prevKey;
+                else
+                    delete process.env.TESTNET_PRIVATE_KEY;
                 if (prevE2E)
                     process.env.E2E_TESTNET = prevE2E;
+                else
+                    delete process.env.E2E_TESTNET;
             }
         });
         test('Test B: Signer with Insufficient ETH fails pre-broadcast validation', () => {
@@ -447,26 +474,30 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
             const prevKey = process.env.TESTNET_PRIVATE_KEY;
             delete process.env.TESTNET_PRIVATE_KEY;
             try {
-                const result = await runControlledTestnetExecution();
+                const result = await runControlledTestnetExecution({ rpcTimeoutMs: 2500 });
                 assert.equal(result.sourceTxHash, undefined);
                 assert.equal(result.evidenceClassification?.liveOnChain.sourceTxHash, null);
             }
             finally {
                 if (prevKey)
                     process.env.TESTNET_PRIVATE_KEY = prevKey;
+                else
+                    delete process.env.TESTNET_PRIVATE_KEY;
             }
         });
         test('Test G: No source broadcast guarantees destinationTxHash == null / undefined', async () => {
             const prevKey = process.env.TESTNET_PRIVATE_KEY;
             delete process.env.TESTNET_PRIVATE_KEY;
             try {
-                const result = await runControlledTestnetExecution();
+                const result = await runControlledTestnetExecution({ rpcTimeoutMs: 2500 });
                 assert.equal(result.destinationTxHash, undefined);
                 assert.equal(result.evidenceClassification?.liveOnChain.destinationTxHash, null);
             }
             finally {
                 if (prevKey)
                     process.env.TESTNET_PRIVATE_KEY = prevKey;
+                else
+                    delete process.env.TESTNET_PRIVATE_KEY;
             }
         });
         test('Test H: No destination evidence guarantees SETTLED == false', async () => {

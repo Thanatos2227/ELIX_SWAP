@@ -1,13 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ExecutionCoordinator, CrossChainTracker, EVMExecutionAdapter, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder } from '../packages/execution/src';
-import { CrossChainAggregator, AcrossProvider, DeBridgeProvider, StargateProvider, defaultAcrossProvider, defaultDeBridgeProvider, defaultStargateProvider } from '../packages/routing/src';
+import { defaultAcrossProvider } from '../packages/routing/src';
 import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { SignerRequiredError, ElisSimulationFailedError, InsufficientBalanceError, InvalidExecutionTargetError, InvalidTokenAddressError, ProviderUnavailableError, ExecutionUnavailableError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE, STARGATE_V2_ROUTERS } from '../packages/contracts/src';
-import { QuoteResponse, CrossChainQuote, SwapRoute } from '../packages/types/src';
+import { ElisSimulationFailedError, InsufficientBalanceError, InvalidExecutionTargetError, ProviderUnavailableError, ACROSS_SPOKE_POOLS } from '../packages/contracts/src';
+import { CrossChainQuote, SwapRoute } from '../packages/types/src';
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
-const RECIPIENT_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 test('A. Valid direct cross-chain route generates plan: Validation -> Approval -> Bridge Deposit', async () => {
     const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
     const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
@@ -41,6 +39,7 @@ test('A. Valid direct cross-chain route generates plan: Validation -> Approval -
         routeType: 'CROSS_CHAIN',
         hops: [],
         gasCostUSD: 5,
+        estimatedGasUnits: 150000n,
         crossChainQuote: directQuote,
         isExecutable: true
     };
@@ -52,6 +51,7 @@ test('A. Valid direct cross-chain route generates plan: Validation -> Approval -
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -184,7 +184,8 @@ test('D. Invalid token address fails token validation closed', () => {
                 id: 'route-invalid-token',
                 routeType: 'DIRECT',
                 hops: [],
-                gasCostUSD: 1
+                gasCostUSD: 1,
+                estimatedGasUnits: 150000n
             },
             request: {
                 sourceChainId: 'ethereum',
@@ -194,10 +195,12 @@ test('D. Invalid token address fails token validation closed', () => {
                     chainId: 'ethereum',
                     name: 'Fake Token',
                     symbol: 'FAKE',
-                    decimals: 18
+                    decimals: 18,
+                    verificationTier: 'UNVERIFIED'
                 },
                 tokenOut: DEFAULT_TOKENS[0],
-                amountInRaw: '1000000000000000000'
+                amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5
             }
         });
     }, /Invalid EVM address format/);
@@ -260,7 +263,7 @@ test('E. Insufficient balance throws InsufficientBalanceError before simulation'
     const mockSigner = {
         getAddress: async () => USER_ADDR,
         provider: {
-            call: async (tx: any) => {
+            call: async () => {
                 return '0x0000000000000000000000000000000000000000000000000000000002faf080';
             }
         }
@@ -336,7 +339,7 @@ test('F. Insufficient allowance triggers approve() transaction and verifies rece
     const mockSigner = {
         getAddress: async () => USER_ADDR,
         estimateGas: async () => 150000n,
-        sendTransaction: async (tx: any) => {
+        sendTransaction: async () => {
             approvedBroadcasted = true;
             return {
                 hash: '0xapprove1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
@@ -636,6 +639,10 @@ test('J. Provider reports destination fill: State transitions to DESTINATION_FIL
         value: '0',
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
+        expiration: Date.now() + 300000,
+        routeIdentifier: 'across-fill-test',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const activeOrder: ActiveCrossChainOrder = {
@@ -717,11 +724,18 @@ test('K. Provider reports failure: State transitions to FAILED', async () => {
             destinationAmountRaw: '999500000',
             minDestinationAmountRaw: '994502500',
             bridgeFeeUSD: 0.5,
+            relayerFee: '0.05%',
+            gasEstimateUSD: 5,
             recipient: USER_ADDR,
+            expiration: Date.now() + 300000,
+            routeIdentifier: 'across-status-mock',
             executionTarget: ACROSS_SPOKE_POOLS[1],
+            approvalTarget: ACROSS_SPOKE_POOLS[1],
             calldata: '0x1234',
             value: '0',
             quoteTimestamp: Date.now(),
+            estimatedTransferTimeSec: 30,
+            securityRating: 'A+',
             isExecutable: true
         },
         status: 'FULFILLING',
@@ -777,11 +791,18 @@ test('L. Provider reports refund: State transitions to REFUND_PENDING / REFUNDED
             destinationAmountRaw: '999500000',
             minDestinationAmountRaw: '994502500',
             bridgeFeeUSD: 0.5,
+            relayerFee: '0.05%',
+            gasEstimateUSD: 5,
             recipient: USER_ADDR,
+            expiration: Date.now() + 300000,
+            routeIdentifier: 'across-status-mock',
             executionTarget: ACROSS_SPOKE_POOLS[1],
+            approvalTarget: ACROSS_SPOKE_POOLS[1],
             calldata: '0x1234',
             value: '0',
             quoteTimestamp: Date.now(),
+            estimatedTransferTimeSec: 30,
+            securityRating: 'A+',
             isExecutable: true
         },
         status: 'FULFILLING',
@@ -837,11 +858,18 @@ test('M. Tracking timeout transitions to TRACKING_TIMEOUT and retains identifier
             destinationAmountRaw: '999500000',
             minDestinationAmountRaw: '994502500',
             bridgeFeeUSD: 0.5,
+            relayerFee: '0.05%',
+            gasEstimateUSD: 5,
             recipient: USER_ADDR,
+            expiration: Date.now() + 300000,
+            routeIdentifier: 'across-status-mock',
             executionTarget: ACROSS_SPOKE_POOLS[1],
+            approvalTarget: ACROSS_SPOKE_POOLS[1],
             calldata: '0x1234',
             value: '0',
             quoteTimestamp: Date.now(),
+            estimatedTransferTimeSec: 30,
+            securityRating: 'A+',
             isExecutable: true
         },
         status: 'FULFILLING',

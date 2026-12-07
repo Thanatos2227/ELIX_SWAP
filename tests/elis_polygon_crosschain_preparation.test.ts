@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, parseEther, formatUnits } from 'ethers';
-import { ExecutionCoordinator, ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, extractActualSourceSwapOutput, defaultEVMAdapter } from '../packages/execution/src';
-import { ElisRouter, CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, CrossChainCapabilityMatrix, validateCrossChainQuoteExecutability } from '../packages/routing/src';
+import { Interface, parseEther } from 'ethers';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, extractActualSourceSwapOutput, defaultEVMAdapter } from '../packages/execution/src';
+import { ElisRouter, CrossChainCapabilityMatrix } from '../packages/routing/src';
 import { defaultChainRegistry } from '../packages/chains/src';
 import { defaultTokenService } from '../packages/tokens/src';
-import { ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ACROSS_SPOKE_POOL_ABI, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, InvalidExecutionTargetError, QuoteUnavailableError, ConfigurationError, AggregateCrossChainQuoteError } from '../packages/contracts/src';
-import { QuoteRequest, ExecutionPlan, CrossChainQuote, SwapRoute, Token } from '../packages/types/src';
+import { ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE, UNISWAP_V3_SWAP_ROUTERS } from '../packages/contracts/src';
+import { QuoteRequest, CrossChainQuote, Token } from '../packages/types/src';
 const USER_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 const RECIPIENT_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 test('ELIS — PHASE 1 / TASK 15: POLYGON CROSS-CHAIN EXECUTION PREPARATION SUITE', async (t) => {
@@ -120,29 +120,11 @@ test('ELIS — PHASE 1 / TASK 15: POLYGON CROSS-CHAIN EXECUTION PREPARATION SUIT
             request,
             route: {
                 id: 'route-polygon-arb-composite',
-                routeType: 'CROSS_CHAIN_COMPOSITE',
-                sourceChainId: 'polygon',
-                destinationChainId: 'arbitrum',
-                tokenIn: polNative,
-                tokenOut: arbitrumUSDC,
+                routeType: 'CROSS_CHAIN',
                 amountInRaw: '1000000000000000000',
-                expectedDestinationAmountRaw: '2473806',
-                minDestinationAmountRaw: '2461437',
                 crossChainQuote: validCompositeQuote,
-                compositeRoute: {
-                    sourceSwap: {
-                        dexName: 'Elis V3',
-                        routerAddress: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45',
-                        intermediateToken: polygonUSDC,
-                        expectedAmountOutRaw: '2492500',
-                        minimumAmountOutRaw: '2480037',
-                        calldata: '0x414bf389',
-                        valueWei: '1000000000000000000'
-                    },
-                    bridgeQuote: validCompositeQuote
-                },
                 hops: [],
-                estimatedDurationSec: 30,
+                estimatedGasUnits: 250000n,
                 gasCostUSD: 0.05
             },
             options: {

@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { Token } from '@elis/types';
 import { UniswapV3Provider, CamelotProvider, VelodromeProvider, PancakeSwapProvider, TraderJoeProvider, QuickSwapProvider, ElisV1Provider, ElisV2Provider, ElisV3Provider, resolvePoolTokenAddress, WRAPPED_NATIVE_ADDRESSES } from '../packages/routing/src/dex';
 import { defaultEVMAdapter } from '../packages/execution/src/adapters/evmAdapter';
-import { defaultExecutionCoordinator } from '../packages/execution/src/executionCoordinator';
-import { ExecutionStateMachine } from '../packages/execution/src/stateMachine';
 const MOCK_USER = '0x1111111111111111111111111111111111111111';
 const MOCK_RECIPIENT = '0x2222222222222222222222222222222222222222';
 const NATIVE_ETH: Token = {
@@ -13,7 +11,8 @@ const NATIVE_ETH: Token = {
     symbol: 'ETH',
     decimals: 18,
     chainId: 'ethereum',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_ETH: Token = {
     address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
@@ -21,7 +20,8 @@ const USDC_ETH: Token = {
     symbol: 'USDC',
     decimals: 6,
     chainId: 'ethereum',
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const NATIVE_ARB_ETH: Token = {
     address: '0x0000000000000000000000000000000000000000',
@@ -29,7 +29,8 @@ const NATIVE_ARB_ETH: Token = {
     symbol: 'ETH',
     decimals: 18,
     chainId: 'arbitrum',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_ARB: Token = {
     address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
@@ -37,7 +38,8 @@ const USDC_ARB: Token = {
     symbol: 'USDC',
     decimals: 6,
     chainId: 'arbitrum',
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const NATIVE_OP_ETH: Token = {
     address: '0x0000000000000000000000000000000000000000',
@@ -45,7 +47,8 @@ const NATIVE_OP_ETH: Token = {
     symbol: 'ETH',
     decimals: 18,
     chainId: 'optimism',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_OP: Token = {
     address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85',
@@ -53,7 +56,8 @@ const USDC_OP: Token = {
     symbol: 'USDC',
     decimals: 6,
     chainId: 'optimism',
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const NATIVE_AVAX: Token = {
     address: '0x0000000000000000000000000000000000000000',
@@ -61,7 +65,8 @@ const NATIVE_AVAX: Token = {
     symbol: 'AVAX',
     decimals: 18,
     chainId: 'avalanche',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_AVAX: Token = {
     address: '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e',
@@ -69,7 +74,8 @@ const USDC_AVAX: Token = {
     symbol: 'USDC',
     decimals: 6,
     chainId: 'avalanche',
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const NATIVE_POL: Token = {
     address: '0x0000000000000000000000000000000000000000',
@@ -77,7 +83,8 @@ const NATIVE_POL: Token = {
     symbol: 'POL',
     decimals: 18,
     chainId: 'polygon',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_POL: Token = {
     address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
@@ -85,7 +92,8 @@ const USDC_POL: Token = {
     symbol: 'USDC',
     decimals: 6,
     chainId: 'polygon',
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => {
     describe('1. Address Resolution for AMM Pools', () => {
@@ -178,7 +186,8 @@ describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => 
                 symbol: 'BNB',
                 decimals: 18,
                 chainId: 'binance-smart-chain',
-                isNative: true
+                isNative: true,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const bscUsdt: Token = {
                 address: '0x55d398326f99059fF775485246999027B3197955',
@@ -186,7 +195,8 @@ describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => 
                 symbol: 'USDT',
                 decimals: 18,
                 chainId: 'binance-smart-chain',
-                isNative: false
+                isNative: false,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const quote = await pancake.getQuote({
                 chainId: 56,

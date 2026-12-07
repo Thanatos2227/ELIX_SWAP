@@ -1,12 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ethers, getAddress } from 'ethers';
-import { CircuitBreakerMonitor, defaultCircuitBreaker } from '@elis/security';
+import { getAddress } from 'ethers';
+import { CircuitBreakerMonitor } from '@elis/security';
 import {
   BroadcastAuthorizationGate,
-  BroadcastAuthorizationError,
   SecurityStateMachine,
-  validateExecutionPlanAuthorization,
   validateCalldataAuthorization,
   validateApprovalPolicy,
 } from '@elis/execution';
@@ -19,7 +17,6 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
   const UNAUTHORIZED_ATTACKER = '0x9999999999999999999999999999999999999999';
   const DEPLOYER_EOA = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
   const NEW_GUARDIAN = '0x3000000000000000000000000000000000000003';
-  const NEW_GOVERNANCE_MULTISIG = '0x4000000000000000000000000000000000000004';
 
   describe('1. Smart Contract Governance Architecture & Role Isolation', () => {
     it('verifies ElisCircuitBreaker permissions: Guardian can pause, but CANNOT resume or update guardian', () => {
@@ -28,7 +25,7 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
       let guardian = EMERGENCY_GUARDIAN;
       const governance = GOVERNANCE_MULTISIG;
 
-      const pause = (caller: string, reason: string) => {
+      const pause = (caller: string, _reason: string) => {
         const callerNorm = getAddress(caller);
         if (callerNorm !== getAddress(governance) && callerNorm !== getAddress(guardian)) {
           throw new Error('ElisCB: Unauthorized');

@@ -1,9 +1,71 @@
-import { JsonRpcProvider, Wallet, Contract, Interface, formatEther, formatUnits, AbiCoder } from 'ethers';
+import { JsonRpcProvider, FetchRequest, Network, Wallet, Contract, Interface, formatEther, formatUnits } from 'ethers';
 import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateEvmAddress, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, BlockedOperatorConfirmationError, ProductionChainProhibitedError, ZERO_ADDRESS } from '@elis/contracts';
+import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '@elis/contracts';
 import { defaultAcrossProvider, validateCrossChainQuoteExecutability } from '@elis/routing';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, defaultEVMAdapter, extractActualSourceSwapOutput } from '@elis/execution';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, extractActualSourceSwapOutput } from '@elis/execution';
 import { QuoteRequest, ExecutionPlan, ElisExecutionMode, OperatorAuditRecord } from '@elis/types';
+
+export interface ManagedRpcProvider {
+    getBlockNumber(): Promise<number>;
+    getBalance(address: string): Promise<bigint>;
+    getCode(address: string): Promise<string>;
+    call(tx: any): Promise<string>;
+    estimateGas(tx: any): Promise<bigint>;
+    getTransactionReceipt(hash: string): Promise<any>;
+    destroy?: () => void | Promise<void>;
+}
+
+export type RpcProviderFactory = (params: {
+    rpcUrl: string;
+    chainId: number;
+    chainKey: string;
+    timeoutMs: number;
+}) => ManagedRpcProvider;
+
+const DEFAULT_RPC_TIMEOUT_MS = 5000;
+
+function createManagedJsonRpcProvider(params: {
+    rpcUrl: string;
+    chainId: number;
+    chainKey: string;
+    timeoutMs: number;
+}): ManagedRpcProvider {
+    const req = new FetchRequest(params.rpcUrl);
+    req.timeout = params.timeoutMs;
+    const network = Network.from(params.chainId);
+    return new JsonRpcProvider(req, network, { staticNetwork: network });
+}
+
+async function safeDestroyProvider(provider: ManagedRpcProvider | null | undefined): Promise<void> {
+    if (!provider || typeof provider.destroy !== 'function') {
+        return;
+    }
+    try {
+        await provider.destroy();
+    }
+    catch {
+        // Cleanup must never mask the primary execution or RPC error.
+    }
+}
+
+async function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => {
+                    reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+                }, timeoutMs);
+            })
+        ]);
+    }
+    finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    }
+}
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_ABI = [
@@ -153,7 +215,10 @@ export function formatBridgePreExecutionSummary(params: {
         '============================================================'
     ].join('\n');
 }
-export async function getCompositeEnvironmentDiagnostics(explicitMode?: ElisExecutionMode): Promise<CompositeEnvironmentDiagnostics> {
+export async function getCompositeEnvironmentDiagnostics(
+    explicitMode?: ElisExecutionMode,
+    options?: { providerFactory?: RpcProviderFactory; rpcTimeoutMs?: number }
+): Promise<CompositeEnvironmentDiagnostics> {
     const isE2eEnabled = process.env.E2E_TESTNET === '1';
     const rawKey = process.env.TESTNET_PRIVATE_KEY;
     const hasKey = !!(rawKey && rawKey.trim() !== '');
@@ -182,20 +247,36 @@ export async function getCompositeEnvironmentDiagnostics(explicitMode?: ElisExec
     if (!hasKey) {
         return diagnostics;
     }
+    const timeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
+    const providerFactory = options?.providerFactory || createManagedJsonRpcProvider;
+    let srcProvider: ManagedRpcProvider | null = null;
     try {
+        const sourceChain = defaultChainRegistry.getChain('sepolia');
+        if (!sourceChain?.chainId) {
+            throw new Error('Sepolia chain ID missing in defaultChainRegistry');
+        }
         const srcRpcUrl = defaultChainRegistry.getHealthyRPC('sepolia');
-        const srcProvider = new JsonRpcProvider(srcRpcUrl);
-        const wallet = new Wallet(rawKey.trim(), srcProvider);
+        srcProvider = providerFactory({
+            rpcUrl: srcRpcUrl,
+            chainId: sourceChain.chainId,
+            chainKey: 'sepolia',
+            timeoutMs
+        });
+        const wallet = new Wallet(rawKey.trim(), srcProvider as any);
         const signerAddress = wallet.address;
         diagnostics.signerAddress = signerAddress;
         const srcUsdcAddress = validateTokenAddress('0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', 'sepolia');
-        const srcSpokePool = validateExecutionTarget(getAcrossSpokePool(11155111), 'sepolia');
-        const usdcContract = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider);
-        const [ethBalWei, usdcBalRaw, currentAllowance] = await Promise.all([
-            srcProvider.getBalance(signerAddress),
-            usdcContract.balanceOf(signerAddress).catch(() => 0n),
-            usdcContract.allowance(signerAddress, srcSpokePool).catch(() => 0n)
-        ]);
+        const srcSpokePool = validateExecutionTarget(getAcrossSpokePool(sourceChain.chainId), 'sepolia');
+        const usdcContract = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider as any);
+        const [ethBalWei, usdcBalRaw, currentAllowance] = await withRpcTimeout(
+            Promise.all([
+                srcProvider.getBalance(signerAddress),
+                usdcContract.balanceOf(signerAddress).catch(() => 0n),
+                usdcContract.allowance(signerAddress, srcSpokePool).catch(() => 0n)
+            ]),
+            timeoutMs,
+            'Sepolia signer balance/allowance check'
+        );
         diagnostics.sepoliaEthBalance = `${formatEther(ethBalWei)} ETH`;
         diagnostics.sepoliaUsdcBalance = `${formatUnits(usdcBalRaw, 6)} USDC`;
         diagnostics.acrossAllowance = `${currentAllowance.toString()} raw (${formatUnits(currentAllowance, 6)} USDC)`;
@@ -204,6 +285,9 @@ export async function getCompositeEnvironmentDiagnostics(explicitMode?: ElisExec
     }
     catch {
         diagnostics.fundingStatus = 'INSUFFICIENT';
+    }
+    finally {
+        await safeDestroyProvider(srcProvider);
     }
     return diagnostics;
 }
@@ -217,6 +301,8 @@ export async function runControlledCompositeTestnetExecution(options?: {
     sourceChainId?: number;
     destChainId?: number;
     suppressLogs?: boolean;
+    providerFactory?: RpcProviderFactory;
+    rpcTimeoutMs?: number;
 }): Promise<ControlledCompositeExecutionResult> {
     const routeChoice = options?.targetRoute || 'SEPOLIA_TO_ARB_SEPOLIA';
     const gates: Record<string, boolean | string> = {};
@@ -239,7 +325,10 @@ export async function runControlledCompositeTestnetExecution(options?: {
         assertSanitizedAuditRecord(fullRecord);
         auditLogs.push(fullRecord);
     };
-    const diagnostics = await getCompositeEnvironmentDiagnostics(options?.executionMode);
+    const diagnostics = await getCompositeEnvironmentDiagnostics(options?.executionMode, {
+        providerFactory: options?.providerFactory,
+        rpcTimeoutMs: options?.rpcTimeoutMs
+    });
     const executionMode: ElisExecutionMode = options?.executionMode || diagnostics.executionMode || 'READ_ONLY';
     if (!options?.suppressLogs) {
         console.log('======================================================================');
@@ -323,7 +412,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
     }
     const sourceChain = defaultChainRegistry.getChain('sepolia');
     const destChain = defaultChainRegistry.getChain('arbitrum_sepolia');
-    if (!sourceChain || !destChain) {
+    if (!sourceChain?.chainId || !destChain?.chainId) {
         gates['CHAIN_REGISTRY_LOOKUP'] = false;
         return {
             status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
@@ -334,37 +423,69 @@ export async function runControlledCompositeTestnetExecution(options?: {
             operatorAuditLogs: auditLogs
         };
     }
-    gates['SOURCE_CHAIN_ID'] = `${srcChainId} (Sepolia)`;
-    gates['DESTINATION_CHAIN_ID'] = `${dstChainId} (Arbitrum Sepolia)`;
+    gates['SOURCE_CHAIN_ID'] = `${sourceChain.chainId} (Sepolia)`;
+    gates['DESTINATION_CHAIN_ID'] = `${destChain.chainId} (Arbitrum Sepolia)`;
+    const rpcTimeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
+    const providerFactory = options?.providerFactory || createManagedJsonRpcProvider;
     const srcRpcUrl = defaultChainRegistry.getHealthyRPC('sepolia');
     const dstRpcUrl = defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
-    const srcProvider = new JsonRpcProvider(srcRpcUrl);
-    const dstProvider = new JsonRpcProvider(dstRpcUrl);
-    let srcBlock = 0;
-    let dstBlock = 0;
+    let srcProvider: ManagedRpcProvider | null = null;
+    let dstProvider: ManagedRpcProvider | null = null;
     try {
-        const [bSrc, bDst] = await Promise.all([
-            srcProvider.getBlockNumber(),
-            dstProvider.getBlockNumber()
-        ]);
-        srcBlock = bSrc;
-        dstBlock = bDst;
-        gates['SRC_RPC_HEALTH'] = `Healthy (Block ${srcBlock})`;
-        gates['DST_RPC_HEALTH'] = `Healthy (Block ${dstBlock})`;
-        readOnlyEvidence['SEPOLIA_BLOCK'] = String(srcBlock);
-        readOnlyEvidence['ARBITRUM_SEPOLIA_BLOCK'] = String(dstBlock);
-    }
-    catch (rpcErr: any) {
-        gates['RPC_HEALTH'] = `Failed: ${rpcErr?.message || rpcErr}`;
-        return {
-            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
-            executionMode,
-            blockReason: `Testnet JSON-RPC unreachable: ${rpcErr?.message || rpcErr}`,
-            preBroadcastGates: gates,
-            diagnostics,
-            operatorAuditLogs: auditLogs
-        };
-    }
+        try {
+            srcProvider = providerFactory({
+                rpcUrl: srcRpcUrl,
+                chainId: sourceChain.chainId,
+                chainKey: 'sepolia',
+                timeoutMs: rpcTimeoutMs
+            });
+            dstProvider = providerFactory({
+                rpcUrl: dstRpcUrl,
+                chainId: destChain.chainId,
+                chainKey: 'arbitrum_sepolia',
+                timeoutMs: rpcTimeoutMs
+            });
+        }
+        catch (initErr: any) {
+            gates['RPC_HEALTH'] = `Provider init failed: ${initErr?.message || initErr}`;
+            return {
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                executionMode,
+                blockReason: `Testnet JSON-RPC provider initialization failed: ${initErr?.message || initErr}`,
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
+        let srcBlock = 0;
+        let dstBlock = 0;
+        try {
+            const [bSrc, bDst] = await withRpcTimeout(
+                Promise.all([
+                    srcProvider.getBlockNumber(),
+                    dstProvider.getBlockNumber()
+                ]),
+                rpcTimeoutMs,
+                'Testnet RPC health check'
+            );
+            srcBlock = bSrc;
+            dstBlock = bDst;
+            gates['SRC_RPC_HEALTH'] = `Healthy (Block ${srcBlock})`;
+            gates['DST_RPC_HEALTH'] = `Healthy (Block ${dstBlock})`;
+            readOnlyEvidence['SEPOLIA_BLOCK'] = String(srcBlock);
+            readOnlyEvidence['ARBITRUM_SEPOLIA_BLOCK'] = String(dstBlock);
+        }
+        catch (rpcErr: any) {
+            gates['RPC_HEALTH'] = `Failed: ${rpcErr?.message || rpcErr}`;
+            return {
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                executionMode,
+                blockReason: `Testnet JSON-RPC unreachable: ${rpcErr?.message || rpcErr}`,
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
     const swapRouterAddress = UNISWAP_V3_SWAP_ROUTERS[srcChainId] || '0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E';
     const srcSpokePool = validateExecutionTarget(getAcrossSpokePool(srcChainId), 'sepolia');
     const dstSpokePool = validateExecutionTarget(getAcrossSpokePool(dstChainId), 'arbitrum_sepolia');
@@ -406,7 +527,6 @@ export async function runControlledCompositeTestnetExecution(options?: {
     }
     const inputAmountEthRaw = options?.testAmountEthRaw || '1000000000000000';
     const userAddress = diagnostics.signerAddress || '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
-    const recipientAddress = userAddress;
     const expectedUsdcOutRaw = '2492500';
     const minUsdcOutRaw = '2480037';
     const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [
@@ -654,30 +774,6 @@ export async function runControlledCompositeTestnetExecution(options?: {
             }
         };
     }
-    if (executionMode === 'PREFLIGHT_ONLY') {
-        gates['PREFLIGHT_ONLY_COMPLETION'] = 'PASSED (Complete ExecutionPlan, exact calldata, approval validation & persistence without broadcast)';
-        return {
-            status: 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST',
-            executionMode,
-            planId: plan.planId,
-            plan,
-            sourceTxHash: null,
-            bridgeTxHash: null,
-            destinationTxHash: null,
-            sourceQuote: sourceSwapQuote,
-            initialBridgeQuote: liveBridgeQuote,
-            preBroadcastGates: gates,
-            diagnostics,
-            operatorAuditLogs: auditLogs,
-            evidenceClassification: {
-                liveOnChain: liveOnChainEvidence,
-                readOnlyLive: readOnlyEvidence,
-                automatedTest: {
-                    PREFLIGHT_ONLY_PASSED: true
-                }
-            }
-        };
-    }
     if (executionMode === 'LIVE_TESTNET') {
         if (diagnostics.signerStatus === 'MISSING') {
             gates['SIGNER_STATUS'] = 'FAIL_CLOSED (No funded TESTNET_PRIVATE_KEY configured in environment)';
@@ -901,12 +997,12 @@ export async function runControlledCompositeTestnetExecution(options?: {
         actualAmounts: {}
     });
     const rawKey = process.env.TESTNET_PRIVATE_KEY!.trim();
-    const wallet = new Wallet(rawKey, srcProvider);
+    const wallet = new Wallet(rawKey, srcProvider as any);
     let sourceTxHash: string | null = null;
     let sourceBlockNumber: number | undefined = undefined;
     let sourceGasUsed: string | undefined = undefined;
     let actualSwapOutputBig: bigint = 0n;
-    const srcUsdcContract = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider);
+    const srcUsdcContract = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider as any);
     let srcUsdcBalBefore = 0n;
     try {
         srcUsdcBalBefore = await srcUsdcContract.balanceOf(userAddress);
@@ -1279,7 +1375,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
     let bridgeTxHash: string | null = null;
     let bridgeBlockNumber: number | undefined = undefined;
     let bridgeGasUsed: string | undefined = undefined;
-    const dstUsdcContract = new Contract(dstUsdcAddress, ERC20_ABI, dstProvider);
+    const dstUsdcContract = new Contract(dstUsdcAddress, ERC20_ABI, dstProvider as any);
     let dstUsdcBalBefore = 0n;
     try {
         dstUsdcBalBefore = await dstUsdcContract.balanceOf(userAddress);
@@ -1439,7 +1535,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             operatorAuditLogs: auditLogs
         };
     }
-    await repo.updatePlanStatus(plan.planId, 'SUCCESS');
+    await repo.updateExecutionPlan(plan.planId, { overallStatus: 'COMPLETED' });
     logAudit({
         mode: executionMode,
         planId: plan.planId,
@@ -1476,19 +1572,24 @@ export async function runControlledCompositeTestnetExecution(options?: {
         preBroadcastGates: gates,
         diagnostics,
         operatorAuditLogs: auditLogs,
-        evidenceClassification: {
-            liveOnChain: liveOnChainEvidence,
-            readOnlyLive: readOnlyEvidence,
-            automatedTest: {
-                SOURCE_SWAP_EXECUTED: true,
-                ACTUAL_OUTPUT_EXTRACTED: true,
-                BRIDGE_APPROVAL_CONFIRMED: !!approvalTxHash,
-                BRIDGE_DEPOSIT_EXECUTED: true,
-                DESTINATION_RECEIPT_VERIFIED: true,
-                SETTLEMENT_FINALIZED: true
+            evidenceClassification: {
+                liveOnChain: liveOnChainEvidence,
+                readOnlyLive: readOnlyEvidence,
+                automatedTest: {
+                    SOURCE_SWAP_EXECUTED: true,
+                    ACTUAL_OUTPUT_EXTRACTED: true,
+                    BRIDGE_APPROVAL_CONFIRMED: !!approvalTxHash,
+                    BRIDGE_DEPOSIT_EXECUTED: true,
+                    DESTINATION_RECEIPT_VERIFIED: true,
+                    SETTLEMENT_FINALIZED: true
+                }
             }
-        }
-    };
+        };
+    }
+    finally {
+        await safeDestroyProvider(srcProvider);
+        await safeDestroyProvider(dstProvider);
+    }
 }
 if (require.main === module) {
     runControlledCompositeTestnetExecution()

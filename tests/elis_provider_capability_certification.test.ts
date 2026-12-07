@@ -1,11 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { ZeroAddress } from 'ethers';
-import { CrossChainQuote, QuoteRequest, Token, ProviderCapabilityLevel, ProviderErrorCategory } from '@elis/types';
+import { CrossChainQuote, QuoteRequest, Token } from '@elis/types';
 import { CrossChainProviderCapabilityMatrix, CAPABILITY_HIERARCHY } from '../packages/routing/src/crosschain/crossChainProviderCapabilityMatrix';
 import { validateUniversalBridgeQuoteExecutability, normalizeProviderErrorCategory } from '../packages/routing/src/crosschain/quoteValidator';
 import { CrossChainAggregator } from '../packages/routing/src/crosschain/crossChainAggregator';
-import { AcrossProvider, normalizeAcrossDepositStatus } from '../packages/routing/src/crosschain/providers/acrossProvider';
+import { normalizeAcrossDepositStatus } from '../packages/routing/src/crosschain/providers/acrossProvider';
 import { DeBridgeProvider } from '../packages/routing/src/crosschain/providers/debridgeProvider';
 import { StargateProvider } from '../packages/routing/src/crosschain/providers/stargateProvider';
 import { LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE } from '../packages/execution/src/fixtures/goldenPathExecutionFixture';
@@ -16,7 +16,8 @@ const MOCK_USDC_POLYGON: Token = {
     symbol: 'USDC',
     name: 'USD Coin (PoS)',
     decimals: 6,
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const MOCK_USDC_ARBITRUM: Token = {
     address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
@@ -24,7 +25,8 @@ const MOCK_USDC_ARBITRUM: Token = {
     symbol: 'USDC',
     name: 'USD Coin',
     decimals: 6,
-    isNative: false
+    isNative: false,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const MOCK_OPERATOR_WALLET = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 describe('ELIS — Phase 1 Task 26: Cross-Chain Provider Capability Certification Suite', () => {

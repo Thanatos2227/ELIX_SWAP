@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MultiProviderRpcManager, defaultChainRegistry } from '@elis/chains';
+import { MultiProviderRpcManager } from '@elis/chains';
 import { MultiProviderRpcClient, CrossChainStatusReconciler, CrossChainRecoveryEngine, InMemoryCrossChainStateRepository } from '@elis/execution';
-import { AllProvidersUnavailableError, ChainIdMismatchError, CircuitBreakerOpenError, BlockLagExceededError, BroadcastUncertainError, RpcTimeoutError, RpcRateLimitError } from '@elis/contracts';
-import { defaultAcrossProvider, defaultDeBridgeProvider, defaultStargateProvider, AcrossProvider, DeBridgeProvider, StargateProvider } from '@elis/routing';
-import { TelemetryEvent, ProviderEndpointConfig } from '@elis/types';
+import { AllProvidersUnavailableError, ChainIdMismatchError, BroadcastUncertainError, RpcTimeoutError, RpcRateLimitError } from '@elis/contracts';
+import { AcrossProvider, DeBridgeProvider, StargateProvider } from '@elis/routing';
+import { TelemetryEvent } from '@elis/types';
 test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCILER', async (t) => {
     await t.test('1. Provider registration & configuration stores endpoints with correct priority and weight', () => {
         const manager = new MultiProviderRpcManager();
@@ -116,7 +116,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             baseBackoffMs: 10
         });
         let callCount = 0;
-        (client as any).rawJsonRpcCall = async (url: string, method: string) => {
+        (client as any).rawJsonRpcCall = async (url: string) => {
             callCount++;
             if (url.includes('unreachable')) {
                 throw new Error('ECONNRESET');
@@ -314,6 +314,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             destinationChainId: 'arbitrum',
             sourceTxHash: '0x2222222222222222222222222222222222222222222222222222222222222222',
             recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+            quoteJson: '',
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -382,6 +383,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             sourceTxHash: '0x5555555555555555555555555555555555555555555555555555555555555555',
             destinationTxHash: 'not-a-valid-hex-hash',
             recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+            quoteJson: '',
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -409,6 +411,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             sourceTxHash: '0x6666666666666666666666666666666666666666666666666666666666666666',
             destinationTxHash: '0x7777777777777777777777777777777777777777777777777777777777777777',
             recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+            quoteJson: '',
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -431,6 +434,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             sourceTxHash: '0x8888888888888888888888888888888888888888888888888888888888888888',
             destinationTxHash: '0x9999999999999999999999999999999999999999999999999999999999999999',
             recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+            quoteJson: '',
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -458,7 +462,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
         });
         const client = new MultiProviderRpcClient({ manager });
         let attempts = 0;
-        (client as any).rawJsonRpcCall = async (url: string) => {
+        (client as any).rawJsonRpcCall = async () => {
             attempts++;
             throw new Error('ETIMEDOUT');
         };
@@ -473,7 +477,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
     await t.test('24. Recovery engine resolves uncertain broadcast through nonce discovery', async () => {
         const repo = new InMemoryCrossChainStateRepository();
         const mockRpc = {
-            getTransactionReceipt: async (hash: string) => ({
+            getTransactionReceipt: async () => ({
                 status: 1,
                 blockNumber: 12345
             })
@@ -484,14 +488,14 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
         });
         await repo.savePlanStep('plan-1', {
             id: 'step-1',
-            type: 'SOURCE_EXECUTION',
+            type: 'SOURCE_SWAP',
             title: 'Swap step',
             description: 'Swap execution',
             chainId: 'ethereum',
             executionEnvironment: 'EVM',
-            status: 'ACTIVE',
+            status: 'PENDING',
             dependencies: [],
-            retryPolicy: { maxRetries: 3, baseBackoffMs: 100, maxBackoffMs: 1000 }
+            retryPolicy: { maxRetries: 3, backoffMs: 100, timeoutMs: 1000 }
         });
         await repo.createTransaction({
             transactionId: 'plan-1:step-1:attempt-1',
@@ -522,9 +526,10 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             userWalletAddress: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
             sourceChainId: 'ethereum',
             destinationChainId: 'arbitrum',
-            tokenIn: { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', chainId: 'ethereum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
-            tokenOut: { symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', chainId: 'arbitrum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
-            amountInRaw: '0'
+            tokenIn: { symbol: 'USDC', name: 'USD Coin', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', chainId: 'ethereum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
+            tokenOut: { symbol: 'USDC', name: 'USD Coin', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', chainId: 'arbitrum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
+            amountInRaw: '0',
+            slippageTolerancePercent: 0.5
         });
         assert.equal(quote, null);
     });
@@ -534,13 +539,14 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             userWalletAddress: '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266',
             sourceChainId: 'ethereum',
             destinationChainId: 'arbitrum',
-            tokenIn: { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', chainId: 'ethereum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
-            tokenOut: { symbol: 'USDC', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', chainId: 'arbitrum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
-            amountInRaw: '100000000'
+            tokenIn: { symbol: 'USDC', name: 'USD Coin', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', chainId: 'ethereum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
+            tokenOut: { symbol: 'USDC', name: 'USD Coin', address: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', chainId: 'arbitrum', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
+            amountInRaw: '100000000',
+            slippageTolerancePercent: 0.5
         });
         if (quote) {
             assert.equal(quote.isExecutable, false);
-            assert.equal(quote.diagnostics.some((d) => d.code === 'QUOTE_UNAVAILABLE'), true);
+            assert.equal((quote.diagnostics || []).some((d) => d.code === 'QUOTE_UNAVAILABLE'), true);
         }
     });
     await t.test('27. Across provider preserves executable quote invariants', () => {

@@ -286,7 +286,7 @@ test('SUITE 7: Security, Risk & Vulnerability Tests', async (t) => {
             slippageTolerancePercent: 0.5
         });
         assert.equal(simSuccess.isSuccess, true);
-        assert.ok(simSuccess.gasUsed > 0);
+        assert.ok(Number(simSuccess.gasUsed ?? 0) > 0);
     });
     await t.test('7.3 MEV Protection & Flashbots Relay Routing', () => {
         const ethMEV = defaultMEVRouter.resolveMEVRoute('ethereum', 'FLASHBOTS_PRIVATE');

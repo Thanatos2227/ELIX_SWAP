@@ -2,19 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
 import {
-    verifyDestinationSettlement,
-    DestinationEvidenceTier,
-    DestinationSettlementStatus
+    verifyDestinationSettlement
 } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
 import {
-    validateTransactionStateTransition,
-    validateSettlementStateTransition,
-    InMemoryCrossChainStateRepository
+    validateTransactionStateTransition
 } from '../packages/execution/src/persistence/repository';
 import { SQLiteCrossChainStateRepository } from '../packages/execution/src/persistence/sqliteRepository';
-import { ExecutionIntegrationPipeline } from '../packages/execution/src/crosschain/executionIntegrationPipeline';
 import { InvalidStateTransitionError } from '../packages/contracts/src/errors';
-import { PersistentSettlement, PersistentTransaction } from '../packages/types/src';
+import { PersistentSettlement } from '../packages/types/src';
 
 const ERC20_TRANSFER_EVENT = 'event Transfer(address indexed from, address indexed to, uint256 value)';
 const erc20Iface = new Interface([ERC20_TRANSFER_EVENT]);
@@ -427,9 +422,11 @@ describe('ELIS — Authoritative Settlement Evidence & Finality Hardening Test S
             minAmountOutRaw: '990000',
             provider: 'across',
             routeId: 'route-1',
-            nonce: 1,
+            nonce: '1',
             deadline: Date.now() + 3600000,
-            status: 'DESTINATION_FILLED'
+            status: 'DESTINATION_FILLED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         const settlementRecord: PersistentSettlement = {
@@ -467,9 +464,11 @@ describe('ELIS — Authoritative Settlement Evidence & Finality Hardening Test S
             minAmountOutRaw: '990000',
             provider: 'across',
             routeId: 'route-2',
-            nonce: 2,
+            nonce: '2',
             deadline: Date.now() + 3600000,
-            status: 'DESTINATION_FILLED'
+            status: 'DESTINATION_FILLED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         // 1. Initial verified settlement

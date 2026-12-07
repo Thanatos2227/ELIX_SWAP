@@ -2,19 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MultiProviderRpcManager,
-  RpcDisagreementEngine,
-  defaultAuthoritativeNetworkRegistry,
+  RpcDisagreementEngine
 } from '@elis/chains';
-import {
-  BroadcastAuthorizationGate,
-  BroadcastAuthorizationError,
-  SecurityStateMachine,
-  validateExecutionPlanAuthorization,
-  validateCalldataAuthorization,
-  validateApprovalPolicy,
-} from '@elis/execution';
-import { CircuitBreakerMonitor } from '@elis/security';
-import { ZERO_ADDRESS, ChainIdMismatchError, AllProvidersUnavailableError } from '@elis/contracts';
+import { ChainIdMismatchError, AllProvidersUnavailableError } from '@elis/contracts';
 
 describe('ELIS — Phase 3 Task 60: Multi-Provider RPC Chaos, Mempool Reorg & Stress Simulation Suite', () => {
 
@@ -352,11 +342,16 @@ describe('ELIS — Phase 3 Task 60: Multi-Provider RPC Chaos, Mempool Reorg & St
       manager.addTelemetrySink(sink);
 
       manager.recordTelemetry({
-        type: 'RPC_CALL_COMPLETED',
+        eventId: 'telemetry-evt-1',
         providerId: 'telemetry-test-rpc',
         chainId: 'polygon',
+        operation: 'RPC_CALL_COMPLETED',
+        category: 'READ_ONLY',
         latencyMs: 55,
-        status: 'SUCCESS',
+        success: true,
+        retryCount: 0,
+        failoverCount: 0,
+        timestamp: Date.now(),
         metadata: {
           blockNumber: 1000,
           safeParam: 'public_value',

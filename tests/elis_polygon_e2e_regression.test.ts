@@ -1,8 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultElisRouter } from '../packages/routing/src/router';
-import { defaultDEXAggregator } from '../packages/routing/src/dex/dexAggregator';
-import { defaultCrossChainAggregator } from '../packages/routing/src/crosschain/crossChainAggregator';
 import { defaultSimulationEngine } from '../packages/security/src/simulationEngine';
 import { Token } from '@elis/types';
 import { UniswapV3Provider, QuickSwapProvider, AerodromeProvider, VelodromeProvider, CamelotProvider, PancakeSwapProvider, TraderJoeProvider } from '../packages/routing/src/dex';
@@ -16,7 +14,8 @@ const POLYGON_POL: Token = {
     symbol: 'POL',
     decimals: 18,
     isNative: true,
-    priceUSD: 0.0997
+    priceUSD: 0.0997,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const POLYGON_USDT: Token = {
     address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
@@ -24,7 +23,8 @@ const POLYGON_USDT: Token = {
     name: 'Tether USD',
     symbol: 'USDT',
     decimals: 6,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const POLYGON_USDC: Token = {
     address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359',
@@ -32,7 +32,8 @@ const POLYGON_USDC: Token = {
     name: 'USD Coin',
     symbol: 'USDC',
     decimals: 6,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ETH_WETH: Token = {
     address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
@@ -40,7 +41,8 @@ const ETH_WETH: Token = {
     name: 'Wrapped Ether',
     symbol: 'WETH',
     decimals: 18,
-    priceUSD: 2450.0
+    priceUSD: 2450.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ETH_USDC: Token = {
     address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
@@ -48,7 +50,8 @@ const ETH_USDC: Token = {
     name: 'USD Coin',
     symbol: 'USDC',
     decimals: 6,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ARB_WETH: Token = {
     address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
@@ -56,7 +59,8 @@ const ARB_WETH: Token = {
     name: 'Wrapped Ether',
     symbol: 'WETH',
     decimals: 18,
-    priceUSD: 2450.0
+    priceUSD: 2450.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ARB_ARB: Token = {
     address: '0x912CE59144191C1204E64559FE8253a0e49E6548',
@@ -64,7 +68,8 @@ const ARB_ARB: Token = {
     name: 'Arbitrum',
     symbol: 'ARB',
     decimals: 18,
-    priceUSD: 0.55
+    priceUSD: 0.55,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const BASE_WETH: Token = {
     address: '0x4200000000000000000000000000000000000006',
@@ -72,7 +77,8 @@ const BASE_WETH: Token = {
     name: 'Wrapped Ether',
     symbol: 'WETH',
     decimals: 18,
-    priceUSD: 2450.0
+    priceUSD: 2450.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const BASE_AERO: Token = {
     address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631',
@@ -80,7 +86,8 @@ const BASE_AERO: Token = {
     name: 'Aerodrome',
     symbol: 'AERO',
     decimals: 18,
-    priceUSD: 1.25
+    priceUSD: 1.25,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const OP_WETH: Token = {
     address: '0x4200000000000000000000000000000000000006',
@@ -88,7 +95,8 @@ const OP_WETH: Token = {
     name: 'Wrapped Ether',
     symbol: 'WETH',
     decimals: 18,
-    priceUSD: 2450.0
+    priceUSD: 2450.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const OP_OP: Token = {
     address: '0x4200000000000000000000000000000000000042',
@@ -96,7 +104,8 @@ const OP_OP: Token = {
     name: 'Optimism',
     symbol: 'OP',
     decimals: 18,
-    priceUSD: 1.65
+    priceUSD: 1.65,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const BSC_WBNB: Token = {
     address: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c',
@@ -104,7 +113,8 @@ const BSC_WBNB: Token = {
     name: 'Wrapped BNB',
     symbol: 'WBNB',
     decimals: 18,
-    priceUSD: 580.0
+    priceUSD: 580.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const BSC_CAKE: Token = {
     address: '0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82',
@@ -112,7 +122,8 @@ const BSC_CAKE: Token = {
     name: 'PancakeSwap Token',
     symbol: 'CAKE',
     decimals: 18,
-    priceUSD: 1.85
+    priceUSD: 1.85,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const AVAX_WAVAX: Token = {
     address: '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7',
@@ -120,7 +131,8 @@ const AVAX_WAVAX: Token = {
     name: 'Wrapped AVAX',
     symbol: 'WAVAX',
     decimals: 18,
-    priceUSD: 28.5
+    priceUSD: 28.5,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const AVAX_JOE: Token = {
     address: '0x6e84a6216eA6dACC71eE8E6b0a5B7322EEbC0fDd',
@@ -128,7 +140,8 @@ const AVAX_JOE: Token = {
     name: 'Joe Token',
     symbol: 'JOE',
     decimals: 18,
-    priceUSD: 0.38
+    priceUSD: 0.38,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 describe('ELIS Production Swap Failure Remediation — Regression & Verification', () => {
     describe('1. Polygon POL (18 dec) -> USDT (6 dec) Decimal Scaling & Exact Liquidity Math', () => {
@@ -140,22 +153,25 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: POLYGON_USDT,
                 amountInRaw,
-                userAddress: TEST_RECIPIENT,
+                userWalletAddress: TEST_RECIPIENT,
                 slippageTolerancePercent: 0.5
             });
             assert.ok(quote, 'Quote must not be null');
             assert.strictEqual(quote.isExecutable, true, 'Quote must be executable');
             assert.ok(quote.validation, 'Validation result must be present');
             assert.strictEqual(quote.validation.isValid, true, 'Validation must pass');
-            const rawAmountOutBig = BigInt(quote.amountOutRaw || quote.amountOut);
+            const rawAmountOutBig = BigInt(quote.amountOutRaw);
             const formattedAmountOut = parseFloat(quote.amountOutFormatted.replace(/,/g, ''));
             assert.ok(rawAmountOutBig >= 80000n && rawAmountOutBig <= 120000n, `Expected raw units around 99,700 for 1 POL -> USDT (6 dec), got ${rawAmountOutBig.toString()}`);
             assert.ok(formattedAmountOut >= 0.08 && formattedAmountOut <= 0.12, `Expected formatted output around ~0.0997 USDT, got ${formattedAmountOut}`);
+            assert.ok(quote.executionTarget);
             assert.ok(quote.executionTarget.toLowerCase() === QUICKSWAP_V3_ROUTER.toLowerCase() ||
                 quote.executionTarget.toLowerCase() === '0xe592427a0aece92de3edee1f18e0157c05861564', 'Execution target must be a canonical DEX router on Polygon');
-            assert.ok(quote.calldata && quote.calldata.startsWith('0x') && quote.calldata.length > 10, 'Calldata must be valid hex');
-            assert.notStrictEqual(quote.calldata, '0x', 'Calldata must not be 0x');
-            assert.strictEqual(quote.approvalAddress?.toLowerCase(), '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'Native token input requires no ERC20 approval (native sentinel)');
+            const calldata = quote.executableTransaction?.data ?? quote.dexQuote?.calldata;
+            assert.ok(calldata && calldata.startsWith('0x') && calldata.length > 10, 'Calldata must be valid hex');
+            assert.notStrictEqual(calldata, '0x', 'Calldata must not be 0x');
+            const approvalTarget = quote.executableTransaction?.approvalTarget ?? quote.dexQuote?.approvalTarget;
+            assert.strictEqual(approvalTarget?.toLowerCase(), '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'Native token input requires no ERC20 approval (native sentinel)');
         });
         it('scales output proportionally for 0.1 POL and 10 POL inputs', async () => {
             const quoteSmall = await defaultElisRouter.getQuote({
@@ -164,10 +180,10 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: POLYGON_USDT,
                 amountInRaw: '100000000000000000',
-                userAddress: TEST_RECIPIENT,
+                userWalletAddress: TEST_RECIPIENT,
                 slippageTolerancePercent: 0.5
             });
-            const rawSmall = BigInt(quoteSmall.amountOutRaw || quoteSmall.amountOut);
+            const rawSmall = BigInt(quoteSmall.amountOutRaw);
             assert.ok(rawSmall >= 8000n && rawSmall <= 12000n, `0.1 POL should yield ~9,970 units, got ${rawSmall}`);
             const quoteLarge = await defaultElisRouter.getQuote({
                 sourceChainId: 'polygon',
@@ -175,10 +191,10 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: POLYGON_USDT,
                 amountInRaw: '10000000000000000000',
-                userAddress: TEST_RECIPIENT,
+                userWalletAddress: TEST_RECIPIENT,
                 slippageTolerancePercent: 0.5
             });
-            const rawLarge = BigInt(quoteLarge.amountOutRaw || quoteLarge.amountOut);
+            const rawLarge = BigInt(quoteLarge.amountOutRaw);
             assert.ok(rawLarge >= 800000n && rawLarge <= 1200000n, `10 POL should yield ~997,000 units, got ${rawLarge}`);
         });
     });
@@ -285,6 +301,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: ETH_USDC,
                 tokenOut: ARB_WETH,
                 amountInRaw: '1000000000',
+                slippageTolerancePercent: 0.5,
                 recipientAddress: TEST_RECIPIENT
             });
             assert.ok(quote, 'Across quote must be present');
@@ -300,6 +317,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: ETH_USDC,
                 tokenOut: POLYGON_USDT,
                 amountInRaw: '500000000',
+                slippageTolerancePercent: 0.5,
                 recipientAddress: TEST_RECIPIENT
             });
             assert.ok(quote, 'deBridge quote must be present');
@@ -315,6 +333,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: ETH_USDC,
                 tokenOut: ARB_WETH,
                 amountInRaw: '1000000000',
+                slippageTolerancePercent: 0.5,
                 recipientAddress: TEST_RECIPIENT
             });
             assert.ok(quote, 'Stargate quote must be present');
@@ -332,7 +351,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: POLYGON_USDT,
                 amountInRaw: '1000000000000000000',
-                userAddress: TEST_RECIPIENT,
+                userWalletAddress: TEST_RECIPIENT,
                 slippageTolerancePercent: 0.5
             });
             assert.ok(quote.executableTransaction);
@@ -344,7 +363,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: POLYGON_USDT,
                 amountInRaw: tx.value || '1000000000000000000',
-                amountOutExpectedRaw: quote.amountOutRaw || quote.amountOut,
+                amountOutExpectedRaw: quote.amountOutRaw,
                 slippageTolerancePercent: 0.5,
                 calldata: tx.data,
                 valueWei: tx.value
@@ -359,7 +378,8 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 name: 'USD Coin',
                 symbol: 'USDC',
                 decimals: 6,
-                priceUSD: 1.00
+                priceUSD: 1.00,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const quote = await defaultElisRouter.getQuote({
                 sourceChainId: 'polygon',
@@ -367,7 +387,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 tokenIn: POLYGON_POL,
                 tokenOut: ETHEREUM_USDC,
                 amountInRaw: '1000000000000000000',
-                userAddress: TEST_RECIPIENT,
+                userWalletAddress: TEST_RECIPIENT,
                 slippageTolerancePercent: 0.5
             });
             assert.ok(quote, 'Quote must be returned');

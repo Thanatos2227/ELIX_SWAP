@@ -1,20 +1,14 @@
-import { test, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
 import {
   PreBroadcastReadinessAuditor,
-  READ_ONLY_SIMULATION_PREVIEW_ADDRESS,
   validateQuoteTimestamp
 } from '../packages/execution/src/crosschain/preBroadcastReadinessAuditor';
 import {
   BroadcastAuthorizationGate,
-  BroadcastAuthorization,
-  BroadcastExecutionContext,
   BroadcastAuthorizationError
 } from '../packages/execution/src/security/broadcastAuthorizationGate';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
-import { getAcrossSpokePool } from '../packages/contracts/src';
 
 describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', () => {
 
@@ -468,6 +462,7 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
 
     const auditor = new PreBroadcastReadinessAuditor();
     assert.equal(typeof auditor.audit, 'function');
+    assert.equal(typeof mockSigner.sendTransaction, 'function');
     assert.equal(broadcastInvoked, false);
   });
 
@@ -479,6 +474,7 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       transfer: () => { mutationCount++; },
       depositV3: () => { mutationCount++; }
     };
+    assert.equal(typeof mockContract.approve, 'function');
     assert.equal(mutationCount, 0);
   });
 

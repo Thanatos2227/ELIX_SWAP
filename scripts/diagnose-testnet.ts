@@ -14,7 +14,7 @@
  */
 
 import { ethers } from 'ethers';
-import { defaultAuthoritativeNetworkRegistry, defaultChainRegistry } from '../packages/chains/src';
+import { defaultAuthoritativeNetworkRegistry } from '../packages/chains/src';
 import { getAcrossSpokePool } from '../packages/contracts/src';
 
 export interface TestnetDiagnosticReport {
@@ -96,11 +96,11 @@ export async function runTestnetDiagnostic(): Promise<TestnetDiagnosticReport> {
   const arbSepoliaBridgeAddress = getAcrossSpokePool(arbSepoliaChainId);
 
   // 1. Source RPC
-  const { provider: srcProvider, healthyRpc: srcRpc } = await createHealthyProvider(SEPOLIA_RPCS, sepoliaChainId);
+  const { provider: srcProvider } = await createHealthyProvider(SEPOLIA_RPCS, sepoliaChainId);
   const rpcHealthy = srcProvider !== null;
 
   // 2. Destination RPC
-  const { provider: dstProvider, healthyRpc: dstRpc } = await createHealthyProvider(ARBITRUM_SEPOLIA_RPCS, arbSepoliaChainId);
+  const { provider: dstProvider } = await createHealthyProvider(ARBITRUM_SEPOLIA_RPCS, arbSepoliaChainId);
   const destinationRpcHealthy = dstProvider !== null;
 
   // 3. Signer Verification (Safe derivation, no key exposure)
@@ -172,7 +172,7 @@ export async function runTestnetDiagnostic(): Promise<TestnetDiagnosticReport> {
   }
 
   const signerPresent = signerAddress !== null;
-  const routerDeploymentStatus = 'DEPLOYMENT_CONFIGURED';
+  const routerDeploymentStatus: string = 'DEPLOYMENT_CONFIGURED';
 
   let preflightStatus: 'READY_FOR_REAL_TESTNET_EXECUTION' | 'BLOCKED' = 'BLOCKED';
   let blockerReason: string | undefined = 'BLOCKED_NO_FUNDED_KEY';

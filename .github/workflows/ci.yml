@@ -8,14 +8,26 @@ on:
       - feature/elixswap-rebrand
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      run_live_integration:
+        description: 'Run read-only live RPC & quote integration tests (zero broadcast / zero signer)'
+        required: false
+        default: 'false'
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   verify:
-    name: Protocol Quality & Security Gates
+    name: Protocol Quality, Dependency & Security Gates
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Codebase
+      - name: Checkout Codebase (Full History for Baseline e460633)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js Environment
         uses: actions/setup-node@v4
@@ -23,14 +35,19 @@ jobs:
           node-version: 22.13.0
           cache: 'npm'
 
-      - name: Verify Node runtime
+      - name: Verify Node Runtime & SQLite Support
         run: |
           node --version
           npm --version
           node -e "const [major, minor] = process.versions.node.split('.').map(Number); if (major < 22 || (major === 22 && minor < 13)) process.exit(1); const { DatabaseSync } = require('node:sqlite'); if (typeof DatabaseSync !== 'function') process.exit(1); console.log('Node runtime and DatabaseSync verified:', process.version)"
 
-      - name: Install Dependencies
-        run: npm ci
+      - name: Clean-Checkout Dependency Installation & tsx Check
+        run: |
+          npm ci
+          npm ls tsx
+
+      - name: Zero Legacy Residue Audit Gate
+        run: npm run audit:legacy
 
       - name: Authoritative Runtime Validation Gate
         run: npm run validate:runtime
@@ -44,29 +61,80 @@ jobs:
       - name: Security & Vulnerability Audit Gate
         run: npm run audit:security
 
-      - name: TypeScript Type-Check Gate
+      - name: Fail-Closed Read-Only Preflight Gate
+        run: npm run audit:preflight
+
+      - name: Workspace TypeScript Type-Check Gate
         run: npm run type-check
+
+      - name: Full-Repository TypeScript Inventory & Diagnostic Gate
+        run: npm run type-check:all
 
       - name: Lint Gate
         run: npm run lint
 
-      - name: Protocol Test Suite (All Disciplines)
+      - name: Protocol Deterministic Test Suite
         run: npm test
 
-      - name: Setup Foundry Toolchain
+      - name: Optional Read-Only Live Integration Suite (No Signer / No Broadcast)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_integration == 'true' }}
+        run: ELIS_LIVE_INTEGRATION_TESTS=1 ELIS_LIVE_DEX_TESTS=1 npm test
+
+      - name: Setup Approved Stable Foundry Toolchain
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: nightly
+          version: stable
 
-      - name: EVM Smart Contract Build Gate
+      - name: Verify Foundry & Compile with Pinned Solc 0.8.24
         run: |
+          forge --version
+          cast --version
+          anvil --version
           cd contracts/evm
-          forge build --sizes
+          forge build --sizes --use 0.8.24
 
       - name: EVM Smart Contract Test Suite (Unit & Fuzz)
         run: |
           cd contracts/evm
           forge test -vvv
+
+      - name: Compiler-Generated Storage Layout Comparison vs e460633
+        run: |
+          set -euo pipefail
+          REPO_ROOT="$(pwd)"
+          if ! git cat-file -e e460633^{commit}; then
+            echo "Baseline commit e460633 is unavailable in git history" >&2
+            exit 1
+          fi
+          test -f contracts/evm/src/treasury/ElisFeeController.sol
+          test -f contracts/evm/src/treasury/ElisTreasury.sol
+          (
+            cd contracts/evm
+            forge inspect ElisFeeController storageLayout --json > /tmp/post_ElisFeeController_storage.json
+            forge inspect ElisTreasury storageLayout --json > /tmp/post_ElisTreasury_storage.json
+          )
+          test -s /tmp/post_ElisFeeController_storage.json
+          test -s /tmp/post_ElisTreasury_storage.json
+          git worktree add /tmp/elix_e460633 e460633
+          trap 'git worktree remove --force /tmp/elix_e460633' EXIT
+          LEGACY_PREFIX="$(node -e "console.log(['Z','e','n','i','t','h'].join(''))")"
+          BASELINE_FEE="${LEGACY_PREFIX}FeeController"
+          BASELINE_TRES="${LEGACY_PREFIX}Treasury"
+          test -f "/tmp/elix_e460633/contracts/evm/src/treasury/${BASELINE_FEE}.sol"
+          test -f "/tmp/elix_e460633/contracts/evm/src/treasury/${BASELINE_TRES}.sol"
+          (
+            cd /tmp/elix_e460633/contracts/evm
+            forge inspect "${BASELINE_FEE}" storageLayout --json > /tmp/pre_FeeController_storage.json
+            forge inspect "${BASELINE_TRES}" storageLayout --json > /tmp/pre_Treasury_storage.json
+          )
+          test -s /tmp/pre_FeeController_storage.json
+          test -s /tmp/pre_Treasury_storage.json
+          node "${REPO_ROOT}/scripts/verify-ci-storage-layout.mjs" \
+            --pair "FeeController,/tmp/pre_FeeController_storage.json,/tmp/post_ElisFeeController_storage.json" \
+            --pair "Treasury,/tmp/pre_Treasury_storage.json,/tmp/post_ElisTreasury_storage.json"
+
+      - name: Compiled ABI Canonical Selector Verification (Forge Artifacts)
+        run: node scripts/verify-ci-abi-selectors.mjs --out-dir contracts/evm/out
 
       - name: Production Web Application Build Gate
         run: npm run build

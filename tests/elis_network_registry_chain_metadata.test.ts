@@ -645,7 +645,7 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
     });
     describe('Suite 18: Security & Adversarial Attack Matrix', () => {
         it('18.1 Rejects registering duplicate networkId with different canonical data', () => {
-            const customReg = new AuthoritativeNetworkRegistry(undefined, true);
+            new AuthoritativeNetworkRegistry(undefined, true);
             const duplicateNet: AuthoritativeNetworkIdentity = {
                 ...ELIS_AUTHORITATIVE_NETWORKS.polygon,
                 canonicalName: 'Conflicting Polygon'

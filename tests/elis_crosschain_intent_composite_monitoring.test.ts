@@ -1,36 +1,67 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CompositeSettlementMonitoringEngine, computeCanonicalIntentId } from '@elis/execution';
-import { Interface, parseEther } from 'ethers';
+import { Interface } from 'ethers';
 import type { CanonicalCrossChainIntent, TokenIdentity } from '@elis/types';
+function makeTestTokenIdentity(params: { networkId: string; chainNum: number; symbol: string; name: string; address: string; decimals: number }): TokenIdentity {
+    return {
+        tokenId: `${params.networkId}:${params.symbol.toLowerCase()}`,
+        networkId: params.networkId,
+        networkIdentityKey: `EVM:eip155:${params.chainNum}`,
+        family: 'EVM',
+        namespace: 'eip155',
+        symbol: params.symbol,
+        name: params.name,
+        address: params.address,
+        decimals: params.decimals,
+        standard: 'ERC20',
+        assetType: 'FUNGIBLE_TOKEN',
+        verificationStatus: 'IDENTITY_VERIFIED',
+        verificationDimensions: {
+            identityVerified: true,
+            addressVerified: true,
+            standardVerified: true,
+            decimalsVerified: true,
+            metadataVerified: true,
+            contractCodeVerified: true,
+            networkVerified: true
+        },
+        metadataStatus: 'LIVE_VERIFIED',
+        capabilityLevel: 'LIVE_VERIFIED',
+        onboardingState: 'LIVE_VERIFIED',
+        source: 'CANONICAL_SEED',
+        isNative: false,
+        isWrappedNative: false,
+        isFungible: true,
+        isNFT: false,
+        isMultiToken: false
+    };
+}
 describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Monitoring', () => {
-    const tokenPolygonUSDC: TokenIdentity = {
+    const tokenPolygonUSDC: TokenIdentity = makeTestTokenIdentity({
         networkId: 'polygon',
+        chainNum: 137,
         symbol: 'USDC',
         name: 'USD Coin',
         address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
-        decimals: 6,
-        isNative: false,
-        isFungible: true
-    };
-    const tokenArbitrumUSDC: TokenIdentity = {
+        decimals: 6
+    });
+    const tokenArbitrumUSDC: TokenIdentity = makeTestTokenIdentity({
         networkId: 'arbitrum',
+        chainNum: 42161,
         symbol: 'USDC',
         name: 'USD Coin (Native)',
         address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
-        decimals: 6,
-        isNative: false,
-        isFungible: true
-    };
-    const tokenPolygonWMATIC: TokenIdentity = {
+        decimals: 6
+    });
+    const tokenPolygonWMATIC: TokenIdentity = makeTestTokenIdentity({
         networkId: 'polygon',
+        chainNum: 137,
         symbol: 'WMATIC',
         name: 'Wrapped Matic',
         address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270',
-        decimals: 18,
-        isNative: false,
-        isFungible: true
-    };
+        decimals: 18
+    });
     const recipientAddress = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
     const erc20Interface = new Interface([
         'event Transfer(address indexed from, address indexed to, uint256 value)'
@@ -40,8 +71,8 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
             const intentId1 = computeCanonicalIntentId({
                 sourceChainId: 137,
                 destinationChainId: 42161,
-                inputTokenAddress: tokenPolygonUSDC.address,
-                requestedOutputTokenAddress: tokenArbitrumUSDC.address,
+                inputTokenAddress: tokenPolygonUSDC.address!,
+                requestedOutputTokenAddress: tokenArbitrumUSDC.address!,
                 inputAmountRaw: 1000000n,
                 minimumOutputRaw: 995000n,
                 recipient: recipientAddress,
@@ -52,8 +83,8 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
             const intentId2 = computeCanonicalIntentId({
                 sourceChainId: 137,
                 destinationChainId: 42161,
-                inputTokenAddress: tokenPolygonUSDC.address,
-                requestedOutputTokenAddress: tokenArbitrumUSDC.address,
+                inputTokenAddress: tokenPolygonUSDC.address!,
+                requestedOutputTokenAddress: tokenArbitrumUSDC.address!,
                 inputAmountRaw: 1000000n,
                 minimumOutputRaw: 995000n,
                 recipient: recipientAddress,
@@ -161,7 +192,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
                 gasUsed: 120000n,
                 logs: [
                     {
-                        address: tokenArbitrumUSDC.address,
+                        address: tokenArbitrumUSDC.address!,
                         topics: transferLog.topics as string[],
                         data: transferLog.data
                     }
@@ -339,7 +370,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
                     gasUsed: 150000n,
                     logs: [
                         {
-                            address: tokenArbitrumUSDC.address,
+                            address: tokenArbitrumUSDC.address!,
                             topics: transferLog.topics as string[],
                             data: transferLog.data
                         }
@@ -399,7 +430,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
                     gasUsed: 110000n,
                     logs: [
                         {
-                            address: tokenArbitrumUSDC.address,
+                            address: tokenArbitrumUSDC.address!,
                             topics: transferLog.topics as string[],
                             data: transferLog.data
                         }
@@ -419,7 +450,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
                 intentId: 'golden-path-c',
                 sourceChainId: 42161,
                 destinationChainId: 42161,
-                inputToken: { networkId: 'arbitrum', symbol: 'WETH', name: 'Wrapped Ether', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', decimals: 18, isNative: false, isFungible: true },
+                inputToken: makeTestTokenIdentity({ networkId: 'arbitrum', chainNum: 42161, symbol: 'WETH', name: 'Wrapped Ether', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', decimals: 18 }),
                 requestedOutputToken: tokenArbitrumUSDC,
                 inputAmountRaw: 100000000000000n,
                 minimumOutputRaw: 267651n,
@@ -487,7 +518,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
                     gasUsed: 220000n,
                     logs: [
                         {
-                            address: tokenArbitrumUSDC.address,
+                            address: tokenArbitrumUSDC.address!,
                             topics: transferLog.topics as string[],
                             data: transferLog.data
                         }
@@ -581,7 +612,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
             engine.reconcileDestinationSettlement({
                 intentId: intent.intentId,
                 destinationTxHash: '0xwrongrec',
-                receipt: { status: 1, blockNumber: 100, logs: [{ address: tokenArbitrumUSDC.address, topics: transferLog.topics as string[], data: transferLog.data }] }
+                receipt: { status: 1, blockNumber: 100, logs: [{ address: tokenArbitrumUSDC.address!, topics: transferLog.topics as string[], data: transferLog.data }] }
             });
             const status = engine.getMonitoringStatus(intent.intentId)!;
             assert.notEqual(status.settlement.state, 'SETTLED');
@@ -607,7 +638,7 @@ describe('ELIS — Phase 2 Task 51: Cross-Chain Intent & Composite Settlement Mo
             engine.reconcileDestinationSettlement({
                 intentId: intent.intentId,
                 destinationTxHash: '0xunderdel',
-                receipt: { status: 1, blockNumber: 100, logs: [{ address: tokenArbitrumUSDC.address, topics: transferLog.topics as string[], data: transferLog.data }] }
+                receipt: { status: 1, blockNumber: 100, logs: [{ address: tokenArbitrumUSDC.address!, topics: transferLog.topics as string[], data: transferLog.data }] }
             });
             const status = engine.getMonitoringStatus(intent.intentId)!;
             assert.notEqual(status.settlement.state, 'SETTLED');

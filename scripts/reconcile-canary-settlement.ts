@@ -1,4 +1,4 @@
-import { JsonRpcProvider, Contract, formatUnits, formatEther, getAddress, Interface, id } from 'ethers';
+import { JsonRpcProvider, Contract, formatUnits, formatEther, getAddress, Interface } from 'ethers';
 const POLYGON_RPCS = [
     'https://polygon-bor-rpc.publicnode.com',
     'https://polygon.drpc.org',

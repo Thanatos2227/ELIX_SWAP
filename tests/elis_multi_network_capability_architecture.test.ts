@@ -1,6 +1,6 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { NetworkCapabilityRegistry, defaultNetworkCapabilityRegistry, NETWORK_CAPABILITY_HIERARCHY, NetworkCapabilityLevel, NetworkOnboardingState, NetworkFamily, NetworkOperationalStatus, NETWORK_FAMILIES, isValidAddressForFamily, isValidTxHashForFamily, getNetworkFamilyDefinition, EvmExecutionAdapter, UnsupportedExecutionAdapter, ELIS_NETWORK_PROFILES, NetworkCapabilityProfile } from '../packages/chains/src';
+import { NetworkCapabilityRegistry, defaultNetworkCapabilityRegistry, NETWORK_CAPABILITY_HIERARCHY, NetworkCapabilityLevel, NetworkOnboardingState, NetworkFamily, isValidAddressForFamily, isValidTxHashForFamily, getNetworkFamilyDefinition, EvmExecutionAdapter, UnsupportedExecutionAdapter, ELIS_NETWORK_PROFILES, NetworkCapabilityProfile } from '../packages/chains/src';
 import { RouteCapabilityFilter } from '../packages/routing/src/arbitration/routeCapabilityFilter';
 import { ExecutionPlanBuilder } from '../packages/execution/src/executionPlanBuilder';
 import { NormalizedRoute, QuoteRequest } from '../packages/types/src';
@@ -546,59 +546,73 @@ describe('ELIS — PHASE 2 TASK 36: MULTI-NETWORK CAPABILITY ARCHITECTURE CERTIF
     });
     describe('Suite 16: Route Arbitration Integration (Gate 0)', () => {
         it('16.1 Route on certified LIVE_VERIFIED networks passes Gate 0', () => {
+            const usdcPoly = { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'polygon', verificationTier: 'VERIFIED_CANONICAL' as const };
+            const usdcArb = { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'arbitrum', verificationTier: 'VERIFIED_CANONICAL' as const };
             const route: NormalizedRoute = {
-                id: 'route-poly-arb',
-                routeType: 'CROSS_CHAIN_DIRECT',
+                routeId: 'route-poly-arb',
+                routeType: 'DIRECT_CROSS_CHAIN',
                 sourceChainId: '137',
                 destinationChainId: '42161',
-                sourceToken: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, chainId: 137 },
-                destinationToken: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, chainId: 42161 },
-                amountInRaw: '100000000',
+                sourceToken: usdcPoly,
+                destinationToken: usdcArb,
+                inputAmountRaw: '100000000',
                 expectedOutputRaw: '99800000',
                 minimumOutputRaw: '99500000',
+                totalFeeRaw: '0',
+                feeToken: usdcPoly,
+                estimatedGasRaw: '150000',
+                estimatedGasCostRaw: '0',
                 bridgeProvider: 'across',
                 capabilityLevel: 'LIVE_VERIFIED',
                 freshnessState: 'FRESH',
                 quotedAt: Date.now() - 5000,
                 expiresAt: Date.now() + 60000,
-                isExecutable: true,
-                steps: []
+                isExecutable: true
             };
             const req: QuoteRequest = {
-                sourceChainId: 137,
-                destinationChainId: 42161,
-                tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, chainId: 137 },
-                tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, chainId: 42161 },
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                tokenIn: usdcPoly,
+                tokenOut: usdcArb,
                 amountInRaw: '100000000',
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: '0x0000000000000000000000000000000000000001',
                 executionMode: 'LIVE_EXECUTION'
             };
             const res = RouteCapabilityFilter.evaluate(route, req, { executionMode: 'LIVE_EXECUTION' });
             assert.ok(res.passedGates.includes('GATE_0_NETWORK_CAPABILITY'), 'Must pass Gate 0');
         });
         it('16.2 Route on UNSUPPORTED source network fails Gate 0 and is rejected', () => {
+            const algoToken = { address: 'native', name: 'Algorand', symbol: 'ALGO', decimals: 6, chainId: 'algorand', verificationTier: 'UNVERIFIED' as const };
+            const usdcArb = { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'arbitrum', verificationTier: 'VERIFIED_CANONICAL' as const };
             const route: NormalizedRoute = {
-                id: 'route-unsupported-src',
-                routeType: 'CROSS_CHAIN_DIRECT',
+                routeId: 'route-unsupported-src',
+                routeType: 'DIRECT_CROSS_CHAIN',
                 sourceChainId: 'algorand',
                 destinationChainId: '42161',
-                sourceToken: { address: 'native', symbol: 'ALGO', decimals: 6, chainId: 0 },
-                destinationToken: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, chainId: 42161 },
-                amountInRaw: '100000000',
+                sourceToken: algoToken,
+                destinationToken: usdcArb,
+                inputAmountRaw: '100000000',
                 expectedOutputRaw: '99800000',
                 minimumOutputRaw: '99500000',
+                totalFeeRaw: '0',
+                feeToken: algoToken,
+                estimatedGasRaw: '150000',
+                estimatedGasCostRaw: '0',
                 capabilityLevel: 'LIVE_VERIFIED',
                 freshnessState: 'FRESH',
                 quotedAt: Date.now() - 5000,
                 expiresAt: Date.now() + 60000,
-                isExecutable: true,
-                steps: []
+                isExecutable: true
             };
             const req: QuoteRequest = {
-                sourceChainId: 0,
-                destinationChainId: 42161,
-                tokenIn: { address: 'native', symbol: 'ALGO', decimals: 6, chainId: 0 },
-                tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, chainId: 42161 },
+                sourceChainId: 'algorand',
+                destinationChainId: 'arbitrum',
+                tokenIn: algoToken,
+                tokenOut: usdcArb,
                 amountInRaw: '100000000',
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: '0x0000000000000000000000000000000000000001',
                 executionMode: 'LIVE_EXECUTION'
             };
             const res = RouteCapabilityFilter.evaluate(route, req, { executionMode: 'LIVE_EXECUTION' });
@@ -607,29 +621,36 @@ describe('ELIS — PHASE 2 TASK 36: MULTI-NETWORK CAPABILITY ARCHITECTURE CERTIF
             assert.match(res.unexecutableReason!, /SOURCE_NETWORK_UNSUPPORTED/);
         });
         it('16.3 Route targeting UNSUPPORTED destination network fails Gate 0 and is rejected', () => {
+            const usdcPoly = { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'polygon', verificationTier: 'VERIFIED_CANONICAL' as const };
+            const adaToken = { address: 'native', name: 'Cardano', symbol: 'ADA', decimals: 6, chainId: 'cardano', verificationTier: 'UNVERIFIED' as const };
             const route: NormalizedRoute = {
-                id: 'route-unsupported-dst',
-                routeType: 'CROSS_CHAIN_DIRECT',
+                routeId: 'route-unsupported-dst',
+                routeType: 'DIRECT_CROSS_CHAIN',
                 sourceChainId: '137',
                 destinationChainId: 'cardano',
-                sourceToken: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, chainId: 137 },
-                destinationToken: { address: 'native', symbol: 'ADA', decimals: 6, chainId: 0 },
-                amountInRaw: '100000000',
+                sourceToken: usdcPoly,
+                destinationToken: adaToken,
+                inputAmountRaw: '100000000',
                 expectedOutputRaw: '99800000',
                 minimumOutputRaw: '99500000',
+                totalFeeRaw: '0',
+                feeToken: usdcPoly,
+                estimatedGasRaw: '150000',
+                estimatedGasCostRaw: '0',
                 capabilityLevel: 'LIVE_VERIFIED',
                 freshnessState: 'FRESH',
                 quotedAt: Date.now() - 5000,
                 expiresAt: Date.now() + 60000,
-                isExecutable: true,
-                steps: []
+                isExecutable: true
             };
             const req: QuoteRequest = {
-                sourceChainId: 137,
-                destinationChainId: 0,
-                tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, chainId: 137 },
-                tokenOut: { address: 'native', symbol: 'ADA', decimals: 6, chainId: 0 },
+                sourceChainId: 'polygon',
+                destinationChainId: 'cardano',
+                tokenIn: usdcPoly,
+                tokenOut: adaToken,
                 amountInRaw: '100000000',
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: '0x0000000000000000000000000000000000000001',
                 executionMode: 'LIVE_EXECUTION'
             };
             const res = RouteCapabilityFilter.evaluate(route, req, { executionMode: 'LIVE_EXECUTION' });

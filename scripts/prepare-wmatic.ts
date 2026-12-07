@@ -1,8 +1,5 @@
 import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, Wallet, getAddress, parseEther } from 'ethers';
 import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
-import { defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { defaultAuthoritativeDexRegistry } from '@elis/routing';
-import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
 import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
@@ -101,13 +98,11 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
         process.env.PRIVATE_KEY;
     const normalizedKey = normalizePrivateKey(rawKey);
     let signerWallet: Wallet | null = null;
-    let signerVerified = false;
     if (normalizedKey) {
         try {
             const w = new Wallet(normalizedKey, provider);
             if (w.address.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
                 signerWallet = w;
-                signerVerified = true;
                 console.log(`[STAGE 2] Signer Verification: Authorized wallet match confirmed.`);
             }
             else {

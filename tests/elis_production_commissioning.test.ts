@@ -1,31 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet } from 'ethers';
+import { Interface } from 'ethers';
 import {
-    defaultAuthoritativeNetworkRegistry,
-    defaultChainRegistry,
-    ELIS_AUTHORITATIVE_NETWORKS
+    defaultAuthoritativeNetworkRegistry
 } from '../packages/chains/src';
 import {
-    resolveScopedSignerKey,
-    resolveSecureSignerKey
+    resolveScopedSignerKey
 } from '../scripts/secure-runtime-loader';
 import {
     validateNetworkRegistry
 } from '../scripts/validate-networks';
 import {
-    ExecutionPlanBuilder,
     sealPlan,
-    computeExecutionPlanHash,
-    validateExecutionPlanAuthorization,
     validateTransactionPlanEquivalence,
     verifyDestinationSettlement,
-    SQLiteCrossChainStateRepository,
-    ExecutionIntegrationPipeline
+    SQLiteCrossChainStateRepository
 } from '../packages/execution/src';
 import {
     ZERO_ADDRESS,
-    ACROSS_SPOKE_POOLS,
     ACROSS_SPOKE_POOL_ABI
 } from '../packages/contracts/src';
 import { ExecutionPlan, Token } from '../packages/types/src';
@@ -109,7 +101,7 @@ function createSampleTestnetPlan(): ExecutionPlan {
                 outputTokenAddress: ARB_SEPOLIA_USDC,
                 expectedAmountOutRaw: '99800000',
                 minimumAmountOutRaw: '99500000',
-                status: 'IDLE',
+                status: 'PENDING',
                 dependencies: [],
                 retryPolicy: { maxRetries: 2, backoffMs: 2000, timeoutMs: 60000 }
             }
@@ -263,9 +255,8 @@ test('ELIS — PRODUCTION COMMISSIONING & DEPLOYMENT INTEGRITY SUITE', async (t)
         const intent = {
             intentId: plan.planId,
             userAddress: USER_ADDR,
-            recipientAddress: USER_ADDR,
-            sourceChainId: 11155111,
-            destinationChainId: 421614,
+            sourceChainId: '11155111',
+            destinationChainId: '421614',
             sourceTokenAddress: SEPOLIA_USDC,
             sourceTokenSymbol: 'USDC',
             destinationTokenAddress: ARB_SEPOLIA_USDC,
@@ -276,9 +267,8 @@ test('ELIS — PRODUCTION COMMISSIONING & DEPLOYMENT INTEGRITY SUITE', async (t)
             provider: 'across',
             routeId: plan.routeId,
             deadline: Date.now() + 3600000,
-            slippageBps: 50,
-            nonce: 100,
-            status: 'PENDING' as const,
+            nonce: '100',
+            status: 'CREATED' as const,
             createdAt: Date.now(),
             updatedAt: Date.now()
         };

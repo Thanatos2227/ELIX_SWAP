@@ -1,9 +1,8 @@
-import test, { describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { ExecutionPlan, ExecutionPlanStep, QuoteRequest, NormalizedRoute, Token } from '@elis/types';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, ExecutionCoordinator, computeExecutionPlanHash, sealPlan, verifyPlanIntegrity, assertPlanIntegrity, PlanIntegrityBreachError, ExecutionPlanMutationError, GoldenPathCrashRecoveryCoordinator, verifyDestinationSettlement, extractActualSourceSwapOutput, CrossChainStatusReconciler, defaultInMemoryRepository, InMemoryCrossChainStateRepository, validateTransactionStateTransition } from '@elis/execution';
-import { ZERO_ADDRESS, RecipientMismatchError, SecurityPolicyViolationError, SignerRequiredError, ExecutionUnavailableError, SourceSwapFailedError, BridgeFailedError, AmountMismatchError, QuoteUnavailableError, BroadcastUncertainError, AmbiguousBroadcastError, ExecutionPlanValidationError, InvalidExecutionTargetError } from '@elis/contracts';
+import { QuoteRequest, NormalizedRoute, Token } from '@elis/types';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, ExecutionCoordinator, computeExecutionPlanHash, sealPlan, verifyPlanIntegrity, assertPlanIntegrity, PlanIntegrityBreachError, GoldenPathCrashRecoveryCoordinator, verifyDestinationSettlement, extractActualSourceSwapOutput, InMemoryCrossChainStateRepository, validateTransactionStateTransition } from '@elis/execution';
+import { RecipientMismatchError, SignerRequiredError, SourceSwapFailedError, BridgeFailedError, AmountMismatchError, QuoteUnavailableError, BroadcastUncertainError, AmbiguousBroadcastError, ExecutionPlanValidationError, InvalidExecutionTargetError } from '@elis/contracts';
 import { ExecutionStateMachine } from '../packages/execution/src/stateMachine';
 const DEFAULT_USER = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 const SPOKE_POOL_POLYGON = '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096';
@@ -24,15 +23,6 @@ const ARBITRUM_USDC: Token = {
     chainId: 'arbitrum',
     verificationTier: 'VERIFIED_CANONICAL'
 };
-const POLYGON_POL: Token = {
-    address: '0x0000000000000000000000000000000000001010',
-    symbol: 'POL',
-    name: 'Polygon Ecosystem Token',
-    decimals: 18,
-    chainId: 'polygon',
-    isNative: true,
-    verificationTier: 'VERIFIED_CANONICAL'
-};
 function makeBaseRequest(overrides: Partial<QuoteRequest> = {}): QuoteRequest {
     return {
         sourceChainId: 'polygon',
@@ -40,7 +30,6 @@ function makeBaseRequest(overrides: Partial<QuoteRequest> = {}): QuoteRequest {
         tokenIn: POLYGON_USDC,
         tokenOut: ARBITRUM_USDC,
         amountInRaw: '100000000',
-        amountInFormatted: '100.0',
         userWalletAddress: DEFAULT_USER,
         recipientAddress: DEFAULT_USER,
         slippageTolerancePercent: 0.5,
@@ -61,11 +50,9 @@ function makeNormalizedRoute(overrides: Partial<NormalizedRoute> = {}): Normaliz
         expectedOutputRaw: '99800000',
         minimumOutputRaw: '99500000',
         totalFeeRaw: '100000',
-        bridgeFeeRaw: '80000',
-        dexFeeRaw: '0',
+        feeToken: POLYGON_USDC,
         estimatedGasRaw: '150000',
         estimatedGasCostRaw: '20000000000000',
-        estimatedDurationSec: 30,
         bridgeProvider: 'ACROSS',
         capabilityLevel: 'LIVE_VERIFIED',
         calldata: '0x12345678abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
@@ -926,7 +913,7 @@ describe('15. Execution State Machine & No Skip-State Testing', () => {
     it('15.1 Legal sequential transitions complete cleanly', () => {
         const sm = new ExecutionStateMachine();
         sm.initializeSteps([{ id: 's1', title: 'Step 1', description: 'desc', status: 'PENDING' }]);
-        sm.transitionTo('PREPARING', { id: 's1', status: 'ACTIVE' });
+        sm.transitionTo('QUOTED', { id: 's1', status: 'ACTIVE' });
         sm.transitionTo('SIMULATING', { id: 's1', status: 'ACTIVE' });
         sm.transitionTo('SIMULATED', { id: 's1', status: 'SUCCESS' });
         assert.equal(sm.getStatus(), 'SIMULATED');

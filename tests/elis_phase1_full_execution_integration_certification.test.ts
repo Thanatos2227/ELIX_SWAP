@@ -1,23 +1,22 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { ExecutionIntegrationPipeline, defaultExecutionIntegrationPipeline, PipelineStage, PipelineExecutionParams, PipelineExecutionResult } from '../packages/execution/src/crosschain/executionIntegrationPipeline';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, assertPlanIntegrity, sealPlan, computeExecutionPlanHash } from '../packages/execution/src/executionPlanBuilder';
+import { ExecutionIntegrationPipeline, defaultExecutionIntegrationPipeline } from '../packages/execution/src/crosschain/executionIntegrationPipeline';
+import { ExecutionPlanValidator, assertPlanIntegrity, sealPlan, computeExecutionPlanHash } from '../packages/execution/src/executionPlanBuilder';
 import { ACROSS_V3_INTERFACE } from '../packages/execution/src';
 import { validateExecutionPlanAuthorization } from '../packages/execution/src/security/executionAuthorizationValidator';
 import { validateTransactionPlanEquivalence } from '../packages/execution/src/semantics/semanticEquivalenceValidator';
 import { validateMinimumOutput, validateSourceSwapEconomics, validateBridgeEconomics, calculateDeterministicMinimumOutput } from '../packages/execution/src/economic/economicSafetyValidator';
 import { extractActualSourceSwapOutput } from '../packages/execution/src/crosschain/sourceSwapOutputExtractor';
 import { verifyDestinationSettlement } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
-import { InMemoryCrossChainStateRepository, VALID_SETTLEMENT_STATE_TRANSITIONS, TERMINAL_SETTLEMENT_STATES, validateSettlementStateTransition } from '../packages/execution/src/persistence/repository';
-import { AuthorizationBoundaryBreachError, SemanticEquivalenceBreachError, EconomicSafetyBreachError, MinimumOutputBreachError, PlanIntegrityBreachError, ReorgDetectedError, DestinationEvidenceMismatchError, EvidenceConflictError, SettlementFinalityBreachError, ConfigurationError } from '../packages/contracts/src/errors';
+import { InMemoryCrossChainStateRepository, validateSettlementStateTransition } from '../packages/execution/src/persistence/repository';
+import { AuthorizationBoundaryBreachError, EconomicSafetyBreachError, MinimumOutputBreachError, PlanIntegrityBreachError } from '../packages/contracts/src/errors';
 import { defaultChainRegistry } from '../packages/chains/src/registry';
 import { ExecutionPlan, ExecutionPlanStep, Token } from '../packages/types/src/index';
 const ARB_CHAIN_ID = 42161;
 const POL_CHAIN_ID = 137;
 const ETH_CHAIN_ID = 1;
 const BASE_CHAIN_ID = 8453;
-const OP_CHAIN_ID = 10;
 const AVAX_CHAIN_ID = 43114;
 const POL_USDC = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
 const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
@@ -66,8 +65,8 @@ function makeToken(address: string, symbol: string, chainId: string | number): T
         verificationTier: 'VERIFIED_CANONICAL'
     };
 }
-function makeCanonicalPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan {
-    const basePlan: ExecutionPlan = {
+function makeCanonicalPlan(overrides: Partial<ExecutionPlan & { recipient?: string }> = {}): ExecutionPlan {
+    const basePlan: ExecutionPlan & { recipient?: string } = {
         planId: 'plan-canonical-101',
         routeId: 'route-pol-arb-direct',
         routeType: 'CROSS_CHAIN_DIRECT',
@@ -79,14 +78,11 @@ function makeCanonicalPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPla
         expectedAmountOutRaw: '99800000',
         minimumAmountOutRaw: '99500000',
         isExecutable: true,
-        recipient: USER_WALLET,
-        userWalletAddress: USER_WALLET,
         executionTarget: ACROSS_SPOKE_POOL_POL,
         approvalTarget: ACROSS_SPOKE_POOL_POL,
         calldata: CANONICAL_DEPOSIT_CALLDATA,
-        transactionValue: '0',
         selectedProvider: 'across',
-        estimatedGasLimit: '250000',
+        recipient: USER_WALLET,
         steps: [
             {
                 id: 'step-deposit-01',
@@ -103,10 +99,15 @@ function makeCanonicalPlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPla
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             }
         ],
-        ...overrides
+        currentStepIndex: 0,
+        overallStatus: 'IDLE',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        ...overrides,
+        ...(overrides.diagnostics ? { diagnostics: overrides.diagnostics } : { diagnostics: [] })
     };
     return sealPlan(basePlan);
 }
@@ -493,7 +494,6 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('4.7 Authorization succeeds with allowlisted target address and valid expiration', () => {
             const plan = makeCanonicalPlan();
             const authRes = validateExecutionPlanAuthorization(plan, {
-                expectedUserAddress: USER_WALLET,
                 recipientAddress: USER_WALLET
             });
             assert.strictEqual(authRes.passed, true);
@@ -504,8 +504,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('5.1 Validates transaction exactly equivalent to authorized plan', () => {
             const plan = makeCanonicalPlan();
             const tx = {
-                to: plan.executionTarget,
-                data: plan.calldata,
+                to: plan.executionTarget!,
+                data: plan.calldata!,
                 value: 0n,
                 chainId: POL_CHAIN_ID
             };
@@ -517,7 +517,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             const plan = makeCanonicalPlan();
             const tx = {
                 to: UNRELATED_WALLET,
-                data: plan.calldata,
+                data: plan.calldata!,
                 value: 0n,
                 chainId: POL_CHAIN_ID
             };
@@ -528,7 +528,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('5.3 Calldata divergence between plan and tx fails closed', () => {
             const plan = makeCanonicalPlan();
             const tx = {
-                to: plan.executionTarget,
+                to: plan.executionTarget!,
                 data: '0x999999990000000000000000000000000000000000000000000000000000000000000001',
                 value: 0n,
                 chainId: POL_CHAIN_ID
@@ -540,8 +540,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('5.4 ChainId divergence between plan and tx fails closed', () => {
             const plan = makeCanonicalPlan();
             const tx = {
-                to: plan.executionTarget,
-                data: plan.calldata,
+                to: plan.executionTarget!,
+                data: plan.calldata!,
                 value: 0n,
                 chainId: ARB_CHAIN_ID
             };
@@ -552,8 +552,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('5.5 Native value on non-native route fails closed', () => {
             const plan = makeCanonicalPlan();
             const tx = {
-                to: plan.executionTarget,
-                data: plan.calldata,
+                to: plan.executionTarget!,
+                data: plan.calldata!,
                 value: 1000000000000000000n,
                 chainId: POL_CHAIN_ID
             };
@@ -564,8 +564,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('5.6 Validates matching gas limit within allowable margin', () => {
             const plan = makeCanonicalPlan();
             const tx = {
-                to: plan.executionTarget,
-                data: plan.calldata,
+                to: plan.executionTarget!,
+                data: plan.calldata!,
                 value: 0n,
                 chainId: POL_CHAIN_ID,
                 gasLimit: 300000n
@@ -745,7 +745,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
             const bridgeStep: ExecutionPlanStep = {
                 id: 'step-bridge-02',
@@ -760,9 +760,9 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: ['step-swap-01'],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
-            const plan = sealPlan({
+            const plan = makeCanonicalPlan({
                 planId: 'plan-composite-101',
                 routeId: 'route-composite-pol-arb',
                 routeType: 'CROSS_CHAIN_COMPOSITE',
@@ -777,7 +777,6 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 executionTarget: UNISWAP_V3_ROUTER_POL,
                 approvalTarget: UNISWAP_V3_ROUTER_POL,
                 calldata: '0x11112222',
-                transactionValue: '1000000000000000000',
                 selectedProvider: 'across',
                 steps: [sourceSwapStep, bridgeStep]
             });
@@ -832,7 +831,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         requiredAmountRaw: '1000000000000000000',
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     },
                     {
                         id: 's2',
@@ -844,7 +843,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         requiredAmountRaw: '100000000',
                         status: 'PENDING',
                         dependencies: ['s1'],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
@@ -892,7 +891,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         requiredAmountRaw: '1000000000000000000',
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     },
                     {
                         id: 's2',
@@ -904,7 +903,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         requiredAmountRaw: '100000000',
                         status: 'PENDING',
                         dependencies: ['s1'],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
@@ -950,7 +949,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         outputTokenAddress: POL_USDC,
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     },
                     {
                         id: 's2',
@@ -961,7 +960,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         executionEnvironment: 'EVM',
                         status: 'PENDING',
                         dependencies: ['s1'],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
@@ -1016,7 +1015,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 expectedAmountOutRaw: '100200000'
             });
             assertPlanIntegrity(refreshedPlan);
-            assert.strictEqual(refreshedPlan.recipientAddress, originalPlan.recipientAddress);
+            assert.strictEqual(refreshedPlan.routeId, originalPlan.routeId);
             assert.strictEqual(refreshedPlan.sourceChainId, originalPlan.sourceChainId);
             assert.strictEqual(refreshedPlan.destinationChainId, originalPlan.destinationChainId);
             assert.strictEqual(refreshedPlan.tokenIn.address, originalPlan.tokenIn.address);
@@ -1115,7 +1114,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
-                bridgeTxHash: '0x9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff',
+                providerFillTx: '0x9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff',
                 providerStatus: 'pending'
             });
             assert.strictEqual(res.settlementStatus, 'DESTINATION_STATUS_UNCERTAIN');
@@ -1489,9 +1488,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             assert.strictEqual(res.settlementStatus, 'DESTINATION_FAILED');
         });
         it('12.7 Boundary 7: Reorg block hash mutation halts at Stage 16', async () => {
-            const plan = makeCanonicalPlan({
-                expectedBlockHash: CANONICAL_BLOCK_HASH
-            });
+            const plan = makeCanonicalPlan();
+            (plan as any).expectedBlockHash = CANONICAL_BLOCK_HASH;
             const pipeline = new ExecutionIntegrationPipeline();
             const res = await pipeline.executePipeline({
                 intent: {
@@ -1808,7 +1806,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
             const bridgeStep: ExecutionPlanStep = {
                 id: 'step-bridge',
@@ -1823,9 +1821,9 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: ['step-swap'],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
-            const plan = sealPlan({
+            const plan = makeCanonicalPlan({
                 planId: 'plan-comp-full',
                 routeId: 'route-comp-full',
                 routeType: 'CROSS_CHAIN_COMPOSITE',
@@ -1840,7 +1838,6 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 executionTarget: UNISWAP_V3_ROUTER_POL,
                 approvalTarget: UNISWAP_V3_ROUTER_POL,
                 calldata: '0x1234',
-                transactionValue: '1000000000000000000',
                 selectedProvider: 'across',
                 steps: [sourceStep, bridgeStep]
             });
@@ -1890,7 +1887,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 outputTokenAddress: POL_USDC,
                 status: 'PENDING',
                 dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
             const bridgeStep: ExecutionPlanStep = {
                 id: 'step-bridge-f',
@@ -1901,9 +1898,9 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 executionEnvironment: 'EVM',
                 status: 'PENDING',
                 dependencies: ['step-swap-f'],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
-            const plan = sealPlan({
+            const plan = makeCanonicalPlan({
                 planId: 'plan-comp-revert',
                 routeId: 'route-comp-revert',
                 routeType: 'CROSS_CHAIN_COMPOSITE',
@@ -1937,17 +1934,6 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             assert.strictEqual(res.settlementStatus, 'FAILED');
         });
         it('15.3 Destination step correctly waits on dependency step', () => {
-            const step1: ExecutionPlanStep = {
-                id: 's1',
-                type: 'SOURCE_SWAP',
-                title: 'Swap',
-                description: 'Swap',
-                chainId: '137',
-                executionEnvironment: 'EVM',
-                status: 'PENDING',
-                dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
-            };
             const step2: ExecutionPlanStep = {
                 id: 's2',
                 type: 'BRIDGE_DEPOSIT',
@@ -1957,7 +1943,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 executionEnvironment: 'EVM',
                 status: 'PENDING',
                 dependencies: ['s1'],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
             assert.ok(step2.dependencies.includes('s1'));
         });
@@ -1973,7 +1959,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         executionEnvironment: 'EVM',
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     },
                     {
                         id: 'step-2',
@@ -1984,7 +1970,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         executionEnvironment: 'EVM',
                         status: 'PENDING',
                         dependencies: ['step-1'],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
@@ -2008,7 +1994,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
         it('16.1 Executes same-chain route without any bridge steps', async () => {
             const swapStep: ExecutionPlanStep = {
                 id: 'step-dex-swap',
-                type: 'SWAP',
+                type: 'SOURCE_SWAP',
                 title: 'DEX Swap',
                 description: 'POL -> USDC on Polygon',
                 chainId: String(POL_CHAIN_ID),
@@ -2020,9 +2006,9 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 minimumAmountOutRaw: '99500000',
                 status: 'PENDING',
                 dependencies: [],
-                retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             };
-            const sameChainPlan = sealPlan({
+            const sameChainPlan = makeCanonicalPlan({
                 planId: 'plan-same-chain',
                 routeId: 'route-same-chain-pol',
                 routeType: 'DIRECT',
@@ -2062,7 +2048,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             assert.strictEqual(res.settlementStatus, 'DESTINATION_SETTLED');
         });
         it('16.2 Same-chain execution strictly skips bridge refresh stage', async () => {
-            const sameChainPlan = sealPlan({
+            const sameChainPlan = makeCanonicalPlan({
                 planId: 'plan-same-chain-skip',
                 routeId: 'route-same-chain-pol',
                 routeType: 'DIRECT',
@@ -2077,14 +2063,14 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 steps: [
                     {
                         id: 's1',
-                        type: 'SWAP',
+                        type: 'SOURCE_SWAP',
                         title: 'Swap',
                         description: 'Swap',
                         chainId: String(POL_CHAIN_ID),
                         executionEnvironment: 'EVM',
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
@@ -2255,9 +2241,16 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 sourceChainId: String(POL_CHAIN_ID),
                 destinationChainId: String(ARB_CHAIN_ID),
                 sourceTokenAddress: POL_USDC,
+                sourceTokenSymbol: 'USDC',
                 destinationTokenAddress: ARB_USDC,
-                amountIn: '100000000',
-                expectedAmountOut: '99800000',
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: '100000000',
+                expectedAmountOutRaw: '99800000',
+                minAmountOutRaw: '99500000',
+                provider: 'across',
+                routeId: 'route-crash-relay',
+                nonce: '1',
+                deadline: Date.now() + 3600000,
                 status: 'FULFILLING',
                 sourceTxHash: CANONICAL_TX_HASH,
                 createdAt: Date.now(),
@@ -2271,8 +2264,13 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             const repo = new InMemoryCrossChainStateRepository();
             await repo.createProviderOrder({
                 orderId: 'order-crash-res',
-                providerId: 'across',
+                intentId: 'intent-crash-relay',
+                provider: 'across',
+                sourceChainId: String(POL_CHAIN_ID),
+                destinationChainId: String(ARB_CHAIN_ID),
                 sourceTxHash: CANONICAL_TX_HASH,
+                recipient: USER_WALLET,
+                quoteJson: '{}',
                 status: 'FULFILLING',
                 createdAt: Date.now(),
                 updatedAt: Date.now()
@@ -2493,7 +2491,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 fromAddress: USER_WALLET,
                 toAddress: ACROSS_SPOKE_POOL_POL,
                 calldata: '0x12',
-                value: '0',
+                valueWei: '0',
                 createdAt: Date.now()
             };
             await repo.createTransaction(tx);
@@ -2632,8 +2630,8 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 let rejected = false;
                 try {
                     const res = validateTransactionPlanEquivalence({
-                        to: txTo,
-                        data: txData,
+                        to: txTo!,
+                        data: txData!,
                         chainId: txChain,
                         value: txVal
                     }, plan);
@@ -2772,12 +2770,12 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         minimumAmountOutRaw: '99500000',
                         status: 'PENDING',
                         dependencies: [],
-                        retryPolicy: { maxRetries: 3, backoffMultiplier: 1.5, baseDelayMs: 1000 }
+                        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                     }
                 ]
             });
             const tx = {
-                to: plan.executionTarget,
+                to: plan.executionTarget!,
                 data: depositCalldata,
                 value: 0n,
                 chainId: POL_CHAIN_ID

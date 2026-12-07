@@ -1,11 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { Token, DestinationExecutionRequest, PersistentIntent } from '@elis/types';
-import { SolverEngine, DestinationExecutionEngine, InMemoryCrossChainStateRepository, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '../packages/execution/src';
-import { DEXAggregator, UniswapV3Provider } from '../packages/routing/src';
-import { DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError, ExecutionUnavailableError, InvalidExecutionTargetError, InvalidRecipientAddressError } from '../packages/contracts/src';
+import { SolverEngine, DestinationExecutionEngine, InMemoryCrossChainStateRepository, CrossChainRecoveryEngine } from '../packages/execution/src';
+import { DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError } from '../packages/contracts/src';
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const usdcArb: Token = {
     symbol: 'USDC',
@@ -13,7 +10,7 @@ const usdcArb: Token = {
     address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
     decimals: 6,
     chainId: 'arbitrum',
-    verified: true,
+    verificationTier: 'VERIFIED_CANONICAL',
     priceUSD: 1,
     tags: ['stablecoin']
 };
@@ -23,7 +20,7 @@ const wethArb: Token = {
     address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
     decimals: 18,
     chainId: 'arbitrum',
-    verified: true,
+    verificationTier: 'VERIFIED_CANONICAL',
     priceUSD: 3000
 };
 test('Test 1: Bridge destination arrives -> Destination Execution Prepared (DESTINATION_EXECUTION_READY)', async () => {
@@ -156,7 +153,7 @@ test('Test 5: Destination gas estimation fails -> no submission', async () => {
 });
 test('Test 6: Destination transaction succeeds -> Move to DESTINATION_CONFIRMED', async () => {
     const mockSigner = {
-        sendTransaction: async (tx: any) => ({
+        sendTransaction: async (_tx: any) => ({
             hash: '0xd1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'
         })
     };
@@ -212,7 +209,8 @@ test('Test 9: Wrong destination token -> Fails closed / rejected', async () => {
         name: 'Bad Token',
         address: '0x0000000000000000000000000000000000000000',
         decimals: 18,
-        chainId: 'arbitrum'
+        chainId: 'arbitrum',
+        verificationTier: 'UNVERIFIED'
     };
     const request: DestinationExecutionRequest = {
         intentId: 'intent-test-9',

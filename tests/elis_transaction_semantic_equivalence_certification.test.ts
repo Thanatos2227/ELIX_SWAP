@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, Transaction, sha256, toUtf8Bytes } from 'ethers';
-import { CanonicalTransactionPayload, ExecutionPlan, ExecutionPlanStep, SEMANTIC_FIELD_CLASSIFICATIONS } from '@elis/types';
+import { Interface, Wallet, Transaction } from 'ethers';
+import { CanonicalTransactionPayload, ExecutionPlan, SEMANTIC_FIELD_CLASSIFICATIONS } from '@elis/types';
 import { SemanticEquivalenceBreachError, AbiEncodingMismatchError, ParameterSemanticMismatchError, NativeValueSemanticError, GasSemanticError, ReceiptSemanticError, ApprovalPolicyViolationError, ZERO_ADDRESS, getAcrossSpokePool } from '@elis/contracts';
-import { computeExecutionPlanHash, sealPlan, decodeCalldata, reEncodeCalldata, assertByteForByteEquivalence, decodeRevertData, decodeReceiptEvents, validateTransactionPlanEquivalence, validateEthCallEquivalence, validateEstimateGasEquivalence, validateSigningPayloadEquivalence, validateApprovalSemantics, validateSwapSemantics, validateBridgeSemantics, validateNativeValueSemantics, validateGasSemantics, validateNonceSemantics, validateReceiptSemantics, validateCompositeSemantics, ERC20_INTERFACE, ACROSS_V3_INTERFACE, UNISWAP_V3_INTERFACE } from '../packages/execution/src';
+import { sealPlan, decodeCalldata, reEncodeCalldata, assertByteForByteEquivalence, decodeRevertData, decodeReceiptEvents, validateTransactionPlanEquivalence, validateEthCallEquivalence, validateEstimateGasEquivalence, validateSigningPayloadEquivalence, validateApprovalSemantics, validateSwapSemantics, validateBridgeSemantics, validateNativeValueSemantics, validateGasSemantics, validateNonceSemantics, validateReceiptSemantics, validateCompositeSemantics, ERC20_INTERFACE, ACROSS_V3_INTERFACE, UNISWAP_V3_INTERFACE } from '../packages/execution/src';
 function mulberry32(seed: number): () => number {
     return function () {
         let t = (seed += 0x6d2b79f5);
@@ -18,7 +18,6 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
     const USDC_ETHEREUM = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
     const USDT_ETHEREUM = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
     const SPOKE_POOL_ETHEREUM = getAcrossSpokePool(1);
-    const UNISWAP_ROUTER_ETHEREUM = '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45';
     function createSampleExecutionPlan(): ExecutionPlan {
         const approveCalldata = ERC20_INTERFACE.encodeFunctionData('approve', [
             SPOKE_POOL_ETHEREUM,
@@ -46,16 +45,20 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             destinationChainId: '42161',
             tokenIn: {
                 address: USDC_ETHEREUM,
+                name: 'USD Coin',
                 symbol: 'USDC',
                 decimals: 6,
-                chainId: 1,
+                chainId: '1',
+                verificationTier: 'VERIFIED_CANONICAL',
                 isNative: false
             },
             tokenOut: {
                 address: USDC_ETHEREUM,
+                name: 'USD Coin',
                 symbol: 'USDC',
                 decimals: 6,
-                chainId: 42161,
+                chainId: '42161',
+                verificationTier: 'VERIFIED_CANONICAL',
                 isNative: false
             },
             expectedAmountInRaw: '1000000000',
@@ -65,43 +68,49 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             selectedDex: '',
             executionTarget: SPOKE_POOL_ETHEREUM,
             approvalTarget: SPOKE_POOL_ETHEREUM,
-            recipient: BOB_ADDRESS,
             calldata: depositCalldata,
             expiration: Date.now() + 600000,
             totalFeeRaw: '5000000',
-            overallStatus: 'NOT_STARTED',
+            overallStatus: 'IDLE',
+            currentStepIndex: 0,
+            diagnostics: [],
             isExecutable: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
             steps: [
                 {
                     id: 'step-1-approval',
-                    planId: 'plan-semantic-test-001',
-                    stepIndex: 0,
                     type: 'SOURCE_APPROVAL',
+                    title: 'Approve USDC',
+                    description: 'Approve USDC for Across',
                     status: 'NOT_STARTED',
                     chainId: '1',
+                    executionEnvironment: 'EVM',
                     targetAddress: USDC_ETHEREUM,
                     approvalTarget: SPOKE_POOL_ETHEREUM,
                     requiredAmountRaw: '1000000000',
                     calldata: approveCalldata,
-                    isCritical: true,
-                    dependencies: []
+                    dependencies: [],
+                    retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                 },
                 {
                     id: 'step-2-deposit',
-                    planId: 'plan-semantic-test-001',
-                    stepIndex: 1,
                     type: 'BRIDGE_DEPOSIT',
+                    title: 'Deposit to Across',
+                    description: 'Bridge USDC via Across',
                     status: 'NOT_STARTED',
                     chainId: '1',
+                    executionEnvironment: 'EVM',
                     targetAddress: SPOKE_POOL_ETHEREUM,
                     approvalTarget: SPOKE_POOL_ETHEREUM,
                     requiredAmountRaw: '1000000000',
                     calldata: depositCalldata,
-                    isCritical: true,
-                    dependencies: ['step-1-approval']
+                    dependencies: ['step-1-approval'],
+                    retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
                 }
             ]
         };
+        (plan as any).recipient = BOB_ADDRESS;
         return sealPlan(plan);
     }
     describe('Part 1 — Transaction Construction Inventory', () => {
@@ -110,7 +119,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const depositStep = plan.steps[1];
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: depositStep.calldata!,
                 value: 0n
             };
@@ -133,7 +142,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const depositStep = plan.steps[1];
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: depositStep.calldata!.slice(0, -2) + 'ff',
                 value: 0n
             };
@@ -144,7 +153,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const depositStep = plan.steps[1];
             const tx: CanonicalTransactionPayload = {
                 chainId: 137,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: depositStep.calldata!,
                 value: 0n
             };
@@ -155,7 +164,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const depositStep = plan.steps[1];
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: depositStep.calldata!,
                 value: 1000000n
             };
@@ -655,7 +664,6 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
                 maxPriorityFeePerGas: 1500000000n,
                 type: 2
             };
-            const signedHex = wallet.signingKey.sign(Transaction.from(unsignedTx).unsignedHash).serialized;
             const parsed = Transaction.from(unsignedTx);
             parsed.signature = wallet.signingKey.sign(parsed.unsignedHash);
             const serialized = parsed.serialized;
@@ -928,7 +936,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const depositStep = plan.steps[1];
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: depositStep.calldata!,
                 value: 0n
             };
@@ -942,7 +950,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             ]);
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: depositStep.targetAddress,
+                to: depositStep.targetAddress!,
                 data: wrongDestCalldata,
                 value: 0n
             };
@@ -967,7 +975,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             ]);
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: plan.steps[1].targetAddress,
+                to: plan.steps[1].targetAddress!,
                 data: wrongTokenCalldata,
                 value: 0n
             };
@@ -977,7 +985,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             const plan = createSampleExecutionPlan();
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: plan.steps[1].targetAddress,
+                to: plan.steps[1].targetAddress!,
                 data: plan.steps[1].calldata!,
                 value: 5000000n
             };
@@ -990,7 +998,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             ]);
             const tx: CanonicalTransactionPayload = {
                 chainId: 1,
-                to: plan.steps[1].targetAddress,
+                to: plan.steps[1].targetAddress!,
                 data: tamperedCalldata,
                 value: 0n
             };
@@ -1018,7 +1026,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
             assert.throws(() => validateNativeValueSemantics(1000000n, 0n, false), NativeValueSemanticError);
             const tx: CanonicalTransactionPayload = {
                 chainId: 137,
-                to: plan.steps[1].targetAddress,
+                to: plan.steps[1].targetAddress!,
                 data: plan.steps[1].calldata!,
                 value: 1000000n
             };
@@ -1052,7 +1060,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
                 }
                 const tx: CanonicalTransactionPayload = {
                     chainId: 1,
-                    to: plan.steps[1].targetAddress,
+                    to: plan.steps[1].targetAddress!,
                     data: mutatedCalldata,
                     value: 0n
                 };
@@ -1101,7 +1109,7 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
                 const fieldChoice = Math.floor(rng() * 4);
                 const tx: CanonicalTransactionPayload = {
                     chainId: 1,
-                    to: depositStep.targetAddress,
+                    to: depositStep.targetAddress!,
                     data: depositStep.calldata!,
                     value: 0n
                 };
@@ -1128,7 +1136,6 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
         });
         it('23.4 1,000 Semantic Cross-Field Mutations: 100% fail-closed rejection', () => {
             const rng = mulberry32(0x7A5C35);
-            const plan = createSampleExecutionPlan();
             let rejectionCount = 0;
             for (let i = 0; i < 1000; i++) {
                 const gasLimitMut = BigInt(Math.floor(rng() * 50000));

@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { DexLiveCapabilityVerifier, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, DexAddressVerifier, DexSimulationPipeline, computeBoundedDexCapability, isCapabilityAtLeast, QuickSwapV3DexAdapter, AerodromeDexAdapter, UniswapV3DexAdapter, CANONICAL_POLYGON_WMATIC_USDC_QUICKSWAP_POOL, CANONICAL_BASE_WETH_USDC_AERODROME_POOL, AERODROME_LIVE_VERIFICATION_UNAVAILABLE } from '../packages/routing/src/dex/authoritative';
-import { defaultAuthoritativeNetworkRegistry, AuthoritativeNetworkRegistry, AuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { defaultAuthoritativeTokenRegistry, AuthoritativeTokenRegistry } from '@elis/tokens';
+import { DexLiveCapabilityVerifier, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, DexSimulationPipeline, computeBoundedDexCapability, isCapabilityAtLeast, QuickSwapV3DexAdapter, AerodromeDexAdapter, UniswapV3DexAdapter, CANONICAL_POLYGON_WMATIC_USDC_QUICKSWAP_POOL, CANONICAL_BASE_WETH_USDC_AERODROME_POOL, AERODROME_LIVE_VERIFICATION_UNAVAILABLE } from '../packages/routing/src/dex/authoritative';
+import { defaultAuthoritativeNetworkRegistry, AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
+import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import { LiveDexVerificationError, LiveExecutionBlockedError, DexNetworkMismatchError, SlippagePolicyViolationError, QUICKSWAP_V3_ROUTER_ABI, AERODROME_ROUTER_ABI, UNISWAP_V3_SWAP_ROUTER_ABI } from '@elis/contracts';
-import type { LiveDexPathConfig, LiveDexVerificationMode, CapabilityLevel } from '@elis/types';
+import type { LiveDexPathConfig } from '@elis/types';
 import { Interface, Provider, ZeroAddress } from 'ethers';
 class DeterministicPRNG {
     private state: number;
@@ -55,19 +55,19 @@ function createDeterministicTestProvider(chainId: number, overrides?: {
     };
     return {
         getBlockNumber: async () => overrides?.blockNumber ?? (defaultBlocks[chainId] || 10000000),
-        call: async (tx: any) => {
+        call: async (_tx: any) => {
             if (overrides?.callShouldRevert) {
                 throw new Error(overrides.revertMessage || 'execution reverted');
             }
             return overrides?.callReturn ?? '0x0000000000000000000000000000000000000000000000000de0b6b3a7640000';
         },
-        estimateGas: async (tx: any) => {
+        estimateGas: async (_tx: any) => {
             if (overrides?.estimateGasShouldFail) {
                 throw new Error('gas estimation reverted');
             }
             return overrides?.estimateGasValue ?? 175000n;
         },
-        getCode: async (addr: string) => overrides?.bytecode ?? '0x608060405234801561001057600080fd5b50'
+        getCode: async (_addr: string) => overrides?.bytecode ?? '0x608060405234801561001057600080fd5b50'
     } as unknown as Provider;
 }
 const CANONICAL_USER = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
@@ -549,13 +549,13 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('4.2 Polygon WMATIC wrapped native is registered at 0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', () => {
             const wmatic = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'WMATIC' });
             assert.strictEqual(wmatic.status, 'RESOLVED_EXACT');
-            assert.strictEqual(wmatic.token?.address.toLowerCase(), '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270');
+            assert.strictEqual(wmatic.token!.address!.toLowerCase(), '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270');
             assert.strictEqual(wmatic.token?.decimals, 18);
         });
         it('4.3 Polygon USDC native is registered at 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359 with 6 decimals', () => {
             const usdc = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'USDC' });
             assert.strictEqual(usdc.status, 'RESOLVED_EXACT');
-            assert.strictEqual(usdc.token?.address.toLowerCase(), '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359');
+            assert.strictEqual(usdc.token!.address!.toLowerCase(), '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359');
             assert.strictEqual(usdc.token?.decimals, 6);
         });
         it('4.4 Arbitrum ETH native gas token is registered with 18 decimals', () => {
@@ -567,12 +567,12 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('4.5 Arbitrum WETH wrapped native is registered at 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', () => {
             const weth = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'arbitrum', symbol: 'WETH' });
             assert.strictEqual(weth.status, 'RESOLVED_EXACT');
-            assert.strictEqual(weth.token?.address.toLowerCase(), '0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
+            assert.strictEqual(weth.token!.address!.toLowerCase(), '0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
         });
         it('4.6 Arbitrum USDC is registered at 0xaf88d065e77c8cC2239327C5EDb3A432268e5831 with 6 decimals', () => {
             const usdc = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'arbitrum', symbol: 'USDC' });
             assert.strictEqual(usdc.status, 'RESOLVED_EXACT');
-            assert.strictEqual(usdc.token?.address.toLowerCase(), '0xaf88d065e77c8cc2239327c5edb3a432268e5831');
+            assert.strictEqual(usdc.token!.address!.toLowerCase(), '0xaf88d065e77c8cc2239327c5edb3a432268e5831');
             assert.strictEqual(usdc.token?.decimals, 6);
         });
         it('4.7 Arbitrum ARB token is registered at 0x912CE59144191C1204E64559FE8253a0e49E6548', () => {
@@ -589,12 +589,12 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('4.9 Base WETH wrapped native is registered at 0x4200000000000000000000000000000000000006', () => {
             const weth = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'base', symbol: 'WETH' });
             assert.strictEqual(weth.status, 'RESOLVED_EXACT');
-            assert.strictEqual(weth.token?.address.toLowerCase(), '0x4200000000000000000000000000000000000006');
+            assert.strictEqual(weth.token!.address!.toLowerCase(), '0x4200000000000000000000000000000000000006');
         });
         it('4.10 Base USDC is registered at 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 with 6 decimals', () => {
             const usdc = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'base', symbol: 'USDC' });
             assert.strictEqual(usdc.status, 'RESOLVED_EXACT');
-            assert.strictEqual(usdc.token?.address.toLowerCase(), '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
+            assert.strictEqual(usdc.token!.address!.toLowerCase(), '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913');
             assert.strictEqual(usdc.token?.decimals, 6);
         });
         it('4.11 Ethereum USDC != Arbitrum USDC != Base USDC != Polygon USDC (Network isolation)', () => {
@@ -602,9 +602,9 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
             const arb = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'arbitrum', symbol: 'USDC' }).token!;
             const base = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'base', symbol: 'USDC' }).token!;
             const poly = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'USDC' }).token!;
-            assert.notStrictEqual(eth.address.toLowerCase(), arb.address.toLowerCase());
-            assert.notStrictEqual(arb.address.toLowerCase(), base.address.toLowerCase());
-            assert.notStrictEqual(base.address.toLowerCase(), poly.address.toLowerCase());
+            assert.notStrictEqual(eth.address!.toLowerCase(), arb.address!.toLowerCase());
+            assert.notStrictEqual(arb.address!.toLowerCase(), base.address!.toLowerCase());
+            assert.notStrictEqual(base.address!.toLowerCase(), poly.address!.toLowerCase());
         });
         it('4.12 Token resolution rejects symbol-only resolution when network is missing', () => {
             const res = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ symbol: 'USDC' } as any);
@@ -712,7 +712,6 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
             await assert.rejects(async () => verifier.verifyLiveDexPath(badConfig, 'READ_ONLY_LIVE'), (err: any) => err instanceof LiveDexVerificationError && err.stage === 'QUOTE_GENERATION');
         });
         it('5.8 Slippage tolerance out of bounds (> 10000 bps) is rejected', async () => {
-            const badConfig = { ...ARBITRUM_UNISWAP_CONFIG, slippageBps: 15000 };
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('arbitrum:uniswap-v3')!;
             await assert.rejects(async () => adapter.getQuote({
                 chainId: 42161,
@@ -906,16 +905,12 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
                 seedFromAuthoritativeRegistry: false
             });
             badRpcRegistry.registerProvider({
+                ...defaultAuthoritativeRpcProviderRegistry.getProviders('polygon')[0],
                 providerId: 'bad-poly-rpc',
-                networkId: 'polygon',
-                name: 'Bad Polygon RPC',
-                endpointUrl: 'https://bad.polygon.rpc',
-                tier: 'TIER_1_ENTERPRISE',
-                capabilities: ['HTTP_JSON_RPC'],
+                providerName: 'Bad Polygon RPC',
+                endpoint: 'https://bad.polygon.rpc',
                 healthState: 'UNHEALTHY',
-                supportedFeatures: [],
-                weight: 10,
-                rateLimits: { requestsPerSecond: 100, burstLimit: 200 }
+                priority: 10
             });
             const res = await verifier.verifyLiveDexPath(POLYGON_QUICKSWAP_CONFIG, 'READ_ONLY_LIVE', { rpcRegistry: badRpcRegistry });
             assert.strictEqual(res.evidence.providerAgreement, false);
@@ -978,7 +973,6 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('7.5 Rogue factory address injection fails closed in pool verification', async () => {
             const badRegistry = new AuthoritativeDexRegistry();
             (badRegistry as any).dexesById.get('arbitrum:uniswap-v3').factoryAddress = '0x0000000000000000000000000000000000000000';
-            const customVerifier = new DexLiveCapabilityVerifier({ dexRegistry: badRegistry });
             const dex = badRegistry.getDex('arbitrum:uniswap-v3')!;
             assert.strictEqual(dex.factoryAddress, '0x0000000000000000000000000000000000000000');
         });
@@ -990,7 +984,6 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
             assert.strictEqual(res.isSuccess, true);
         });
         it('7.7 Wrong pool injection fails closed', async () => {
-            const attack = { ...POLYGON_QUICKSWAP_CONFIG, feeTierBps: 99999 };
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('polygon:quickswap-v3')!;
             const tokenIn = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'WMATIC' }).token!;
             const tokenOut = defaultAuthoritativeTokenRegistry.resolveTokenIdentity({ networkId: 'polygon', symbol: 'USDC' }).token!;
@@ -1101,16 +1094,12 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('7.18 Provider disagreement marks rpcProvidersConsistent false', async () => {
             const badRpcRegistry = new AuthoritativeRpcProviderRegistry({ seedFromAuthoritativeRegistry: false });
             badRpcRegistry.registerProvider({
+                ...defaultAuthoritativeRpcProviderRegistry.getProviders('arbitrum')[0],
                 providerId: 'down-provider',
-                networkId: 'arbitrum',
-                name: 'Down Provider',
-                endpointUrl: 'https://down.arbitrum.rpc',
-                tier: 'TIER_1_ENTERPRISE',
-                capabilities: ['HTTP_JSON_RPC'],
+                providerName: 'Down Provider',
+                endpoint: 'https://down.arbitrum.rpc',
                 healthState: 'UNHEALTHY',
-                supportedFeatures: [],
-                weight: 1,
-                rateLimits: { requestsPerSecond: 100, burstLimit: 200 }
+                priority: 1
             });
             const res = await verifier.verifyLiveDexPath(ARBITRUM_UNISWAP_CONFIG, 'READ_ONLY_LIVE', { rpcRegistry: badRpcRegistry });
             assert.strictEqual(res.evidence.checklist.rpcProvidersConsistent, false);
@@ -1118,16 +1107,12 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
         it('7.19 Stale RPC detection prevents capability promotion', async () => {
             const badRpcRegistry = new AuthoritativeRpcProviderRegistry({ seedFromAuthoritativeRegistry: false });
             badRpcRegistry.registerProvider({
+                ...defaultAuthoritativeRpcProviderRegistry.getProviders('polygon')[0],
                 providerId: 'stale-head-provider',
-                networkId: 'polygon',
-                name: 'Stale Provider',
-                endpointUrl: 'https://stale.polygon.rpc',
-                tier: 'TIER_1_ENTERPRISE',
-                capabilities: ['HTTP_JSON_RPC'],
+                providerName: 'Stale Provider',
+                endpoint: 'https://stale.polygon.rpc',
                 healthState: 'UNHEALTHY',
-                supportedFeatures: [],
-                weight: 1,
-                rateLimits: { requestsPerSecond: 100, burstLimit: 200 }
+                priority: 1
             });
             const res = await verifier.verifyLiveDexPath(POLYGON_QUICKSWAP_CONFIG, 'READ_ONLY_LIVE', { rpcRegistry: badRpcRegistry });
             assert.strictEqual(res.evidence.rpcHealth, 'UNHEALTHY');
@@ -1166,7 +1151,7 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
                 feeTierBps: 30,
                 slippageToleranceBps: 50
             });
-            assert.ok(quote === null || quote.priceImpact > 0.5);
+            assert.ok(quote === null || quote.priceImpact! > 0.5);
         });
         it('7.24 Unsupported DEX operation (exactOutput) throws or returns unsupported', () => {
             const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('polygon:quickswap-v3')!;
@@ -1188,8 +1173,6 @@ describe('ELIS — PHASE 2 TASK 42: MULTI-DEX CONTROLLED LIVE READ-ONLY & PREFLI
     describe('Suite 8: Operating Modes, Execution Locks & Multi-DEX Sweep (10 Tests)', () => {
         const verifier = new DexLiveCapabilityVerifier();
         const polyProvider = createDeterministicTestProvider(137);
-        const arbProvider = createDeterministicTestProvider(42161);
-        const baseProvider = createDeterministicTestProvider(8453);
         it('8.1 MODE A: UNIT_TEST mode verifies statically without external RPC dependencies', async () => {
             const resPoly = await verifier.verifyLiveDexPath(POLYGON_QUICKSWAP_CONFIG, 'READ_ONLY_LIVE');
             const resArb = await verifier.verifyLiveDexPath(ARBITRUM_UNISWAP_CONFIG, 'READ_ONLY_LIVE');

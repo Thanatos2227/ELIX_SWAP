@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { defaultElisRouter, parseTokenUnits, formatTokenUnits } from '@elis/routing';
-import { Token, QuoteRequest } from '@elis/types';
+import { Token } from '@elis/types';
 describe('ELIS — Decimal Normalization & POL → USDT Quote Regression Suite', () => {
     const polToken: Token = {
         address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',

@@ -57,7 +57,3 @@ contract ElisV2Factory {
         treasury = _treasury;
     }
 }
-
-
-
-}

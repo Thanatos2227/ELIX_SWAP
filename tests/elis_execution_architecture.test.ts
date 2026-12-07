@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultElisRouter, ElisRouter, parseTokenUnits, formatTokenUnits } from '@elis/routing';
+import { defaultElisRouter } from '@elis/routing';
 import { defaultChainRegistry } from '@elis/chains';
-import { DEFAULT_TOKENS, defaultTokenService } from '@elis/tokens';
-import { UniswapV3Provider, QuickSwapProvider, AerodromeProvider, VelodromeProvider, CamelotProvider, PancakeSwapProvider, TraderJoeProvider, defaultDEXAggregator } from '@elis/routing';
-import { defaultAcrossProvider, AcrossProvider, defaultStargateProvider, defaultDeBridgeProvider } from '@elis/routing';
+import { defaultTokenService } from '@elis/tokens';
+import { QuickSwapProvider, AerodromeProvider, VelodromeProvider } from '@elis/routing';
+import { AcrossProvider, defaultStargateProvider, defaultDeBridgeProvider } from '@elis/routing';
 const USER_ADDR = '0x1234567890123456789012345678901234567890';
 test('1. Real DEX Provider Execution Calldata Encoding', async () => {
     const polygon = defaultChainRegistry.getChain('polygon')!;
@@ -15,7 +15,8 @@ test('1. Real DEX Provider Execution Calldata Encoding', async () => {
         symbol: 'POL',
         decimals: 18,
         isNative: true,
-        priceUSD: 0.09784
+        priceUSD: 0.09784,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const usdtPolygon = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'USDT') || {
         address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
@@ -23,7 +24,8 @@ test('1. Real DEX Provider Execution Calldata Encoding', async () => {
         name: 'Tether USD',
         symbol: 'USDT',
         decimals: 6,
-        priceUSD: 1.0
+        priceUSD: 1.0,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const qsProvider = new QuickSwapProvider();
     const quote = await qsProvider.getQuote({
@@ -52,7 +54,8 @@ test('2. Aerodrome Provider on Base produces valid swapExactETHForTokens calldat
         symbol: 'ETH',
         decimals: 18,
         isNative: true,
-        priceUSD: 2500
+        priceUSD: 2500,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const usdcBase = defaultTokenService.getTokensForChain('base').find((t) => t.symbol === 'USDC') || {
         address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
@@ -60,7 +63,8 @@ test('2. Aerodrome Provider on Base produces valid swapExactETHForTokens calldat
         name: 'USD Coin',
         symbol: 'USDC',
         decimals: 6,
-        priceUSD: 1.0
+        priceUSD: 1.0,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const aeroProvider = new AerodromeProvider();
     const quote = await aeroProvider.getQuote({
@@ -189,7 +193,8 @@ test('7. ElisRouter end-to-end executable quote on Polygon (POL -> USDT)', async
         symbol: 'POL',
         decimals: 18,
         isNative: true,
-        priceUSD: 0.09784
+        priceUSD: 0.09784,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const usdtPolygon = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'USDT') || {
         address: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
@@ -197,7 +202,8 @@ test('7. ElisRouter end-to-end executable quote on Polygon (POL -> USDT)', async
         name: 'Tether USD',
         symbol: 'USDT',
         decimals: 6,
-        priceUSD: 1.0
+        priceUSD: 1.0,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const quoteResp = await defaultElisRouter.getQuote({
         sourceChainId: 'polygon',
@@ -213,6 +219,7 @@ test('7. ElisRouter end-to-end executable quote on Polygon (POL -> USDT)', async
     assert.ok(quoteResp.executableTransaction, 'ExecutableTransaction must be present');
     assert.equal(quoteResp.executableTransaction!.from, USER_ADDR);
     assert.ok(quoteResp.executableTransaction!.data.length > 10, 'Calldata must be non-empty');
+    assert.ok(quoteResp.validation);
     assert.equal(quoteResp.validation.isValid, true);
     assert.equal(quoteResp.validation.isExecutable, true);
     const outBig = BigInt(quoteResp.amountOutRaw);
@@ -232,6 +239,7 @@ test('8. ElisRouter informational quote without wallet is NOT marked executable'
     });
     assert.ok(quoteResp);
     assert.equal(quoteResp.isExecutable, false, 'Without wallet connected, quote is informational only');
+    assert.ok(quoteResp.validation);
     assert.equal(quoteResp.validation.isExecutable, false);
     assert.ok(quoteResp.validation.warnings.length > 0);
 });

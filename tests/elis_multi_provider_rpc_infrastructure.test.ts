@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry, RpcDisagreementEngine, EvmRpcAdapter, UnsupportedRpcAdapter, validateRpcEndpointUrl, sanitizeRpcUrl, defaultAuthoritativeNetworkRegistry, defaultNetworkCapabilityRegistry, ELIS_AUTHORITATIVE_NETWORKS } from '../packages/chains/src';
-import type { RpcProviderProfile, RpcCapabilityType, RpcErrorType, ProviderHealthStatus } from '../packages/types/src';
+import type { RpcProviderProfile, RpcErrorType, ProviderHealthStatus } from '../packages/types/src';
 class DeterministicPRNG {
     private state: number;
     constructor(seed: number) {
@@ -1151,7 +1151,9 @@ describe('ELIS — PHASE 2 TASK 38: MULTI-PROVIDER RPC INFRASTRUCTURE CERTIFICAT
             for (let i = 0; i < 1000; i++) {
                 const errorCategory = prng.pick(['RETRYABLE', 'NON_RETRYABLE', 'AMBIGUOUS']);
                 const isTimeout = prng.pick([true, false]);
-                const err = isTimeout ? new Error('ETIMEDOUT: RPC transport timeout') : new Error('Smart contract execution reverted');
+                if (isTimeout) {
+                    new Error('ETIMEDOUT: RPC transport timeout');
+                }
                 let rebroadcastAttempted = false;
                 let broadcastUncertainTriggered = false;
                 if (errorCategory === 'RETRYABLE' || isTimeout) {
@@ -1223,7 +1225,8 @@ describe('ELIS — PHASE 2 TASK 38: MULTI-PROVIDER RPC INFRASTRUCTURE CERTIFICAT
         it('19.3 Cross-chain corridor rejects using source RPC provider for destination queries', () => {
             const ethP = defaultAuthoritativeRpcProviderRegistry.getProviders('ethereum')[0];
             assert.strictEqual(ethP.networkId, 'ethereum');
-            const isDestValid = ethP.networkId === 'polygon';
+            const networkId: string = ethP.networkId;
+            const isDestValid = networkId === 'polygon';
             assert.strictEqual(isDestValid, false);
         });
         it('19.4 Bridge corridor references verified providers on both source and destination', () => {

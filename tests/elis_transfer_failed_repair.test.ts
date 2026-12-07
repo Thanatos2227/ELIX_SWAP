@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ElisV1Provider, ElisV2Provider, ElisV3Provider, DEXAggregator, ElisRouter } from '../packages/routing/src';
-import { registerElisDeployment, getElisV3Router, getElisV2Router, getElisV1Router, CANONICAL_NATIVE_ADDRESS, ElisSimulationFailedError, ElisApprovalTargetMismatchError, InvalidTokenAddressError } from '../packages/contracts/src';
+import { ElisV1Provider, ElisV2Provider, ElisV3Provider } from '../packages/routing/src';
+import { registerElisDeployment, CANONICAL_NATIVE_ADDRESS, ElisSimulationFailedError, ElisApprovalTargetMismatchError, InsufficientBalanceError, InvalidTokenAddressError } from '../packages/contracts/src';
 import { EVMExecutionAdapter } from '../packages/execution/src/adapters/evmAdapter';
 import { Token, QuoteResponse } from '../packages/types/src';
 import { Interface } from 'ethers';
@@ -138,17 +138,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         });
         assert.ok(quoteObj);
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
+        const route1 = {
+            id: 'route-tf-1',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-1',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: polToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '1.0',
@@ -156,35 +165,30 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '0.418',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '0.416',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.418,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: CANONICAL_NATIVE_ADDRESS,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: CANONICAL_NATIVE_ADDRESS,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route1],
+            bestRoute: route1
         };
         let simulatedCall: any = null;
-        let estimatedGasCall: any = null;
         let broadcastTx: any = null;
         const mockSigner: any = {
             provider: {
-                getBalance: async (addr: string) => 5n * 10n ** 18n,
+                getBalance: async () => 5n * 10n ** 18n,
                 call: async (tx: any) => {
                     simulatedCall = tx;
                     return '0x0000000000000000000000000000000000000000000000000000000000065b90';
                 }
             },
-            estimateGas: async (tx: any) => {
-                estimatedGasCall = tx;
-                return 145000n;
-            },
+            estimateGas: async () => 145000n,
             sendTransaction: async (tx: any) => {
                 broadcastTx = tx;
                 return {
@@ -225,17 +229,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         assert.equal(execution.value, '0', 'ERC20 swap value must be 0');
         assert.equal(execution.approvalTarget.toLowerCase(), v3RouterAddress.toLowerCase());
         assert.equal(execution.requiredAllowanceRaw, amountIn.toString());
+        const route2 = {
+            id: 'route-tf-2',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-2',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: usdtToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '100.0',
@@ -243,24 +256,23 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '99.5',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '99.0',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.995,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: v3RouterAddress,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: v3RouterAddress,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route2],
+            bestRoute: route2
         };
         let allowanceChecked = false;
         const mockSigner: any = {
             provider: {
-                call: async (tx: any) => {
+                call: async () => {
                     return '0x000000000000000000000000000000000000000000000000000000e8d4a51000';
                 },
                 getTransactionReceipt: async (hash: string) => ({
@@ -271,7 +283,7 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
                 })
             },
             estimateGas: async () => 145000n,
-            sendTransaction: async (tx: any) => ({
+            sendTransaction: async () => ({
                 hash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
                 wait: async () => ({ status: 1, blockNumber: 50000001 })
             })
@@ -305,17 +317,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         });
         assert.ok(quoteObj);
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
+        const route3 = {
+            id: 'route-tf-3',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-3',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: polToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '1.0',
@@ -323,19 +344,18 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '0.418',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '0.416',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.418,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: CANONICAL_NATIVE_ADDRESS,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: CANONICAL_NATIVE_ADDRESS,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route3],
+            bestRoute: route3
         };
         const mockSigner: any = {
             provider: {
@@ -366,17 +386,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         });
         assert.ok(quoteObj);
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
+        const route4 = {
+            id: 'route-tf-4',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-4',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: usdtToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '100.0',
@@ -384,19 +413,18 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '99.5',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '99.0',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.995,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: v3RouterAddress,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: v3RouterAddress,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route4],
+            bestRoute: route4
         };
         await assert.rejects(async () => {
             const testAdapter = new EVMExecutionAdapter();
@@ -432,17 +460,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
         const maliciousApprovalTarget = '0x6543210987654321098765432109876543210987';
         execution.approvalTarget = maliciousApprovalTarget;
+        const route5 = {
+            id: 'route-tf-5',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-5',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: usdtToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '100.0',
@@ -450,19 +487,18 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '99.5',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '99.0',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.995,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: maliciousApprovalTarget,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: maliciousApprovalTarget,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route5],
+            bestRoute: route5
         };
         const mockSigner: any = {
             provider: {
@@ -492,17 +528,26 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         });
         assert.ok(quoteObj);
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
+        const route3 = {
+            id: 'route-tf-3',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-tf-3',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: polToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '1.0',
@@ -510,19 +555,18 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             amountOutFormatted: '0.418',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
             minimumReceivedFormatted: '0.416',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.418,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: CANONICAL_NATIVE_ADDRESS,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: CANONICAL_NATIVE_ADDRESS,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route3],
+            bestRoute: route3
         };
         const mockSigner: any = {
             provider: {

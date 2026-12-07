@@ -1,10 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { DexIdentity, DexProtocolTaxonomy, CapabilityLevel, TokenStandard, DexSwapTransaction, AuthoritativeDexQuote, TokenIdentity } from '@elis/types';
-import { buildDexIdentityKey, parseDexIdentityKey, buildDexId, getTokenAddress, toLegacyToken, isConcentratedLiquidityAmm, isConstantProductAmm, isSupportedSwapProtocol, compareCapabilityLevels, isCapabilityAtLeast, computeBoundedDexCapability, DexOnboardingStateMachine, CANONICAL_DEXES, CANONICAL_DEX_DEFINITIONS, DexMetadataConflictEngine, DexRegistryValidationEngine, DexAddressVerifier, EvmDexAdapter, UniswapV2DexAdapter, UniswapV3DexAdapter, LegacyDexProviderWrapper, DexSimulationPipeline, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, buildDexRouteId, normalizeDexQuoteToRoute, checkDexCapabilityGate, calculateMinimumOutput } from '../packages/routing/src/dex/authoritative';
-import { defaultAuthoritativeNetworkRegistry, AuthoritativeNetworkRegistry } from '@elis/chains';
-import { defaultAuthoritativeTokenRegistry, AuthoritativeTokenRegistry } from '@elis/tokens';
-import { DexNetworkMismatchError, DexEnvironmentMismatchError, DexFamilyMismatchError, DexOnboardingTransitionError, UnsupportedDexOperationError } from '@elis/contracts';
+import { DexIdentity, DexProtocolTaxonomy, CapabilityLevel, TokenStandard, AuthoritativeDexQuote } from '@elis/types';
+import { buildDexIdentityKey, parseDexIdentityKey, buildDexId, getTokenAddress, toLegacyToken, isConcentratedLiquidityAmm, isConstantProductAmm, isSupportedSwapProtocol, compareCapabilityLevels, isCapabilityAtLeast, computeBoundedDexCapability, DexOnboardingStateMachine, CANONICAL_DEXES, CANONICAL_DEX_DEFINITIONS, DexMetadataConflictEngine, DexRegistryValidationEngine, DexAddressVerifier, EvmDexAdapter, DexSimulationPipeline, AuthoritativeDexRegistry, defaultAuthoritativeDexRegistry, normalizeDexQuoteToRoute, checkDexCapabilityGate, calculateMinimumOutput } from '../packages/routing/src/dex/authoritative';
+import { defaultAuthoritativeNetworkRegistry } from '@elis/chains';
+import { DexNetworkMismatchError, DexEnvironmentMismatchError, DexFamilyMismatchError, DexOnboardingTransitionError } from '@elis/contracts';
 class DeterministicPRNG {
     private state: number;
     constructor(seed: number = 0x7a5c40) {
@@ -379,7 +378,7 @@ describe('ELIS — PHASE 2 TASK 40: AUTHORITATIVE DEX / AMM ADAPTER FRAMEWORK & 
         });
         it('7.3 getDexByIdentityKey retrieves correct DEX', () => {
             const ethUniV3 = defaultAuthoritativeDexRegistry.getDex('ethereum:uniswap-v3')!;
-            const byKey = defaultAuthoritativeDexRegistry.getDexByIdentityKey(ethUniV3.identityKey);
+            const byKey = defaultAuthoritativeDexRegistry.getDexByIdentityKey(ethUniV3.identityKey!);
             assert.ok(byKey);
             assert.strictEqual(byKey.dexId, 'ethereum:uniswap-v3');
         });
@@ -463,6 +462,7 @@ describe('ELIS — PHASE 2 TASK 40: AUTHORITATIVE DEX / AMM ADAPTER FRAMEWORK & 
             const v2Adapter = defaultAuthoritativeDexRegistry.getDexAdapter('ethereum:uniswap-v2')!;
             assert.ok(v2Adapter);
             const quote = await v2Adapter.getQuote({
+                chainId: 1,
                 tokenIn: { symbol: 'WETH', address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', decimals: 18, standard: 'ERC20' } as any,
                 tokenOut: { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6, standard: 'ERC20' } as any,
                 amountIn: 1n * 10n ** 18n,
@@ -711,7 +711,7 @@ describe('ELIS — PHASE 2 TASK 40: AUTHORITATIVE DEX / AMM ADAPTER FRAMEWORK & 
             let validatedCount = 0;
             let rejectedCount = 0;
             for (let i = 0; i < 1000; i++) {
-                const netId = prng.choice(networks);
+                prng.choice(networks);
                 const protocol = prng.choice(protocols);
                 const ver = prng.choice(versions);
                 const dep = `dep-${prng.nextInt(1, 100)}`;
@@ -775,7 +775,6 @@ describe('ELIS — PHASE 2 TASK 40: AUTHORITATIVE DEX / AMM ADAPTER FRAMEWORK & 
         });
         it('12.3 Fuzz 3: 1,000 quote, calldata, and semantic mutations', async () => {
             const prng = new DeterministicPRNG(0x7a5c40 + 2);
-            const adapter = defaultAuthoritativeDexRegistry.getDexAdapter('ethereum-uniswap-v3')!;
             let safeOutputCount = 0;
             let rejectedSlippageCount = 0;
             for (let i = 0; i < 1000; i++) {

@@ -1,4 +1,4 @@
-import { JsonRpcProvider, FetchRequest, Contract, Interface, formatUnits, formatEther, Wallet, getAddress, parseEther, sha256, toUtf8Bytes } from 'ethers';
+import { JsonRpcProvider, FetchRequest, Contract, formatUnits, Wallet, getAddress, parseEther } from 'ethers';
 import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
 import { resolveSecureSignerKey } from './secure-runtime-loader';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
@@ -14,7 +14,6 @@ const POLYGON_HEALTHY_RPCS = [
     'https://polygon.gateway.tenderly.co'
 ];
 const WMATIC_ADDR = getAddress('0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270'.toLowerCase());
-const USDC_ADDR = getAddress('0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359'.toLowerCase());
 const QUICKSWAP_ROUTER = getAddress('0xf5b509bB0909a69B1c207E495f687a596C168E12'.toLowerCase());
 const WMATIC_ABI = [
     'function deposit() payable',
@@ -26,12 +25,6 @@ const WMATIC_ABI = [
     'function symbol() view returns (string)',
     'event Deposit(address indexed dst, uint256 wad)',
     'event Approval(address indexed src, address indexed guy, uint256 wad)'
-];
-const ERC20_ABI = [
-    'function balanceOf(address owner) view returns (uint256)',
-    'function allowance(address owner, address spender) view returns (uint256)',
-    'function decimals() view returns (uint8)',
-    'function symbol() view returns (string)'
 ];
 async function getQuorumProvider(): Promise<JsonRpcProvider> {
     for (const rpcUrl of POLYGON_HEALTHY_RPCS) {

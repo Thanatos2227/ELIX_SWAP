@@ -78,7 +78,3 @@ contract ElisV3Factory {
         owner = _owner;
     }
 }
-
-
-
-}

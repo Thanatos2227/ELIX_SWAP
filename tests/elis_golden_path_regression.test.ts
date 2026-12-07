@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeAcrossDepositStatus, isValidHexTxHash } from '../packages/routing/src/crosschain/providers/acrossProvider';
-import { verifyDestinationSettlement, AuthoritativeDestinationVerificationParams } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
+import { verifyDestinationSettlement } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
 import { LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE } from '../packages/execution/src/fixtures/goldenPathExecutionFixture';
 import { extractActualSourceSwapOutput } from '../packages/execution/src/crosschain/sourceSwapOutputExtractor';
-import { parseEther, parseUnits, formatUnits, Interface, MaxUint256 } from 'ethers';
+import { Interface, MaxUint256 } from 'ethers';
 const VALID_TX_1 = '0xc3f73e3f169d66bfa29af744725e0b4eb3f9f321e29e144a5845eab074e0f3b5';
 const VALID_TX_2 = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
 const VALID_TX_3 = '0x' + 'ab'.repeat(32);

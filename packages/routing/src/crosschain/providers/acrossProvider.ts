@@ -37,7 +37,9 @@ function parseSafeAmountField(val: unknown, fieldName: string): SafeAmountParseR
   if (val === undefined || val === null) {
     return { success: false, errorReason: `${fieldName} is missing` };
   }
-  const str = typeof val === 'number'
+  const str = typeof val === 'bigint'
+    ? (val >= 0n && val <= UINT256_MAX ? val.toString() : '')
+    : typeof val === 'number'
     ? (Number.isSafeInteger(val) && val >= 0 ? String(val) : '')
     : (typeof val === 'string' ? val.trim() : '');
 
@@ -152,8 +154,30 @@ export class AcrossProvider implements CrossChainProvider {
     const dstChain = defaultChainRegistry.getChain(destinationChainId)!;
 
     const spokePool = validateExecutionTarget(getAcrossSpokePool(srcChain.chainId!), srcChain.id);
-    const amountInBig = BigInt(request.amountInRaw || (request as any).amountIn || '0');
-    if (amountInBig <= 0n) return null;
+
+    // Validate input amount using safe parser (non-negative integer string <= UINT256_MAX)
+    const rawInputAmount = request.amountInRaw || (request as any).amountIn;
+    const amountInParse = parseSafeAmountField(rawInputAmount, 'amountInRaw');
+    if (!amountInParse.success || !amountInParse.amount || amountInParse.amount <= 0n) {
+      return null;
+    }
+    const amountInBig = amountInParse.amount;
+
+    // Validate token decimal precision (must be a valid integer between 0 and 36)
+    if (
+      request.tokenIn &&
+      request.tokenIn.decimals !== undefined &&
+      (!Number.isInteger(request.tokenIn.decimals) || request.tokenIn.decimals < 0 || request.tokenIn.decimals > 36)
+    ) {
+      return null;
+    }
+    if (
+      request.tokenOut &&
+      request.tokenOut.decimals !== undefined &&
+      (!Number.isInteger(request.tokenOut.decimals) || request.tokenOut.decimals < 0 || request.tokenOut.decimals > 36)
+    ) {
+      return null;
+    }
 
     const validatedInputToken = validateTokenAddress(request.tokenIn.address, srcChain.id, request.tokenIn.isNative);
     const validatedOutputToken = validateTokenAddress(request.tokenOut.address, dstChain.id, request.tokenOut.isNative);
@@ -597,7 +621,17 @@ export class AcrossProvider implements CrossChainProvider {
           if (data.expectedOutputAmount !== undefined && data.expectedOutputAmount !== null) {
             const res = parseSafeAmountField(data.expectedOutputAmount, 'expectedOutputAmount');
             if (res.success && res.amount !== undefined) {
-              destinationAmountBig = res.amount;
+              if (res.amount <= 0n) {
+                quoteDiagnostic = {
+                  code: 'INVALID_AMOUNT',
+                  message: `Across Swap API returned non-positive expectedOutputAmount: ${res.amount.toString()}`,
+                  severity: 'ERROR',
+                  providerId: 'ACROSS',
+                  timestamp: Date.now()
+                };
+              } else {
+                destinationAmountBig = res.amount;
+              }
             } else {
               quoteDiagnostic = {
                 code: 'INVALID_AMOUNT',
@@ -610,7 +644,17 @@ export class AcrossProvider implements CrossChainProvider {
           } else if (data.outputAmount !== undefined && data.outputAmount !== null) {
             const res = parseSafeAmountField(data.outputAmount, 'outputAmount');
             if (res.success && res.amount !== undefined) {
-              destinationAmountBig = res.amount;
+              if (res.amount <= 0n) {
+                quoteDiagnostic = {
+                  code: 'INVALID_AMOUNT',
+                  message: `Across Swap API returned non-positive outputAmount: ${res.amount.toString()}`,
+                  severity: 'ERROR',
+                  providerId: 'ACROSS',
+                  timestamp: Date.now()
+                };
+              } else {
+                destinationAmountBig = res.amount;
+              }
             } else {
               quoteDiagnostic = {
                 code: 'INVALID_AMOUNT',
@@ -623,7 +667,17 @@ export class AcrossProvider implements CrossChainProvider {
           } else if (data.destinationAmount !== undefined && data.destinationAmount !== null) {
             const res = parseSafeAmountField(data.destinationAmount, 'destinationAmount');
             if (res.success && res.amount !== undefined) {
-              destinationAmountBig = res.amount;
+              if (res.amount <= 0n) {
+                quoteDiagnostic = {
+                  code: 'INVALID_AMOUNT',
+                  message: `Across Swap API returned non-positive destinationAmount: ${res.amount.toString()}`,
+                  severity: 'ERROR',
+                  providerId: 'ACROSS',
+                  timestamp: Date.now()
+                };
+              } else {
+                destinationAmountBig = res.amount;
+              }
             } else {
               quoteDiagnostic = {
                 code: 'INVALID_AMOUNT',
@@ -680,7 +734,17 @@ export class AcrossProvider implements CrossChainProvider {
             const minRes = parseSafeAmountField(rawMinField.val, rawMinField.name);
             if (minRes.success && minRes.amount !== undefined) {
               providerMinBig = minRes.amount;
-              if (destinationAmountBig > 0n && providerMinBig > destinationAmountBig) {
+              if (providerMinBig <= 0n) {
+                if (!quoteDiagnostic) {
+                  quoteDiagnostic = {
+                    code: 'INVALID_AMOUNT',
+                    message: `Across Swap API returned non-positive minimum output amount (${providerMinBig.toString()}).`,
+                    severity: 'ERROR',
+                    providerId: 'ACROSS',
+                    timestamp: Date.now()
+                  };
+                }
+              } else if (destinationAmountBig > 0n && providerMinBig > destinationAmountBig) {
                 if (!quoteDiagnostic) {
                   quoteDiagnostic = {
                     code: 'INVALID_AMOUNT',
@@ -743,6 +807,16 @@ export class AcrossProvider implements CrossChainProvider {
                 : providerMinBig;
             } else {
               minDestinationAmountBig = userMinDestinationAmountBig;
+            }
+
+            if (minDestinationAmountBig <= 0n && !quoteDiagnostic) {
+              quoteDiagnostic = {
+                code: 'INVALID_AMOUNT',
+                message: 'Resolved minimum destination output amount is non-positive.',
+                severity: 'ERROR',
+                providerId: 'ACROSS',
+                timestamp: Date.now()
+              };
             }
           } else {
             minDestinationAmountBig = 0n;
@@ -872,6 +946,9 @@ export class AcrossProvider implements CrossChainProvider {
       (!quoteDiagnostic || quoteDiagnostic.severity !== 'ERROR') &&
       swapTx &&
       calldata !== '0x' &&
+      destinationAmountBig > 0n &&
+      minDestinationAmountBig > 0n &&
+      minDestinationAmountBig <= destinationAmountBig &&
       quoteExpiryMs > Date.now()
     );
 

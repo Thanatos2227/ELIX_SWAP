@@ -194,7 +194,3 @@ contract ElisV3PositionManager is IElisV3MintCallback {
         require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisV3PositionManager: TF_FAILED");
     }
 }
-
-
-
-}

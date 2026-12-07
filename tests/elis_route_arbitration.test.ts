@@ -1,24 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { QuoteRequest, Token, NormalizedRoute, SwapRoute, ExecutionPlan } from '@elis/types';
-import { RouteFreshnessValidator, ProviderHealthRegistry, CostNormalizer, RouteCapabilityFilter, RouteNormalizer, RouteArbitrator } from '../packages/routing/src/arbitration';
-import { CrossChainProviderCapabilityMatrix } from '../packages/routing/src/crosschain/crossChainProviderCapabilityMatrix';
+import { QuoteRequest, Token, NormalizedRoute } from '@elis/types';
+import { RouteFreshnessValidator, ProviderHealthRegistry, CostNormalizer, RouteCapabilityFilter, RouteArbitrator } from '../packages/routing/src/arbitration';
 import { ExecutionPlanBuilder } from '../packages/execution/src/executionPlanBuilder';
 import { extractActualSourceSwapOutput } from '../packages/execution/src/crosschain/sourceSwapOutputExtractor';
-import { ZERO_ADDRESS } from '../packages/contracts/src/errors';
+import { ZERO_ADDRESS } from '../packages/contracts/src';
 const USER_ADDR = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 const SPOKE_POOL_ADDR = '0x9295ee1d8C5b022Be115A805381f71b5F4099740';
 const DEBRIDGE_ADDR = '0xef4fb24aD0916217251F553c0596F8Edc630EB66';
 const UNISWAP_V3_ROUTER = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
-const POL_TOKEN: Token = {
-    chainId: 'polygon',
-    address: '0x0000000000000000000000000000000000001010',
-    name: 'Polygon Ecosystem Token',
-    symbol: 'POL',
-    decimals: 18,
-    isNative: true,
-    priceUSD: 0.38
-};
 const USDC_POLYGON: Token = {
     chainId: 'polygon',
     address: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359',
@@ -26,7 +16,8 @@ const USDC_POLYGON: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_ARBITRUM: Token = {
     chainId: 'arbitrum',
@@ -35,7 +26,8 @@ const USDC_ARBITRUM: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const WETH_ARBITRUM: Token = {
     chainId: 'arbitrum',
@@ -44,7 +36,8 @@ const WETH_ARBITRUM: Token = {
     symbol: 'WETH',
     decimals: 18,
     isNative: false,
-    priceUSD: 2450.0
+    priceUSD: 2450.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 function createBaseRequest(overrides?: Partial<QuoteRequest>): QuoteRequest {
     return {

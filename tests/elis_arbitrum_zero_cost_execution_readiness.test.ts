@@ -1,14 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { JsonRpcProvider, Contract, formatUnits, formatEther, getAddress, parseEther, Interface, sha256, toUtf8Bytes, ZeroAddress } from 'ethers';
+import { formatEther, getAddress, parseEther, Interface, sha256, toUtf8Bytes } from 'ethers';
 import { defaultAuthoritativeNetworkRegistry } from '@elis/chains';
 import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
-import { defaultAuthoritativeDexRegistry, DexLiveCapabilityVerifier } from '@elis/routing';
+import { defaultAuthoritativeDexRegistry } from '@elis/routing';
 import { sealPlan, assertPlanIntegrity, verifyPlanIntegrity } from '@elis/execution';
-import type { ExecutionPlan, ExecutionPlanStep, TokenIdentity } from '@elis/types';
+import type { ExecutionPlan } from '@elis/types';
 import { extractActualSourceSwapOutput } from '../packages/execution/src/crosschain/sourceSwapOutputExtractor';
-import { SourceSwapFailedError, ReceiptRevertedError, SignerRequiredError, UnauthorizedExecutionError, LiveExecutionBlockedError, EconomicSafetyBreachError } from '@elis/contracts';
-const ARBITRUM_CHAIN_ID = 42161;
+import { ReceiptRevertedError, EconomicSafetyBreachError } from '@elis/contracts';
 const EXPECTED_OPERATOR = getAddress('0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88'.toLowerCase());
 const WETH_ADDR = getAddress('0x82aF49447D8a07e3bd95BD0d56f35241523fBab1'.toLowerCase());
 const USDC_ADDR = getAddress('0xaf88d065e77c8cC2239327C5EDb3A432268e5831'.toLowerCase());
@@ -105,8 +104,8 @@ describe('ELIS — Phase 2 Task 49: Arbitrum Zero-Cost Execution Readiness Suite
                 routeType: 'DIRECT',
                 sourceChainId: 'arbitrum',
                 destinationChainId: 'arbitrum',
-                tokenIn: { address: WETH_ADDR, symbol: 'WETH', decimals: 18, chainId: '42161' },
-                tokenOut: { address: USDC_ADDR, symbol: 'USDC', decimals: 6, chainId: '42161' },
+                tokenIn: { address: WETH_ADDR, name: 'Wrapped Ether', symbol: 'WETH', decimals: 18, chainId: '42161', verificationTier: 'VERIFIED_CANONICAL' },
+                tokenOut: { address: USDC_ADDR, name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: '42161', verificationTier: 'VERIFIED_CANONICAL' },
                 expectedAmountInRaw: amountIn.toString(),
                 expectedAmountOutRaw: '268681',
                 minimumAmountOutRaw: minimumAmountOut.toString(),
@@ -120,7 +119,7 @@ describe('ELIS — Phase 2 Task 49: Arbitrum Zero-Cost Execution Readiness Suite
                         executionEnvironment: 'EVM',
                         targetAddress: SWAP_ROUTER_02,
                         calldata: '0x04e45aaf',
-                        valueWei: 0n,
+                        valueWei: '0',
                         status: 'PENDING',
                         dependencies: [],
                         retryPolicy: { maxRetries: 0, backoffMs: 0, timeoutMs: 30000 }

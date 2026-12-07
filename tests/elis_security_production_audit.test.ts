@@ -1,15 +1,10 @@
 import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { validateEvmAddress, validateTokenAddress, validateRecipientAddress, validateExecutionTarget, validateApprovalTarget, CANONICAL_NATIVE_ADDRESS, ZERO_ADDRESS, InvalidAddressError, InvalidTokenAddressError, InvalidRecipientAddressError, InvalidExecutionTargetError, RecipientMismatchError, SecurityPolicyViolationError, IntentExpiredError, SolverLiquidityUnavailableError, ElisSimulationFailedError, DestinationExecutionUnavailableError, getAcrossSpokePool, getStargateRouter, getDeBridgeSourceContract, EVMContractRegistry } from '@elis/contracts';
-import { defaultChainRegistry } from '@elis/chains';
+import { validateEvmAddress, validateExecutionTarget, CANONICAL_NATIVE_ADDRESS, InvalidAddressError, InvalidExecutionTargetError, IntentExpiredError, getAcrossSpokePool, getStargateRouter, getDeBridgeSourceContract } from '@elis/contracts';
 import { scaleTokenUnits, calculateConstantProductOutput } from '@elis/routing';
-import { defaultTokenRiskEngine } from '@elis/security';
-import { defaultMEVRouter } from '@elis/security';
-import { defaultAcrossProvider } from '@elis/routing';
-import { defaultDeBridgeProvider } from '@elis/routing';
-import { defaultStargateProvider } from '@elis/routing';
-import { SolverEngine, DestinationExecutionEngine, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, defaultEVMAdapter } from '@elis/execution';
-import { QuoteRequest, Token, PersistentIntent } from '@elis/types';
+import { defaultTokenRiskEngine, defaultMEVRouter } from '@elis/security';
+import { SolverEngine, SQLiteCrossChainStateRepository, defaultEVMAdapter } from '@elis/execution';
+import { Token, PersistentIntent } from '@elis/types';
 describe('ELIS SWAP — Production Readiness, Security & Execution Audit Test Suite', () => {
     describe('1. Transaction Target & Address Governance Security', () => {
         test('1.1 Rejects placeholder and invalid target addresses across all chains', () => {
@@ -85,16 +80,18 @@ describe('ELIS SWAP — Production Readiness, Security & Execution Audit Test Su
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 1,
-                isNative: false
+                chainId: 'ethereum',
+                isNative: false,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const tokenOut: Token = {
                 address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
                 symbol: 'WETH',
                 name: 'Wrapped Ether',
                 decimals: 18,
-                chainId: 1,
-                isNative: false
+                chainId: 'ethereum',
+                isNative: false,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             await assert.rejects(async () => {
                 await solver.prepareDestinationExecution({
@@ -121,16 +118,18 @@ describe('ELIS SWAP — Production Readiness, Security & Execution Audit Test Su
                 symbol: 'USDC',
                 name: 'USD Coin',
                 decimals: 6,
-                chainId: 1,
-                isNative: false
+                chainId: 'ethereum',
+                isNative: false,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const tokenOut: Token = {
                 address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
                 symbol: 'WETH',
                 name: 'Wrapped Ether',
                 decimals: 18,
-                chainId: 1,
-                isNative: false
+                chainId: 'ethereum',
+                isNative: false,
+                verificationTier: 'VERIFIED_CANONICAL'
             };
             const impossibleMinOut = 1000n * 10n ** 18n;
             await assert.rejects(async () => {
@@ -249,8 +248,9 @@ describe('ELIS SWAP — Production Readiness, Security & Execution Audit Test Su
                 symbol: 'HONEY',
                 name: 'Honeypot Trap',
                 decimals: 18,
-                chainId: 1,
+                chainId: 'ethereum',
                 isNative: false,
+                verificationTier: 'SUSPICIOUS',
                 securityProfile: {
                     isHoneypot: true,
                     buyTaxPercent: 0,
@@ -277,8 +277,9 @@ describe('ELIS SWAP — Production Readiness, Security & Execution Audit Test Su
                 symbol: 'TAX',
                 name: 'High Tax Token',
                 decimals: 18,
-                chainId: 1,
+                chainId: 'ethereum',
                 isNative: false,
+                verificationTier: 'UNVERIFIED',
                 securityProfile: {
                     isHoneypot: false,
                     buyTaxPercent: 15,

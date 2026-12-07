@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { RouteArbitrationBenchmarkEngine, RouteArbitrator, RouteCapabilityFilter, ProviderHealthRegistry } from '@elis/routing';
-import type { QuoteRequest, NormalizedRoute } from '@elis/types';
+import type { QuoteRequest } from '@elis/types';
 describe('ELIS — Phase 2 Task 52: Production Route Arbitration Benchmarking & Multi-Chain Load Simulation', () => {
     const engine = new RouteArbitrationBenchmarkEngine();
     const canonicalRequest: QuoteRequest = engine.createBenchmarkRequest({

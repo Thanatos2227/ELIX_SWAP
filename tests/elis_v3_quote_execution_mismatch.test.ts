@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { id, Interface, parseUnits, formatUnits } from 'ethers';
+import { Interface, formatUnits } from 'ethers';
 import { ELIS_V3_ROUTER_ABI, ELIS_V3_POOL_ABI, registerElisDeployment } from '../packages/contracts/src';
 import { EVMExecutionAdapter } from '../packages/execution/src/adapters/evmAdapter';
 import { DEXAggregator } from '../packages/routing/src/dex/dexAggregator';
 import { ElisV3Provider } from '../packages/routing/src/dex/elisV3Provider';
 import { UniswapV3Provider } from '../packages/routing/src/dex/uniswapV3Provider';
-import { calculateV3ConcentratedOutput, calculateV3SqrtPriceX96, sqrtBigInt } from '../packages/routing/src/dex/dexMath';
-import { FullMath, TickMath, SqrtPriceMath, SwapMath, simulateV3Swap, MIN_TICK, MAX_TICK } from '../packages/routing/src/math/v3ExactMath';
+import { calculateV3SqrtPriceX96, sqrtBigInt } from '../packages/routing/src/dex/dexMath';
+import { FullMath, TickMath, SqrtPriceMath, simulateV3Swap } from '../packages/routing/src/math/v3ExactMath';
 import { Token, QuoteResponse } from '@elis/types';
 test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', async (t) => {
     const v3RouterAddress = '0x3000000000000000000000000000000000000003';
@@ -146,16 +146,14 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
         assert.equal(execution.to.toLowerCase(), v3RouterAddress.toLowerCase());
         assert.equal(execution.value, (1n * 10n ** 18n).toString(), 'Native POL must pass msg.value to router');
         let ethCallSimulated = false;
-        let gasEstimated = false;
         let txBroadcasted = false;
         let userUsdcBalance = 0n;
         const mockSigner = {
             getAddress: async () => userAddress,
             estimateGas: async () => {
-                gasEstimated = true;
                 return 145000n;
             },
-            sendTransaction: async (tx: any) => {
+            sendTransaction: async () => {
                 txBroadcasted = true;
                 userUsdcBalance += dQuote.amountOut;
                 return {
@@ -187,8 +185,13 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
             }
         } as any;
         const adapter = new EVMExecutionAdapter();
+        const now1 = Date.now();
         const quoteResponse: QuoteResponse = {
-            id: 'quote-test-v3-e2e',
+            requestId: 'req-mismatch-1',
+            tradeType: 'EXACT_INPUT',
+            executionPrice: 0.1,
+            priceImpact: { percentage: 0.01 },
+            effectiveExecutionScore: 99,
             request: {
                 sourceChainId: 'polygon',
                 destinationChainId: 'polygon',
@@ -222,13 +225,10 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
             minimumReceivedFormatted: formatUnits(dQuote.minimumAmountOut, 6),
             minimumReceivedRaw: dQuote.minimumAmountOut.toString(),
             freshnessSeconds: 15,
-            fees: {
-                poolFee: { feeBps: 30, feeAmountRaw: '3000000000000000', feeAmountFormatted: '0.003', feeUSD: 0.0003 },
-                protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
-                gasEstimateUSD: 0.04,
-                totalFeesUSD: 0.04035
-            },
-            quoteTimestamp: Date.now()
+            protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
+            quoteTimestamp: now1,
+            expiresAt: now1 + 60000,
+            deadline: now1 + 60000
         };
         const initialBalance = userUsdcBalance;
         const result = await adapter.executeSwap({
@@ -287,9 +287,14 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
             }
         } as any;
         await assert.rejects(async () => {
+            const staleTs = Date.now() - 30000;
             await adapter.executeSwap({
                 quote: {
-                    id: 'quote-stale',
+                    requestId: 'req-stale-2',
+                    tradeType: 'EXACT_INPUT',
+                    executionPrice: 0.1,
+                    priceImpact: { percentage: 0.01 },
+                    effectiveExecutionScore: 99,
                     request: {
                         sourceChainId: 'polygon',
                         destinationChainId: 'polygon',
@@ -314,13 +319,10 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
                     minimumReceivedFormatted: '0.0995',
                     minimumReceivedRaw: staleMinOut.toString(),
                     freshnessSeconds: 0,
-                    fees: {
-                        poolFee: { feeBps: 30, feeAmountRaw: '3000000000000000', feeAmountFormatted: '0.003', feeUSD: 0.0003 },
-                        protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
-                        gasEstimateUSD: 0.04,
-                        totalFeesUSD: 0.04035
-                    },
-                    quoteTimestamp: Date.now() - 30000
+                    protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
+                    quoteTimestamp: staleTs,
+                    expiresAt: staleTs + 15000,
+                    deadline: staleTs + 15000
                 },
                 userAddress,
                 signer: staleSigner,
@@ -379,9 +381,14 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
                 })
             }
         } as any;
+        const now3 = Date.now();
         const freshRes = await adapter.executeSwap({
             quote: {
-                id: 'quote-fresh',
+                requestId: 'req-fresh-3',
+                tradeType: 'EXACT_INPUT',
+                executionPrice: 0.1,
+                priceImpact: { percentage: 0.01 },
+                effectiveExecutionScore: 99,
                 request: {
                     sourceChainId: 'polygon',
                     destinationChainId: 'polygon',
@@ -406,13 +413,10 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
                 minimumReceivedFormatted: formatUnits(freshMinOut, 6),
                 minimumReceivedRaw: freshMinOut.toString(),
                 freshnessSeconds: 15,
-                fees: {
-                    poolFee: { feeBps: 30, feeAmountRaw: '3000000000000000', feeAmountFormatted: '0.003', feeUSD: 0.0003 },
-                    protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
-                    gasEstimateUSD: 0.04,
-                    totalFeesUSD: 0.04035
-                },
-                quoteTimestamp: Date.now()
+                protocolFee: { feeBps: 5, feeAmountRaw: '500000000000000', feeAmountFormatted: '0.0005', feeUSD: 0.00005 },
+                quoteTimestamp: now3,
+                expiresAt: now3 + 60000,
+                deadline: now3 + 60000
             },
             userAddress,
             signer: freshSigner,

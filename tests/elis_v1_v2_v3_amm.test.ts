@@ -15,21 +15,23 @@ describe('ELIS SWAP — Sovereign AMM Protocol Test Suite', () => {
     });
     const tokenUSDC: Token = {
         address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
-        chainId: 137,
+        chainId: 'polygon',
         symbol: 'USDC',
         name: 'USD Coin',
         decimals: 6,
         isNative: false,
-        priceUSD: 1.0
+        priceUSD: 1.0,
+        verificationTier: 'VERIFIED_CANONICAL'
     };
     const tokenPOL: Token = {
         address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270',
-        chainId: 137,
+        chainId: 'polygon',
         symbol: 'POL',
         name: 'Polygon Ecosystem Token',
         decimals: 18,
         isNative: false,
-        priceUSD: 0.10
+        priceUSD: 0.10,
+        verificationTier: 'VERIFIED_CANONICAL'
     };
     describe('1. Elis V1 AMM (x * y = k Math & Invariants)', () => {
         it('correctly calculates output amount with 30 BPS (0.3%) fee', () => {
@@ -97,7 +99,7 @@ describe('ELIS SWAP — Sovereign AMM Protocol Test Suite', () => {
                 recipient: '0x1234567890123456789012345678901234567890'
             });
             assert.ok(quote, 'Elis V1 provider must produce quote');
-            assert.ok(quote?.provider === 'ELIS_V1' || quote?.provider === 'ELIS_V1');
+            assert.strictEqual(quote?.provider, 'ELIS_V1');
             assert.strictEqual(quote?.feeTierBps, 30);
             assert.ok(quote!.amountOut > 0n);
             assert.ok(quote!.executionTarget.startsWith('0x'));
@@ -127,9 +129,9 @@ describe('ELIS SWAP — Sovereign AMM Protocol Test Suite', () => {
                 slippageToleranceBps: 50
             });
             assert.ok(quote5 && quote30 && quote100, 'All fee tiers must return quotes');
-            assert.ok(quote5.provider === 'ELIS_V2' || quote5.provider === 'ELIS_V2');
-            assert.ok(quote30.provider === 'ELIS_V2' || quote30.provider === 'ELIS_V2');
-            assert.ok(quote100.provider === 'ELIS_V2' || quote100.provider === 'ELIS_V2');
+            assert.strictEqual(quote5.provider, 'ELIS_V2');
+            assert.strictEqual(quote30.provider, 'ELIS_V2');
+            assert.strictEqual(quote100.provider, 'ELIS_V2');
         });
     });
     describe('3. Elis V3 AMM (Concentrated Liquidity Math & Spacings)', () => {
@@ -156,7 +158,7 @@ describe('ELIS SWAP — Sovereign AMM Protocol Test Suite', () => {
                 slippageToleranceBps: 50
             });
             assert.ok(quote, 'Elis V3 provider must return a quote');
-            assert.ok(quote?.provider === 'ELIS_V3' || quote?.provider === 'ELIS_V3');
+            assert.strictEqual(quote?.provider, 'ELIS_V3');
             assert.ok(quote!.amountOut > 0n);
             assert.ok(quote!.executionTarget.startsWith('0x'));
         });

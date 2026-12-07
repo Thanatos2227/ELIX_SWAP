@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ElisV1Provider, ElisV2Provider, ElisV3Provider, DEXAggregator, ElisRouter, defaultElisRouter } from '../packages/routing/src';
+import { ElisV1Provider, ElisV2Provider, ElisV3Provider, DEXAggregator } from '../packages/routing/src';
 import { registerElisDeployment, getElisV3Router, getElisV2Router, getElisV1Router, isElisDeployed, ElisRouterNotDeployedError, ElisRouteExecutionMismatchError, ElisSimulationFailedError } from '../packages/contracts/src';
 import { EVMExecutionAdapter } from '../packages/execution/src/adapters/evmAdapter';
-import { Token, QuoteResponse } from '../packages/types/src';
+import { Token } from '../packages/types/src';
 test('ELIS SWAP — Polygon & Sovereign Execution Root-Cause Repair Suite', async (t) => {
     const polygonPOL: Token = {
         address: '0x0000000000000000000000000000000000000000',
@@ -104,7 +104,7 @@ test('ELIS SWAP — Polygon & Sovereign Execution Root-Cause Repair Suite', asyn
             slippageToleranceBps: 50
         });
         assert.ok(quote, 'Should generate a valid quote on deployed chain');
-        assert.ok(quote.provider === 'ELIS_V3' || quote.provider === 'ELIS_V3');
+        assert.strictEqual(quote.provider, 'ELIS_V3');
         assert.equal(quote.executionTarget, mockV3Router);
         assert.equal(quote.approvalTarget, mockV3Router);
         const userAddr = '0x9999999999999999999999999999999999999999';

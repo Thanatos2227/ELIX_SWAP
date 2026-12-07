@@ -158,12 +158,22 @@ test('5. Responsive Testing', async (t) => {
 });
 test('6. API Testing', async (t) => {
     await t.test('6.1 Multi-Tier Market Data Service Endpoint Fallbacks', async () => {
-        const marketMap = await defaultMarketDataService.fetchMarketData();
+        const marketMap = await defaultMarketDataService.fetchMarketData(DEFAULT_TOKENS, true);
         assert.ok(marketMap.size > 0);
         const eth = DEFAULT_TOKENS.find((t) => t.symbol === 'ETH')!;
         const ethCached = defaultMarketDataService.getCachedMarketData(eth.chainId, eth.address);
         assert.ok(ethCached);
-        assert.ok(ethCached.priceUSD > 0);
+        const status = defaultMarketDataService.getOverallStatus();
+        if (status === 'LIVE' || status === 'FALLBACK') {
+            assert.ok(ethCached.priceUSD !== null && ethCached.priceUSD > 0);
+            assert.equal(ethCached.isLive, true);
+        }
+        else {
+            assert.ok(status === 'OFFLINE' || status === 'UNAVAILABLE' || status === 'STALE');
+            assert.equal(ethCached.isLive, false);
+            assert.equal(ethCached.priceUSD, null);
+            assert.ok(defaultMarketDataService.getLastError(), 'Offline provider failure must record diagnostic error without fabricating prices');
+        }
     });
     await t.test('6.2 24-Hour Statistics API Data Structure', async () => {
         const stats = await defaultMarketDataService.fetch24hStats('ETH', 'USDC', 2465.87);

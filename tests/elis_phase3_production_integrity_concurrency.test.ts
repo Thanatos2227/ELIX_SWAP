@@ -9,7 +9,7 @@ import {
     validatePlanStatusTransition,
     validateStepStatusTransition
 } from '../packages/execution/src/persistence/repository';
-import { TokenIdentity, PersistentIntent, PersistentSettlement } from '@elis/types';
+import { TokenIdentity, PersistentIntent, PersistentSettlement, PersistentProviderOrder } from '@elis/types';
 import { InvalidStateTransitionError } from '@elis/contracts';
 
 test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Hardening', async (t) => {
@@ -28,7 +28,7 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             symbol: 'SHIB_POLY',
             name: 'SHIBA INU on Polygon',
             decimals: 18,
-            assetType: 'FUNGIBLE',
+            assetType: 'FUNGIBLE_TOKEN',
             isNative: false,
             isWrappedNative: false,
             verificationStatus: 'IDENTITY_VERIFIED',
@@ -261,7 +261,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             routeId: 'polygon-arbitrum:across',
             nonce: 'nonce-101',
             deadline: Date.now() + 3600000,
-            status: 'CREATED'
+            status: 'CREATED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         // 10 concurrent workers attempt to claim intent lease
@@ -294,7 +296,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             routeId: 'polygon-arbitrum:across',
             nonce: 'unique-nonce-abc',
             deadline: Date.now() + 3600000,
-            status: 'CREATED'
+            status: 'CREATED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         };
 
         await repo.createIntent(baseIntent);
@@ -334,7 +338,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             routeId: 'polygon-arbitrum:across',
             nonce: 'nonce-settle-1',
             deadline: Date.now() + 3600000,
-            status: 'CREATED'
+            status: 'CREATED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         // 1. Record verified settlement
@@ -421,7 +427,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             routeId: 'polygon-arbitrum:across',
             nonce: 'nonce-atomic-1',
             deadline: Date.now() + 3600000,
-            status: 'CREATED'
+            status: 'CREATED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         await repo.createStep({
@@ -431,7 +439,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             type: 'SOURCE_SWAP',
             chainId: '137',
             status: 'PENDING',
-            dependsOn: []
+            dependsOn: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         });
 
         // 1. Successful atomic submission
@@ -444,7 +454,9 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             sourceTxHash: '0xsourceTx1234567890abcdef1234567890abcdef',
             recipient: '0x4444444444444444444444444444444444444444',
             quoteJson: JSON.stringify({ fee: '100' }),
-            status: 'FULFILLING'
+            status: 'FULFILLING',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
         };
 
         await repo.atomicRecordSourceSubmission({
@@ -504,7 +516,7 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             symbol: 'FAKE_USDC',
             name: 'Fake USD Coin',
             decimals: 6,
-            assetType: 'FUNGIBLE',
+            assetType: 'FUNGIBLE_TOKEN',
             isNative: false,
             isWrappedNative: false,
             verificationStatus: 'IDENTITY_VERIFIED',
@@ -545,7 +557,7 @@ test('ELIS Phase 3 — Production Integrity, State Consistency & Concurrency Har
             symbol: 'USDC_ARB_TEST',
             name: 'USD Coin on Arbitrum',
             decimals: 6,
-            assetType: 'FUNGIBLE',
+            assetType: 'FUNGIBLE_TOKEN',
             isNative: false,
             isWrappedNative: false,
             verificationStatus: 'IDENTITY_VERIFIED',

@@ -1,4 +1,4 @@
-import { defaultAuthoritativeNetworkRegistry, ELIS_AUTHORITATIVE_NETWORKS } from '../packages/chains/src';
+import { defaultAuthoritativeNetworkRegistry } from '../packages/chains/src';
 
 interface NetworkValidationError {
     networkKey: string;
@@ -50,7 +50,7 @@ export function validateNetworkRegistry(): NetworkValidationError[] {
         // 3. RPC Validation
         const rpcEndpoints = net.rpcEndpoints || [];
         const isExecutionSupported = net.gasModel?.supportedExecutionAdapter !== 'UnsupportedExecutionAdapter';
-        const isExecutionActive = (net.family === 'EVM' && isExecutionSupported) || net.operationalStatus === 'SUPPORTED' || net.operationalStatus === 'TESTNET_ONLY';
+        const isExecutionActive = (net.family === 'EVM' && isExecutionSupported) || net.status === 'SUPPORTED' || net.status === 'TESTNET_ONLY';
         if (isExecutionActive && rpcEndpoints.length === 0) {
             errors.push({ networkKey: key, issue: 'No RPC endpoints configured for active execution network.' });
         } else {
@@ -67,8 +67,8 @@ export function validateNetworkRegistry(): NetworkValidationError[] {
         }
 
         // 5. Finality Policy Check
-        if (net.family === 'EVM' && (!net.finality || net.finality.safeDepth < 1)) {
-            errors.push({ networkKey: key, issue: 'Invalid or missing finality safeDepth rule.' });
+        if (net.family === 'EVM' && (!net.finality || (typeof net.finality.finalityDepthBlocks === 'number' && net.finality.finalityDepthBlocks < 1))) {
+            errors.push({ networkKey: key, issue: 'Invalid or missing finality finalityDepthBlocks rule.' });
         }
     }
 
