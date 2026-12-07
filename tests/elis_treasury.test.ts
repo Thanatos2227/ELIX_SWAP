@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { ELIS_TREASURY_ABI, ELIS_FEE_CONTROLLER_ABI, ELIS_DEPLOYMENTS, getElisDeployment, registerElisDeployment, getElisTreasuryAddress, getElisFeeController } from '@elis/contracts';
+import { ELIS_TREASURY_ABI, ELIS_FEE_CONTROLLER_ABI, registerElisDeployment, getElisTreasuryAddress, getElisFeeController } from '@elis/contracts';
 import { Interface } from 'ethers';
 describe('ELIS SWAP — Sovereign Protocol Treasury & Fee Controller Test Suite', () => {
     const treasuryInterface = new Interface(ELIS_TREASURY_ABI);

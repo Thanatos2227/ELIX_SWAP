@@ -1,8 +1,7 @@
-import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, getAddress, parseUnits, parseEther, Interface, sha256, toUtf8Bytes, ZeroAddress } from 'ethers';
-import { defaultAuthoritativeNetworkRegistry, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
+import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, getAddress, parseEther, Interface, sha256, toUtf8Bytes, ZeroAddress } from 'ethers';
+import { defaultAuthoritativeNetworkRegistry } from '@elis/chains';
 import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import { defaultAuthoritativeDexRegistry, DexLiveCapabilityVerifier } from '@elis/routing';
-import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
 import { resolveSecureSignerKey } from './secure-runtime-loader';
 import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
 const ARBITRUM_CHAIN_ID = 42161;
@@ -175,6 +174,7 @@ export async function certifyArbitrumUniswapV3() {
         amountInRaw: inputAmount,
         userAddress: EXPECTED_OPERATOR_ADDRESS,
         recipientAddress: EXPECTED_OPERATOR_ADDRESS,
+        slippageBps,
         feeTierBps: 5
     }, 'READ_ONLY_LIVE', {
         provider,
@@ -251,7 +251,7 @@ export async function certifyArbitrumUniswapV3() {
     catch (err: any) {
         ethCallPassed = false;
         ethCallError = err.message || String(err);
-        console.log(`  - eth_call Result:          FAIL_CLOSED (${ethCallError.slice(0, 80)}...)`);
+        console.log(`  - eth_call Result:          FAIL_CLOSED (${(ethCallError || '').slice(0, 80)}...)`);
     }
     try {
         const estGas = await provider.estimateGas({

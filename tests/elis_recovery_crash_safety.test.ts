@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { PersistentIntent, PersistentExecutionStep, PersistentProviderOrder, PersistentSettlement, CrossChainQuote, CrossChainProvider } from '@elis/types';
+import { PersistentIntent, PersistentExecutionStep, PersistentProviderOrder, CrossChainQuote, CrossChainProvider } from '@elis/types';
 import { InMemoryCrossChainStateRepository, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, CrossChainTracker, ActiveCrossChainOrder } from '../packages/execution/src';
 import { CrossChainAggregator } from '../packages/routing/src';
 function getTempDbPath(testName: string): string {
@@ -36,7 +36,7 @@ const mockQuote: CrossChainQuote = {
         address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
         decimals: 6,
         chainId: 'ethereum',
-        verified: true,
+        verificationTier: 'VERIFIED_CANONICAL',
         tags: ['stablecoin']
     },
     destinationToken: {
@@ -45,7 +45,7 @@ const mockQuote: CrossChainQuote = {
         address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
         decimals: 6,
         chainId: 'arbitrum',
-        verified: true,
+        verificationTier: 'VERIFIED_CANONICAL',
         tags: ['stablecoin']
     },
     sourceAmountRaw: '1000000000',
@@ -58,7 +58,12 @@ const mockQuote: CrossChainQuote = {
     expiration: Date.now() + 300000,
     routeIdentifier: 'across-eth-arb-recovery',
     executionTarget: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
-    calldata: '0x1234'
+    approvalTarget: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
+    calldata: '0x1234',
+    value: '0',
+    quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 120,
+    securityRating: 'A+'
 };
 test('Test 1: Create intent -> restart -> recover intent', async () => {
     const dbPath = getTempDbPath('test1');
@@ -231,15 +236,18 @@ test('Test 4: Provider reports destination filled -> restart -> verify settlemen
     const mockProviderAdapter: CrossChainProvider = {
         id: 'ACROSS',
         name: 'Across Protocol V3',
-        supportedSourceChains: ['ethereum'],
-        supportedDestinationChains: ['arbitrum'],
         isAvailable: () => true,
         getQuote: async () => mockQuote,
-        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 'ethereum' }),
+        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 1 }),
         getStatus: async () => ({
             state: 'DESTINATION_FILLED',
-            destinationTxHash: '0xd000d000d000d000d000d000d000d000d000d000d000d000d000d000d000d000'
-        })
+            sourceTxHash: '0xs000',
+            destinationTxHash: '0xd000d000d000d000d000d000d000d000d000d000d000d000d000d000d000d000',
+            isComplete: false,
+            isFailed: false,
+            timestamp: Date.now()
+        }),
+        getDestinationTransaction: async () => '0xd000d000d000d000d000d000d000d000d000d000d000d000d000d000d000d000'
     };
     const mockDestRpc = {
         getTransactionReceipt: async () => ({
@@ -393,17 +401,20 @@ test('Test 7: Transaction hash exists -> recovery does NOT submit duplicate tran
     const mockProvider: CrossChainProvider = {
         id: 'ACROSS',
         name: 'Across Protocol V3',
-        supportedSourceChains: ['ethereum'],
-        supportedDestinationChains: ['arbitrum'],
         isAvailable: () => true,
         getQuote: async () => mockQuote,
         buildExecution: async () => {
             submissionCount++;
-            return { to: '0x1', data: '0x', value: '0', chainId: 'ethereum' };
+            return { to: '0x1', data: '0x', value: '0', chainId: 1 };
         },
         getStatus: async () => ({
-            state: 'FULFILLING'
-        })
+            state: 'FULFILLING',
+            sourceTxHash: '0xs000',
+            isComplete: false,
+            isFailed: false,
+            timestamp: Date.now()
+        }),
+        getDestinationTransaction: async () => null
     };
     const recoveryEngine = new CrossChainRecoveryEngine({
         repository: repo,
@@ -515,15 +526,18 @@ test('Test 10: Destination transaction exists but reverted on destination -> DES
     const mockProvider: CrossChainProvider = {
         id: 'ACROSS',
         name: 'Across Protocol V3',
-        supportedSourceChains: ['ethereum'],
-        supportedDestinationChains: ['arbitrum'],
         isAvailable: () => true,
         getQuote: async () => mockQuote,
-        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 'ethereum' }),
+        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 1 }),
         getStatus: async () => ({
             state: 'DESTINATION_FILLED',
-            destinationTxHash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-        })
+            sourceTxHash: '0xs000',
+            destinationTxHash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            isComplete: false,
+            isFailed: false,
+            timestamp: Date.now()
+        }),
+        getDestinationTransaction: async () => '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
     };
     const mockDestRpc = {
         getTransactionReceipt: async () => ({
@@ -586,14 +600,13 @@ test('Test 11: Provider tracking API temporarily unavailable -> TRACKING_UNAVAIL
     const mockFailingProvider: CrossChainProvider = {
         id: 'ACROSS',
         name: 'Across Protocol V3',
-        supportedSourceChains: ['ethereum'],
-        supportedDestinationChains: ['arbitrum'],
         isAvailable: () => true,
         getQuote: async () => mockQuote,
-        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 'ethereum' }),
+        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 1 }),
         getStatus: async () => {
             throw new Error('503 Service Unavailable: Across Indexer Gateway Timeout');
-        }
+        },
+        getDestinationTransaction: async () => null
     };
     const recoveryEngine = new CrossChainRecoveryEngine({
         repository: repo,
@@ -651,21 +664,30 @@ test('Test 12: Application restart during BRIDGE_IN_FLIGHT -> resumes tracking u
     const mockProvider: CrossChainProvider = {
         id: 'ACROSS',
         name: 'Across Protocol V3',
-        supportedSourceChains: ['ethereum'],
-        supportedDestinationChains: ['arbitrum'],
         isAvailable: () => true,
         getQuote: async () => mockQuote,
-        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 'ethereum' }),
+        buildExecution: async () => ({ to: '0x1', data: '0x', value: '0', chainId: 1 }),
         getStatus: async () => {
             pollCount++;
             if (pollCount === 1) {
-                return { state: 'FULFILLING' };
+                return {
+                    state: 'FULFILLING',
+                    sourceTxHash: '0x1212121212121212121212121212121212121212121212121212121212121212',
+                    isComplete: false,
+                    isFailed: false,
+                    timestamp: Date.now()
+                };
             }
             return {
                 state: 'DESTINATION_FILLED',
-                destinationTxHash: '0x9999999999999999999999999999999999999999999999999999999999999999'
+                sourceTxHash: '0x1212121212121212121212121212121212121212121212121212121212121212',
+                destinationTxHash: '0x9999999999999999999999999999999999999999999999999999999999999999',
+                isComplete: false,
+                isFailed: false,
+                timestamp: Date.now()
             };
-        }
+        },
+        getDestinationTransaction: async () => pollCount === 1 ? null : '0x9999999999999999999999999999999999999999999999999999999999999999'
     };
     const tracker = new CrossChainTracker(new CrossChainAggregator([mockProvider]), repo);
     const activeOrder: ActiveCrossChainOrder = {

@@ -1,12 +1,10 @@
-import test, { describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { AcrossProvider, defaultAcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
-import { CrossChainAggregator, ElisRouter } from '../packages/routing/src';
+import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
+import { CrossChainAggregator } from '../packages/routing/src';
 import { defaultTokenService } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { ExecutionPlanBuilder, ExecutionCoordinator, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
-import { QuoteRequest, CrossChainQuote, Token, DEXQuote } from '../packages/types/src';
-import { ProviderUnavailableError, ExecutionUnavailableError, DestinationExecutionUnavailableError } from '../packages/contracts/src';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
+import { CrossChainQuote } from '../packages/types/src';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const RECIPIENT_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
@@ -22,7 +20,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
 
   it('1. Authenticated /swap/approval request includes Authorization Bearer header', async () => {
     let capturedHeaders: HeadersInit | undefined = undefined;
-    let capturedUrl: string | undefined = undefined;
+    let capturedUrl = '';
 
     const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
       capturedUrl = String(url);
@@ -54,6 +52,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -63,7 +62,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     assert.ok(capturedHeaders);
     assert.equal((capturedHeaders as any)['Authorization'], `Bearer ${MOCK_API_KEY}`);
     assert.equal((capturedHeaders as any)['Accept'], 'application/json');
-    assert.ok(capturedUrl?.startsWith('https://app.across.to/api/swap/approval'));
+    assert.ok(capturedUrl.startsWith('https://app.across.to/api/swap/approval'));
   });
 
   it('2. Required query parameters are strictly populated (originChainId, destinationChainId, inputToken, outputToken, amount, tradeType, depositor, recipient, integratorId)', async () => {
@@ -98,6 +97,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -141,6 +141,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -181,6 +182,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -216,6 +218,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -254,6 +257,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -294,6 +298,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -348,6 +353,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -374,6 +380,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -400,6 +407,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -441,6 +449,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -465,6 +474,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       }
@@ -517,6 +527,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: ethArb,
       tokenOut: brettBase,
       amountInRaw: '1000000000000000000', // 1 ETH
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -534,7 +545,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
   });
 
   it('13. Deposit status tracking queries Across deposit/status API accurately', async () => {
-    let capturedUrl: string | undefined = undefined;
+    let capturedUrl = '';
 
     const mockFetch = (async (url: string | URL | Request) => {
       capturedUrl = String(url);
@@ -579,11 +590,10 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const status = await provider.getStatus('0x1111111111111111111111111111111111111111111111111111111111111111', mockQuote);
     assert.equal(status.state, 'DESTINATION_FILLED');
     assert.equal(status.destinationTxHash, '0x9999999999999999999999999999999999999999999999999999999999999999');
-    assert.ok(capturedUrl?.includes('/deposit/status?originChainId=42161&depositTxHash=0x1111111111111111111111111111111111111111111111111111111111111111'));
+    assert.ok(capturedUrl.includes('/deposit/status?originChainId=42161&depositTxHash=0x1111111111111111111111111111111111111111111111111111111111111111'));
   });
 
   it('14. Security: No secrets are exposed in error messages, diagnostics or endpoint logs', async () => {
-    let loggedEndpoint = '';
     const mockFetch = (async () => {
       return new Response('Unauthorized', { status: 401 });
     }) as any;
@@ -601,6 +611,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -633,6 +644,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         recipientAddress: RECIPIENT_ADDR
       });
 
@@ -662,6 +674,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
         userWalletAddress: '0x0000000000000000000000000000000000000000',
+        slippageTolerancePercent: 0.5,
         recipientAddress: RECIPIENT_ADDR
       });
 
@@ -691,6 +704,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
         userWalletAddress: SPOKE_POOL_ARB,
+        slippageTolerancePercent: 0.5,
         recipientAddress: RECIPIENT_ADDR
       });
 
@@ -719,6 +733,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR
       });
 
@@ -747,6 +762,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: '0x0000000000000000000000000000000000000000'
       });
@@ -776,6 +792,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: SPOKE_POOL_ARB
       });
@@ -814,6 +831,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -845,6 +863,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -874,6 +893,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -906,6 +926,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
           tokenIn: usdcArb,
           tokenOut: usdcBase,
           amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
           userWalletAddress: USER_ADDR,
           recipientAddress: RECIPIENT_ADDR
         });
@@ -973,6 +994,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -984,18 +1006,12 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const plan = ExecutionPlanBuilder.buildPlan({
         route: {
           id: 'route-multi-approval-test',
-          routeType: 'CROSS_CHAIN_DIRECT',
-          sourceChainId: 'arbitrum',
-          destinationChainId: 'base',
-          tokenIn: usdcArb,
-          tokenOut: usdcBase,
-          amountIn: 1000000000n,
-          amountOut: 999500000n,
-          minimumAmountOut: 994502500n,
+          routeType: 'CROSS_CHAIN',
+          amountInRaw: '1000000000',
+          amountOutRaw: '999500000',
           priceImpact: { percentage: 0.01 },
-          estimatedGasUSD: 0.05,
           gasCostUSD: 0.05,
-          executionTimeMs: 25000,
+          estimatedGasUnits: 150000n,
           hops: [],
           crossChainQuote: quote,
           isExecutable: true
@@ -1006,6 +1022,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
           tokenIn: usdcArb,
           tokenOut: usdcBase,
           amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
           userWalletAddress: USER_ADDR,
           recipientAddress: RECIPIENT_ADDR
         }
@@ -1015,21 +1032,21 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const approvalSteps = plan.steps.filter((s) => s.type === 'APPROVAL');
       assert.equal(approvalSteps.length, 2, 'ExecutionPlan must contain exactly 2 distinct approval steps');
 
-      assert.equal(approvalSteps[0].calldata, calldata1);
-      assert.equal(approvalSteps[0].targetAddress.toLowerCase(), tokenAddress.toLowerCase());
-      assert.equal(approvalSteps[0].approvalTarget?.toLowerCase(), spender1.toLowerCase());
+      assert.equal(approvalSteps[0]!.calldata, calldata1);
+      assert.equal(approvalSteps[0]!.targetAddress?.toLowerCase(), tokenAddress.toLowerCase());
+      assert.equal(approvalSteps[0]!.approvalTarget?.toLowerCase(), spender1.toLowerCase());
 
-      assert.equal(approvalSteps[1].calldata, calldata2);
-      assert.equal(approvalSteps[1].targetAddress.toLowerCase(), tokenAddress.toLowerCase());
-      assert.equal(approvalSteps[1].approvalTarget?.toLowerCase(), spender2.toLowerCase());
+      assert.equal(approvalSteps[1]!.calldata, calldata2);
+      assert.equal(approvalSteps[1]!.targetAddress?.toLowerCase(), tokenAddress.toLowerCase());
+      assert.equal(approvalSteps[1]!.approvalTarget?.toLowerCase(), spender2.toLowerCase());
 
       // Approval 2 depends on Approval 1
-      assert.ok(approvalSteps[1].dependencies.includes(approvalSteps[0].id), 'Second approval must depend on the first approval');
+      assert.ok(approvalSteps[1]!.dependencies.includes(approvalSteps[0]!.id), 'Second approval must depend on the first approval');
 
       // Bridge step depends on the final approval
       const bridgeStep = plan.steps.find((s) => s.type === 'BRIDGE_DEPOSIT');
       assert.ok(bridgeStep, 'Plan must contain BRIDGE_DEPOSIT step');
-      assert.ok(bridgeStep.dependencies.includes(approvalSteps[1].id), 'Bridge deposit must depend on approval confirmation');
+      assert.ok(bridgeStep.dependencies.includes(approvalSteps[1]!.id), 'Bridge deposit must depend on approval confirmation');
     });
 
     it('26. Malformed approval transaction fails closed in AcrossProvider with MALFORMED_APPROVAL_TRANSACTION', async () => {
@@ -1066,6 +1083,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -1109,6 +1127,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -1171,6 +1190,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -1179,18 +1199,12 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const plan = ExecutionPlanBuilder.buildPlan({
         route: {
           id: 'route-seal-test',
-          routeType: 'CROSS_CHAIN_DIRECT',
-          sourceChainId: 'arbitrum',
-          destinationChainId: 'base',
-          tokenIn: usdcArb,
-          tokenOut: usdcBase,
-          amountIn: 1000000000n,
-          amountOut: 999500000n,
-          minimumAmountOut: 994502500n,
+          routeType: 'CROSS_CHAIN',
+          amountInRaw: '1000000000',
+          amountOutRaw: '999500000',
           priceImpact: { percentage: 0.01 },
-          estimatedGasUSD: 0.05,
           gasCostUSD: 0.05,
-          executionTimeMs: 25000,
+          estimatedGasUnits: 150000n,
           hops: [],
           crossChainQuote: quote,
           isExecutable: true
@@ -1201,6 +1215,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
           tokenIn: usdcArb,
           tokenOut: usdcBase,
           amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
           userWalletAddress: USER_ADDR,
           recipientAddress: RECIPIENT_ADDR
         }
@@ -1262,6 +1277,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -1288,6 +1304,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });
@@ -1302,6 +1319,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
         tokenIn: usdcArb,
         tokenOut: usdcBase,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         recipientAddress: RECIPIENT_ADDR
       });

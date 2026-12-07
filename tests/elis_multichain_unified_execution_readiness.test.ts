@@ -1,9 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { AuthoritativeCanaryRegistry, defaultAuthoritativeCanaryRegistry, CANONICAL_CANARIES, CAPABILITY_STATE_RANKS, EVIDENCE_CLASS_RANKS } from '@elis/execution';
-import { defaultAuthoritativeNetworkRegistry } from '@elis/chains';
-import { defaultAuthoritativeDexRegistry } from '@elis/routing';
-import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
+import { AuthoritativeCanaryRegistry, CAPABILITY_STATE_RANKS, EVIDENCE_CLASS_RANKS } from '@elis/execution';
 import { RouteCapabilityFilter } from '@elis/routing';
 import type { AuthoritativeCanaryEntry, ExecutionCapabilityState, EvidenceClass, NormalizedRoute, QuoteRequest } from '@elis/types';
 describe('ELIS — Phase 2 Task 50: Multi-Chain Unified Capability & Canary Registry', () => {
@@ -120,19 +117,26 @@ describe('ELIS — Phase 2 Task 50: Multi-Chain Unified Capability & Canary Regi
     });
     describe('4. Routing Layer Integration & Explicit Gate Enforcement', () => {
         it('4.1 Rejects execution of funding-blocked Arbitrum route in LIVE_EXECUTION mode', () => {
+            const wethArb = { address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', name: 'Wrapped Ether', symbol: 'WETH', decimals: 18, chainId: 'arbitrum', verificationTier: 'VERIFIED_CANONICAL' as const };
+            const usdcArb = { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'arbitrum', verificationTier: 'VERIFIED_CANONICAL' as const };
             const mockRoute: NormalizedRoute = {
                 routeId: 'arb-weth-usdc-test',
-                sourceChainId: 42161,
-                destinationChainId: 42161,
-                sourceToken: { symbol: 'WETH', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', decimals: 18 },
-                destinationToken: { symbol: 'USDC', address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals: 6 },
+                sourceChainId: 'arbitrum',
+                destinationChainId: 'arbitrum',
+                sourceToken: wethArb,
+                destinationToken: usdcArb,
                 sourceDex: 'arbitrum:uniswap-v3',
+                routeType: 'SAME_CHAIN',
                 capabilityLevel: 'EXECUTION_AVAILABLE',
                 isExecutable: false,
                 unexecutableReason: 'Arbitrum Uniswap V3 execution is technically ready but live execution is blocked because the authorized wallet currently has insufficient native ETH.',
-                amountIn: '100000000000000',
-                expectedAmountOut: '268996',
-                minAmountOut: '267651',
+                inputAmountRaw: '100000000000000',
+                expectedOutputRaw: '268996',
+                minimumOutputRaw: '267651',
+                totalFeeRaw: '0',
+                feeToken: wethArb,
+                estimatedGasRaw: '150000',
+                estimatedGasCostRaw: '0',
                 quotedAt: Date.now(),
                 expiresAt: Date.now() + 60000,
                 executionTarget: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45',
@@ -140,11 +144,12 @@ describe('ELIS — Phase 2 Task 50: Multi-Chain Unified Capability & Canary Regi
                 calldata: '0x04e45aaf000000000000000000000000'
             };
             const request: QuoteRequest = {
-                sourceChainId: 42161,
-                destinationChainId: 42161,
-                tokenIn: { symbol: 'WETH', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', decimals: 18 },
-                tokenOut: { symbol: 'USDC', address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals: 6 },
-                amountIn: '100000000000000',
+                sourceChainId: 'arbitrum',
+                destinationChainId: 'arbitrum',
+                tokenIn: wethArb,
+                tokenOut: usdcArb,
+                amountInRaw: '100000000000000',
+                slippageTolerancePercent: 0.5,
                 executionMode: 'LIVE_EXECUTION',
                 userWalletAddress: '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88'
             };
@@ -154,18 +159,25 @@ describe('ELIS — Phase 2 Task 50: Multi-Chain Unified Capability & Canary Regi
             assert.ok(evaluation.unexecutableReason?.includes('insufficient native ETH'));
         });
         it('4.2 Accepts verified Polygon route in LIVE_EXECUTION mode when marked executable', () => {
+            const wmaticPoly = { address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', name: 'Wrapped POL', symbol: 'WMATIC', decimals: 18, chainId: 'polygon', verificationTier: 'VERIFIED_CANONICAL' as const };
+            const usdcPoly = { address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', name: 'USD Coin', symbol: 'USDC', decimals: 6, chainId: 'polygon', verificationTier: 'VERIFIED_CANONICAL' as const };
             const mockRoute: NormalizedRoute = {
                 routeId: 'poly-wmatic-usdc-test',
-                sourceChainId: 137,
-                destinationChainId: 137,
-                sourceToken: { symbol: 'WMATIC', address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', decimals: 18 },
-                destinationToken: { symbol: 'USDC', address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', decimals: 6 },
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
+                sourceToken: wmaticPoly,
+                destinationToken: usdcPoly,
                 sourceDex: 'polygon:quickswap-v3',
+                routeType: 'SAME_CHAIN',
                 capabilityLevel: 'LIVE_VERIFIED',
                 isExecutable: true,
-                amountIn: '1000000000000000000',
-                expectedAmountOut: '118537',
-                minAmountOut: '117351',
+                inputAmountRaw: '1000000000000000000',
+                expectedOutputRaw: '118537',
+                minimumOutputRaw: '117351',
+                totalFeeRaw: '0',
+                feeToken: wmaticPoly,
+                estimatedGasRaw: '150000',
+                estimatedGasCostRaw: '0',
                 quotedAt: Date.now(),
                 expiresAt: Date.now() + 60000,
                 executionTarget: '0xf5b509bB0909a69B1c207E495f687a596C168E12',
@@ -173,11 +185,12 @@ describe('ELIS — Phase 2 Task 50: Multi-Chain Unified Capability & Canary Regi
                 calldata: '0x04e45aaf000000000000000000000000'
             };
             const request: QuoteRequest = {
-                sourceChainId: 137,
-                destinationChainId: 137,
-                tokenIn: { symbol: 'WMATIC', address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', decimals: 18 },
-                tokenOut: { symbol: 'USDC', address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', decimals: 6 },
-                amountIn: '1000000000000000000',
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
+                tokenIn: wmaticPoly,
+                tokenOut: usdcPoly,
+                amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5,
                 executionMode: 'LIVE_EXECUTION',
                 userWalletAddress: '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88'
             };

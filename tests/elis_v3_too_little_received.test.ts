@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { id, Interface, AbiCoder, parseUnits, formatUnits } from 'ethers';
-import { ELIS_V3_ROUTER_ABI, ELIS_V3_POOL_ABI, registerElisDeployment } from '../packages/contracts/src';
-import { EVMExecutionAdapter, decodeRevertReason, KNOWN_REVERT_ERRORS } from '../packages/execution/src/adapters/evmAdapter';
+import { id, Interface } from 'ethers';
+import { ELIS_V3_ROUTER_ABI, registerElisDeployment } from '../packages/contracts/src';
+import { EVMExecutionAdapter, decodeRevertReason } from '../packages/execution/src/adapters/evmAdapter';
 import { DEXAggregator } from '../packages/routing/src/dex/dexAggregator';
 import { ElisV3Provider } from '../packages/routing/src/dex/elisV3Provider';
 import { UniswapV3Provider } from '../packages/routing/src/dex/uniswapV3Provider';
 import { QuickSwapProvider } from '../packages/routing/src/dex/quickswapProvider';
-import { calculateDEXLiquidityOutput } from '../packages/routing/src/dex/dexMath';
 import { Token, QuoteResponse } from '@elis/types';
 test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suite', async (t) => {
     const v3RouterAddress = '0x3000000000000000000000000000000000000003';
@@ -69,8 +68,13 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
         assert.ok(dQuote);
         const execution = await v3Provider.buildExecution(dQuote, userAddress);
         assert.equal(execution.to.toLowerCase(), v3RouterAddress.toLowerCase());
+        const now1 = Date.now();
         const quoteResponse: QuoteResponse = {
-            id: 'quote-test-v3-revert',
+            requestId: 'req-tlr-1',
+            tradeType: 'EXACT_INPUT',
+            executionPrice: 0.1,
+            priceImpact: { percentage: 0.01 },
+            effectiveExecutionScore: 99,
             request: {
                 sourceChainId: 'polygon',
                 destinationChainId: 'polygon',
@@ -104,13 +108,10 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
             minimumReceivedFormatted: '9.92005',
             minimumReceivedRaw: dQuote.minimumAmountOut.toString(),
             freshnessSeconds: 15,
-            fees: {
-                poolFee: { feeBps: 30, feeAmountRaw: '300000000000000000', feeAmountFormatted: '0.3', feeUSD: 0.03 },
-                protocolFee: { feeBps: 5, feeAmountRaw: '50000000000000000', feeAmountFormatted: '0.05', feeUSD: 0.005 },
-                gasEstimateUSD: 0.04,
-                totalFeesUSD: 0.075
-            },
-            quoteTimestamp: Date.now()
+            protocolFee: { feeBps: 5, feeAmountRaw: '50000000000000000', feeAmountFormatted: '0.05', feeUSD: 0.005 },
+            quoteTimestamp: now1,
+            expiresAt: now1 + 60000,
+            deadline: now1 + 60000
         };
         let walletPopupInvoked = false;
         const mockSigner = {
@@ -171,8 +172,13 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
             expiration: Date.now() - 15000,
             routePath: [polToken.address, usdcToken.address]
         }, userAddress);
+        const staleTs = Date.now() - 30000;
         const staleQuoteResponse: QuoteResponse = {
-            id: 'quote-stale',
+            requestId: 'req-tlr-stale',
+            tradeType: 'EXACT_INPUT',
+            executionPrice: 0.1,
+            priceImpact: { percentage: 0.01 },
+            effectiveExecutionScore: 99,
             request: {
                 sourceChainId: 'polygon',
                 destinationChainId: 'polygon',
@@ -197,13 +203,10 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
             minimumReceivedFormatted: '9.95',
             minimumReceivedRaw: staleMinAmountOut.toString(),
             freshnessSeconds: 0,
-            fees: {
-                poolFee: { feeBps: 30, feeAmountRaw: '300000000000000000', feeAmountFormatted: '0.3', feeUSD: 0.03 },
-                protocolFee: { feeBps: 5, feeAmountRaw: '50000000000000000', feeAmountFormatted: '0.05', feeUSD: 0.005 },
-                gasEstimateUSD: 0.04,
-                totalFeesUSD: 0.075
-            },
-            quoteTimestamp: Date.now() - 30000
+            protocolFee: { feeBps: 5, feeAmountRaw: '50000000000000000', feeAmountFormatted: '0.05', feeUSD: 0.005 },
+            quoteTimestamp: staleTs,
+            expiresAt: staleTs + 15000,
+            deadline: staleTs + 15000
         };
         let staleSimulationReverted = false;
         const staleSigner = {
@@ -261,7 +264,6 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
         }, userAddress);
         const freshQuoteResponse: QuoteResponse = {
             ...staleQuoteResponse,
-            id: 'quote-fresh',
             amountOutRaw: actualPoolOutput.toString(),
             minimumReceivedRaw: freshMinAmountOut.toString(),
             bestRoute: {
@@ -351,7 +353,7 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
             slippageToleranceBps: 50
         });
         assert.ok(dQuote);
-        assert.ok(dQuote.provider === 'ELIS_V3' || dQuote.provider === 'ELIS_V3');
+        assert.strictEqual(dQuote.provider, 'ELIS_V3');
         assert.equal(dQuote.amountIn, 1n * 10n ** 18n);
         assert.ok(dQuote.amountOut > 0n);
         assert.ok(dQuote.minimumAmountOut > 0n);

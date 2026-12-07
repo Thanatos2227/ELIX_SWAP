@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
 import { RouteNormalizer } from '../packages/routing/src/arbitration/routeNormalizer';
 import { defaultTokenService } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
 import { ExecutionPlanBuilder, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
 import { BroadcastAuthorizationGate } from '../packages/execution/src/security/broadcastAuthorizationGate';
-import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
+import { QuoteRequest } from '../packages/types/src';
 import { ethers } from 'ethers';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';

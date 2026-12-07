@@ -6,7 +6,7 @@ import {
     SignerPolicy,
     KmsSigningRequest
 } from '../packages/execution/src/signer';
-import { resolveScopedSignerKey, resolveSecureSignerKey } from '../scripts/secure-runtime-loader';
+import { resolveScopedSignerKey } from '../scripts/secure-runtime-loader';
 import { AuthorizationBoundaryBreachError, SecurityPolicyViolationError, ChainIdMismatchError } from '../packages/contracts/src';
 
 describe('ELIS SWAP — Phase 3 Task 55 Production Infrastructure & KMS Test Suite', () => {

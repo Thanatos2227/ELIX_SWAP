@@ -5,7 +5,6 @@ import * as path from 'path';
 import { Wallet } from 'ethers';
 import { resolveSecureSignerKey, isGitIgnoredFile } from '../scripts/secure-runtime-loader';
 import { runSafeSignerProbe } from '../scripts/probe-signer';
-import { EXPECTED_OPERATOR_ADDRESS } from '../scripts/execute-controlled-polygon-crosschain';
 test('ELIS Secure Runtime Signer Loader & Probe Diagnostic Suite', async (t) => {
     const repoRoot = path.resolve(__dirname, '..');
     await t.test('1. .gitignore verification: .env and .env.local are strictly ignored', () => {

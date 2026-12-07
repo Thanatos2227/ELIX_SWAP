@@ -1,8 +1,6 @@
 import { JsonRpcProvider, FetchRequest, Contract, Interface, formatUnits, formatEther, Wallet, getAddress, parseEther, sha256, toUtf8Bytes } from 'ethers';
 import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
 import { defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { defaultAuthoritativeDexRegistry } from '@elis/routing';
-import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
 import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
 import { resolveSecureSignerKey } from './secure-runtime-loader';

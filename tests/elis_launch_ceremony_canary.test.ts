@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultChainRegistry } from '../packages/chains/src';
 import {
     getElisDeployment,
     isElisDeployed,
-    registerElisDeployment,
     verifyElisBytecode,
     ZERO_ADDRESS
 } from '../packages/contracts/src';
-import { resolveScopedSignerKey, ChainScope } from '../scripts/secure-runtime-loader';
+import { ChainScope } from '../scripts/secure-runtime-loader';
 import {
     generateDeployerInitiationBatch,
     generateSafeMultisigAcceptanceBatch,

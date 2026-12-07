@@ -1,9 +1,8 @@
-import test, { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { ExecutionPlan, ExecutionPlanStep, PersistentTransaction, PersistentIntent, CrossChainIntent, SettlementState, StepStatus, TransactionLifecycleState, TransactionStatus, Token } from '@elis/types';
-import { InvalidStateTransitionError, BroadcastUncertainError, AmbiguousBroadcastError, SecurityPolicyViolationError, RecipientMismatchError, InvalidExecutionTargetError, QuoteUnavailableError, SourceSwapFailedError, BridgeFailedError, AmountMismatchError, SignerRequiredError, AllProvidersUnavailableError, RpcTimeoutError, ChainIdMismatchError } from '@elis/contracts';
-import { ExecutionStateMachine, VALID_TRANSACTION_STATUS_TRANSITIONS, TERMINAL_TRANSACTION_STATUSES, validateTransactionStatusTransition, VALID_TRANSACTION_STATE_TRANSITIONS, TERMINAL_TRANSACTION_LIFECYCLE_STATES, validateTransactionStateTransition, VALID_PLAN_STATUS_TRANSITIONS, TERMINAL_PLAN_STATUSES, validatePlanStatusTransition, VALID_STEP_STATUS_TRANSITIONS, TERMINAL_STEP_STATUSES, validateStepStatusTransition, VALID_SETTLEMENT_STATE_TRANSITIONS, TERMINAL_SETTLEMENT_STATES, validateSettlementStateTransition, InMemoryCrossChainStateRepository, SQLiteCrossChainStateRepository, computeExecutionPlanHash, sealPlan, verifyPlanIntegrity, assertPlanIntegrity, GoldenPathCrashRecoveryCoordinator, verifyDestinationSettlement, extractActualSourceSwapOutput, LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE } from '@elis/execution';
+import { ExecutionPlan, ExecutionPlanStep, PersistentTransaction, PersistentIntent, SettlementState, StepStatus, TransactionLifecycleState, TransactionStatus, Token } from '@elis/types';
+import { InvalidStateTransitionError, BroadcastUncertainError, AmbiguousBroadcastError, RecipientMismatchError, InvalidExecutionTargetError, QuoteUnavailableError, AllProvidersUnavailableError, RpcTimeoutError, ChainIdMismatchError } from '@elis/contracts';
+import { ExecutionStateMachine, VALID_TRANSACTION_STATUS_TRANSITIONS, validateTransactionStatusTransition, VALID_TRANSACTION_STATE_TRANSITIONS, validateTransactionStateTransition, VALID_PLAN_STATUS_TRANSITIONS, validatePlanStatusTransition, VALID_STEP_STATUS_TRANSITIONS, validateStepStatusTransition, VALID_SETTLEMENT_STATE_TRANSITIONS, validateSettlementStateTransition, InMemoryCrossChainStateRepository, sealPlan, verifyPlanIntegrity, GoldenPathCrashRecoveryCoordinator, verifyDestinationSettlement, extractActualSourceSwapOutput, LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE } from '@elis/execution';
 const TEST_USER = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 const SPOKE_POOL_POLYGON = '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
@@ -76,13 +75,6 @@ function createValidPlan(planId = 'plan-cert-001', overallStatus: any = 'IDLE'):
         diagnostics: [],
         createdAt: Date.now(),
         updatedAt: Date.now()
-    };
-}
-function createDeterministicRng(seed = 42) {
-    let s = seed;
-    return function next(): number {
-        s = (s * 16807) % 2147483647;
-        return (s - 1) / 2147483646;
     };
 }
 describe('Part 1 — Authoritative State Inventory', () => {
@@ -277,6 +269,8 @@ describe('Part 4 — BROADCAST_UNCERTAIN Deep Certification', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 42,
             state: 'BROADCASTING',
             txHash: '0xuncertain_tx_42',
@@ -306,6 +300,8 @@ describe('Part 4 — BROADCAST_UNCERTAIN Deep Certification', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 100,
             state: 'BROADCAST_UNCERTAIN',
             txHash: '0xconfirmed_on_chain',
@@ -328,6 +324,8 @@ describe('Part 4 — BROADCAST_UNCERTAIN Deep Certification', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 101,
             state: 'BROADCAST_UNCERTAIN',
             txHash: '0xuncertain_idem',
@@ -403,10 +401,15 @@ describe('Part 5 — Crash Recovery Across 22 Checkpoints', () => {
         await repo.saveExecutionPlan(plan);
         await repo.recordSettlement({
             intentId: plan.planId,
+            destinationChainId: '42161',
+            tokenAddress: ARBITRUM_USDC.address,
+            tokenSymbol: 'USDC',
+            recipient: TEST_USER,
+            expectedAmountRaw: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.actualDestinationOutputRaw,
             destinationTxHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.destinationFillTxHash,
             actualAmountRaw: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.actualDestinationOutputRaw,
             verified: true,
-            timestamp: Date.now()
+            verifiedAt: Date.now()
         });
         const settlement = await repo.getSettlement(plan.planId);
         assert.ok(settlement);
@@ -783,11 +786,11 @@ describe('Part 11 — RPC Failure Matrix', () => {
         assert.equal(err.code, 'ALL_PROVIDERS_UNAVAILABLE');
     });
     it('11.2 RPC timeout triggers RpcTimeoutError', () => {
-        const err = new RpcTimeoutError('Request timed out after 5000ms', 'https://polygon-rpc.com');
+        const err = new RpcTimeoutError('https://polygon-rpc.com', 5000);
         assert.equal(err.code, 'RPC_TIMEOUT');
     });
     it('11.3 Chain ID mismatch throws ChainIdMismatchError', () => {
-        const err = new ChainIdMismatchError(137, 1);
+        const err = new ChainIdMismatchError('polygon-rpc', 137, 1);
         assert.equal(err.code, 'CHAIN_ID_MISMATCH');
     });
     it('11.4 Ambiguous broadcast timeout throws BroadcastUncertainError immediately', () => {
@@ -809,7 +812,7 @@ describe('Part 11 — RPC Failure Matrix', () => {
 });
 describe('Part 12 — Bridge Failure Matrix', () => {
     it('12.1 Quote unavailable throws QuoteUnavailableError', () => {
-        const err = new QuoteUnavailableError('ACROSS', 'polygon', 'arbitrum', 'Insufficient relayer liquidity');
+        const err = new QuoteUnavailableError('ACROSS polygon -> arbitrum: Insufficient relayer liquidity');
         assert.equal(err.code, 'QUOTE_UNAVAILABLE');
     });
     it('12.2 Expired quote marks plan unexecutable and prevents execution', () => {
@@ -822,7 +825,7 @@ describe('Part 12 — Bridge Failure Matrix', () => {
         assert.equal(expiredPlan.isExecutable, false);
     });
     it('12.3 Malformed quote with invalid target fails closed', () => {
-        const err = new InvalidExecutionTargetError('Bridge deposit target is 0x0000000000000000000000000000000000000000');
+        const err = new InvalidExecutionTargetError(ZERO_ADDR, 137, 'Bridge deposit target is zero');
         assert.equal(err.code, 'INVALID_EXECUTION_TARGET');
     });
     it('12.4 Relay refund triggers REFUND_PENDING and REFUNDED without marking settled', () => {
@@ -940,7 +943,6 @@ describe('Part 13 — State/Evidence Consistency & Contradiction Resolution', ()
 });
 describe('Part 14 — Illegal Transition Fuzzing', () => {
     it('14.1 Seeded combinatorial fuzzing across all TransactionStatus pairs', () => {
-        const rng = createDeterministicRng(1337);
         const statuses = Object.keys(VALID_TRANSACTION_STATUS_TRANSITIONS);
         let tested = 0;
         let rejected = 0;
@@ -1073,6 +1075,8 @@ describe('Part 16 — Database/Persistence Invariants', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 1,
             state: 'CREATED',
             createdAt: Date.now()
@@ -1089,6 +1093,8 @@ describe('Part 16 — Database/Persistence Invariants', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 5,
             state: 'BROADCAST_UNCERTAIN',
             txHash: '0xsurviving_hash',
@@ -1104,8 +1110,8 @@ describe('Part 16 — Database/Persistence Invariants', () => {
         const intent1: PersistentIntent = {
             intentId: 'intent-nonce-1',
             userAddress: TEST_USER,
-            sourceChainId: 137,
-            destinationChainId: 42161,
+            sourceChainId: '137',
+            destinationChainId: '42161',
             sourceTokenAddress: WPOL_TOKEN.address,
             sourceTokenSymbol: 'WPOL',
             destinationTokenAddress: ARBITRUM_USDC.address,
@@ -1165,8 +1171,8 @@ describe('Part 17 — Security & Adversarial Injection Matrix', () => {
         const intent: PersistentIntent = {
             intentId: 'intent-sec-nonce',
             userAddress: TEST_USER,
-            sourceChainId: 137,
-            destinationChainId: 42161,
+            sourceChainId: '137',
+            destinationChainId: '42161',
             sourceTokenAddress: WPOL_TOKEN.address,
             sourceTokenSymbol: 'WPOL',
             destinationTokenAddress: ARBITRUM_USDC.address,
@@ -1217,6 +1223,8 @@ describe('Part 18 — Observability & Sanitized Telemetry', () => {
             chainId: 'polygon',
             fromAddress: TEST_USER,
             toAddress: SPOKE_POOL_POLYGON,
+            valueWei: '0',
+            calldata: '0x1234',
             nonce: 12,
             state: 'CONFIRMED',
             txHash: '0xtelem_tx_hash',

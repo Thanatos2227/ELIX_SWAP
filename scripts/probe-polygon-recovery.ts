@@ -1,7 +1,6 @@
 import { JsonRpcProvider, Contract, formatEther, formatUnits, parseUnits, parseEther, Wallet } from 'ethers';
-import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, normalizePrivateKey, SafeSignerDiagnostic } from './execute-controlled-polygon-crosschain';
+import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, normalizePrivateKey, SafeSignerDiagnostic, PolygonProbeExecutionPlan, buildPolygonArbitrumBridgeQuoteRequest } from './execute-controlled-polygon-crosschain';
 import { defaultAcrossProvider } from '@elis/routing';
-import { ExecutionPlan } from '@elis/types';
 export const OLD_COMPROMISED_WALLET = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 export async function runTask21CValidationProbe() {
     console.log('================================================================');
@@ -100,22 +99,15 @@ export async function runTask21CValidationProbe() {
     console.log(`           Min Source Output >= Across Min Deposit: ${minSourceUsdcRaw >= acrossMinDeposit ? 'PASS' : 'FAIL'}`);
     let freshAcrossQuote: any = null;
     try {
-        freshAcrossQuote = await defaultAcrossProvider.getQuote({
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            sourceToken: POLYGON_CROSSCHAIN_CONFIG.polygonUsdcAddress,
-            destinationToken: POLYGON_CROSSCHAIN_CONFIG.arbitrumUsdcAddress,
-            amount: minSourceUsdcRaw.toString(),
-            sender: authoritativeOperator,
-            recipient: arbRecipient,
-            slippageToleranceBps: 50
-        });
+        freshAcrossQuote = await defaultAcrossProvider.getQuote(
+            buildPolygonArbitrumBridgeQuoteRequest(minSourceUsdcRaw.toString(), authoritativeOperator, arbRecipient)
+        );
     }
     catch (acrossErr: any) {
         console.log(`[Across Quote API Note] ${acrossErr.message}`);
     }
-    const expectedBridgeOutput = freshAcrossQuote?.expectedOutput || '507690';
-    const minBridgeOutput = freshAcrossQuote?.minOutput || '505151';
+    const expectedBridgeOutput = freshAcrossQuote?.destinationAmountRaw || freshAcrossQuote?.expectedOutput || '507690';
+    const minBridgeOutput = freshAcrossQuote?.minDestinationAmountRaw || freshAcrossQuote?.minOutput || '505151';
     console.log(`[CHECK 16] Fresh Across Bridge Quote: Input ${formatUnits(minSourceUsdcRaw, 6)} USDC -> Output ~${formatUnits(expectedBridgeOutput, 6)} USDC (Min: ${formatUnits(minBridgeOutput, 6)} USDC)`);
     const safeGasUnits = 378000n;
     const maxGasOutflowWei = safeGasUnits * maxFeePerGas;
@@ -125,7 +117,7 @@ export async function runTask21CValidationProbe() {
     console.log(`[CHECK 17] Required POL Outflow (5.0 POL + Gas): ${formatEther(totalRequiredPolWei)} POL (${formatEther(maxGasOutflowWei)} POL gas)`);
     console.log(`[CHECK 18] Remaining Safety Reserve: ${formatEther(remainingReserveWei)} POL (Status: ${hasSufficientBalance ? 'SUFFICIENT' : 'INSUFFICIENT'})`);
     const planId = `plan_poly_cross_${Date.now()}`;
-    const plan: ExecutionPlan = {
+    const plan: PolygonProbeExecutionPlan = {
         id: planId,
         type: 'COMPOSITE_CROSS_CHAIN',
         sourceChainId: 137,

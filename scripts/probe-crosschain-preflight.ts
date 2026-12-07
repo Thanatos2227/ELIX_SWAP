@@ -1,6 +1,5 @@
 import { JsonRpcProvider, Contract, formatEther, formatUnits, parseUnits, parseEther } from 'ethers';
 import { defaultAcrossProvider } from '@elis/routing';
-import { defaultChainRegistry } from '@elis/chains';
 const POLYGON_RPCS = [
     'https://polygon-bor-rpc.publicnode.com',
     'https://polygon.drpc.org',
@@ -8,10 +7,8 @@ const POLYGON_RPCS = [
 ];
 const ARBITRUM_RPC = 'https://arb1.arbitrum.io/rpc';
 const USER_ADDRESS = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
-const WPOL_ADDRESS = '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270';
 const POLYGON_USDC = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
 const ARBITRUM_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
-const ACROSS_POLYGON_SPOKEPOOL = '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096';
 const ACROSS_ARBITRUM_SPOKEPOOL = '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A';
 const ERC20_ABI = [
     'function balanceOf(address) view returns (uint256)',
@@ -99,14 +96,16 @@ async function main() {
                 symbol: 'USDC',
                 decimals: 6,
                 chainId: 'polygon',
-                name: 'USD Coin'
+                name: 'USD Coin',
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             tokenOut: {
                 address: ARBITRUM_USDC,
                 symbol: 'USDC',
                 decimals: 6,
                 chainId: 'arbitrum',
-                name: 'USD Coin'
+                name: 'USD Coin',
+                verificationTier: 'VERIFIED_CANONICAL'
             },
             amountIn: '0.0992',
             amountInRaw: '99200',
@@ -114,18 +113,17 @@ async function main() {
             destinationChainId: 'arbitrum',
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS,
-            slippageTolerance: 0.5
+            slippageTolerancePercent: 0.5
         });
         if (acrossQuote) {
             console.log('Across Quote:');
             console.log(`  Source Chain:       ${acrossQuote.sourceChainId}`);
             console.log(`  Destination Chain:  ${acrossQuote.destinationChainId}`);
-            console.log(`  Input Amount:       ${acrossQuote.amountInFormatted} (${acrossQuote.amountInRaw} raw)`);
-            console.log(`  Expected Output:    ${acrossQuote.amountOutFormatted} (${acrossQuote.amountOutRaw} raw)`);
-            console.log(`  Minimum Output:     ${acrossQuote.minimumAmountOutRaw} raw`);
+            console.log(`  Input Amount:       ${formatUnits(acrossQuote.sourceAmountRaw, 6)} USDC (${acrossQuote.sourceAmountRaw} raw)`);
+            console.log(`  Expected Output:    ${formatUnits(acrossQuote.destinationAmountRaw, 6)} USDC (${acrossQuote.destinationAmountRaw} raw)`);
+            console.log(`  Minimum Output:     ${formatUnits(acrossQuote.minDestinationAmountRaw, 6)} raw`);
             console.log(`  Bridge SpokePool:   ${acrossQuote.executionTarget}`);
             console.log(`  Calldata Length:    ${acrossQuote.calldata?.length ?? 0} chars`);
-            console.log(`  Live Quote:         ${acrossQuote.isLiveQuote}`);
             console.log(`  Executable:         ${acrossQuote.isExecutable}`);
         }
         else {

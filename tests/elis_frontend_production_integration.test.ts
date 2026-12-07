@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultChainRegistry } from '@elis/chains';
 import { defaultTokenService } from '@elis/tokens';
 import { defaultElisRouter } from '@elis/routing';
 import { isElisDeployed, ELIS_DEPLOYMENTS } from '@elis/contracts';
-import { defaultExecutionCoordinator, ExecutionStateMachine, validateTransactionStatusTransition } from '@elis/execution';
+import { defaultExecutionCoordinator, ExecutionStateMachine } from '@elis/execution';
 import { defaultMarketDataService } from '@elis/tokens';
 
 test('ELIS Phase 3 Task 58 — Frontend Production Integration & Real-Time Event State Machine', async (t) => {

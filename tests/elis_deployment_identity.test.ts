@@ -11,7 +11,8 @@ test('ELIS Protocol — Deployment Identity & Signer Boundary Suite', async (t) 
       const chain = defaultChainRegistry.getChain(net);
       assert.ok(chain, `Chain ${net} should exist`);
       // Sovereign router address on mainnet is uninstantiated
-      assert.equal(chain.routerAddress || null, null, `Mainnet ${net} router address must be null`);
+      const legacyChainView = chain as typeof chain & { routerAddress?: string | null };
+      assert.equal(legacyChainView.routerAddress || null, null, `Mainnet ${net} router address must be null`);
     }
   });
 

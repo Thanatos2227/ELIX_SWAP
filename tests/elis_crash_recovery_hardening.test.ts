@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ExecutionPlan, ExecutionPlanStep, Token } from '@elis/types';
 import { InMemoryCrossChainStateRepository, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, ExecutionCoordinator, defaultEVMAdapter, validateTransactionStateTransition } from '../packages/execution/src';
-import { InvalidStateTransitionError, LeaseLockConflictError, RecoveryRequiredError, BroadcastUncertainError, ReceiptRevertedError } from '../packages/contracts/src/errors';
+import { InvalidStateTransitionError, LeaseLockConflictError, BroadcastUncertainError, ReceiptRevertedError } from '../packages/contracts/src/errors';
 function getTempDbPath(testName: string): string {
     const dbPath = path.join(process.cwd(), `temp_test_elis_hardening_${testName}.sqlite`);
     try {
@@ -30,7 +30,7 @@ const mockTokenIn: Token = {
     address: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
     decimals: 6,
     chainId: 'ethereum',
-    verified: true
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const mockTokenOut: Token = {
     symbol: 'USDC',
@@ -38,7 +38,7 @@ const mockTokenOut: Token = {
     address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
     decimals: 6,
     chainId: 'arbitrum',
-    verified: true
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 function createMockPlan(planId: string): ExecutionPlan {
     const steps: ExecutionPlanStep[] = [

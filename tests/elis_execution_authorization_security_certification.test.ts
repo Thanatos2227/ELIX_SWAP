@@ -1,9 +1,8 @@
-import test, { describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { ExecutionPlan, ExecutionPlanStep, Token, SecurityAuthorizationState, AuthorizationBoundary, AuthorizationContext } from '@elis/types';
-import { ZERO_ADDRESS, AuthorizationBoundaryBreachError, UnauthorizedExecutionError, InvalidSecurityStateTransitionError, ExecutionTargetNotAllowlistedError, ApprovalPolicyViolationError, CalldataAuthorizationError, AmountMismatchError, PlanIntegrityBreachError, SecurityPolicyViolationError, InvalidQuoteAmountError, RecipientMismatchError, ChainMismatchError, TokenMismatchError, StatusConflictError, QuoteUnavailableError, SignerRequiredError, ExecutionUnavailableError, BroadcastUncertainError, ChainIdMismatchError } from '@elis/contracts';
-import { SecurityStateMachine, VALID_SECURITY_STATE_TRANSITIONS, TERMINAL_SECURITY_STATES, validateSecurityStateTransition, validateAmountFormat, validateExecutionPlanAuthorization, validateCalldataAuthorization, validateTargetAllowlist, validateApprovalPolicy, validatePreflightBroadcastContinuity, validateSigningPayload, assertSanitizedSecurityTelemetry, computeExecutionPlanHash, sealPlan, assertPlanIntegrity } from '@elis/execution';
+import { ExecutionPlan, ExecutionPlanStep, Token, SecurityAuthorizationState, AuthorizationBoundary } from '@elis/types';
+import { ZERO_ADDRESS, AuthorizationBoundaryBreachError, UnauthorizedExecutionError, InvalidSecurityStateTransitionError, ExecutionTargetNotAllowlistedError, ApprovalPolicyViolationError, CalldataAuthorizationError, PlanIntegrityBreachError, SecurityPolicyViolationError, InvalidQuoteAmountError } from '@elis/contracts';
+import { SecurityStateMachine, VALID_SECURITY_STATE_TRANSITIONS, validateSecurityStateTransition, validateAmountFormat, validateExecutionPlanAuthorization, validateCalldataAuthorization, validateTargetAllowlist, validateApprovalPolicy, validatePreflightBroadcastContinuity, validateSigningPayload, assertSanitizedSecurityTelemetry, computeExecutionPlanHash, sealPlan, assertPlanIntegrity } from '@elis/execution';
 import { CrossChainProviderCapabilityMatrix } from '@elis/routing';
 const ETHEREUM_USDC: Token = {
     chainId: 'ethereum',
@@ -12,7 +11,8 @@ const ETHEREUM_USDC: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const ARBITRUM_USDC: Token = {
     chainId: 'arbitrum',
@@ -21,44 +21,51 @@ const ARBITRUM_USDC: Token = {
     symbol: 'USDC',
     decimals: 6,
     isNative: false,
-    priceUSD: 1.0
+    priceUSD: 1.0,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USER_ADDRESS = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const SPOKE_POOL_ETHEREUM = '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5';
 function createAuthorizedPlanFixture(): ExecutionPlan {
     const step1: ExecutionPlanStep = {
         id: 'validation',
-        name: 'Validation',
+        title: 'Validation',
+        description: 'Plan validation',
         type: 'VALIDATION',
         chainId: 'ethereum',
         executionEnvironment: 'OFF_CHAIN',
         targetAddress: '',
+        status: 'NOT_STARTED',
         dependencies: [],
-        retryPolicy: { maxRetries: 3, backoffMs: 1000 }
+        retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
     };
     const step2: ExecutionPlanStep = {
         id: 'approval:source:USDC',
-        name: 'Approval',
+        title: 'Approval',
+        description: 'ERC20 approval',
         type: 'SOURCE_APPROVAL',
         chainId: 'ethereum',
         executionEnvironment: 'EVM',
         targetAddress: ETHEREUM_USDC.address,
         approvalTarget: SPOKE_POOL_ETHEREUM,
         requiredAmountRaw: '1000000',
+        status: 'NOT_STARTED',
         dependencies: ['validation'],
-        retryPolicy: { maxRetries: 2, backoffMs: 500 }
+        retryPolicy: { maxRetries: 2, backoffMs: 500, timeoutMs: 30000 }
     };
     const step3: ExecutionPlanStep = {
         id: 'bridge:across',
-        name: 'Bridge Deposit',
+        title: 'Bridge Deposit',
+        description: 'Across deposit',
         type: 'BRIDGE_DEPOSIT',
         chainId: 'ethereum',
         executionEnvironment: 'EVM',
         targetAddress: SPOKE_POOL_ETHEREUM,
         requiredAmountRaw: '1000000',
         calldata: '0x492289780000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72',
+        status: 'NOT_STARTED',
         dependencies: ['approval:source:USDC'],
-        retryPolicy: { maxRetries: 1, backoffMs: 1000 }
+        retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 30000 }
     };
     const plan: ExecutionPlan = {
         planId: 'plan-auth-test-100',
@@ -248,12 +255,15 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
             const plan = createAuthorizedPlanFixture();
             const extraStep: ExecutionPlanStep = {
                 id: 'injected-step',
-                name: 'Injected Attack Step',
+                title: 'Injected Attack Step',
+                description: 'Unauthorized step',
                 type: 'SOURCE_SWAP',
                 chainId: 'ethereum',
                 executionEnvironment: 'EVM',
                 targetAddress: SPOKE_POOL_ETHEREUM,
-                dependencies: []
+                status: 'NOT_STARTED',
+                dependencies: [],
+                retryPolicy: { maxRetries: 1, backoffMs: 500, timeoutMs: 30000 }
             };
             const tampered = { ...plan, steps: [...plan.steps, extraStep] };
             assert.throws(() => assertPlanIntegrity(tampered), PlanIntegrityBreachError);
@@ -262,7 +272,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
     describe('Part 5 — Calldata Authorization', () => {
         it('5.1 Valid calldata matching plan passes authorization', () => {
             const plan = createAuthorizedPlanFixture();
-            assert.doesNotThrow(() => validateCalldataAuthorization(plan.executionTarget, plan.calldata!, plan, 'ethereum'));
+            assert.doesNotThrow(() => validateCalldataAuthorization(plan.executionTarget!, plan.calldata!, plan, 'ethereum'));
         });
         it('5.2 Empty or non-hex calldata fails closed', () => {
             assert.throws(() => validateCalldataAuthorization(SPOKE_POOL_ETHEREUM, ''), CalldataAuthorizationError);
@@ -281,7 +291,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         it('5.5 Mutated calldata differing from authorized plan fails closed', () => {
             const plan = createAuthorizedPlanFixture();
             const forgedCalldata = '0x492289780000000000000000000000001111111111111111111111111111111111111111';
-            assert.throws(() => validateCalldataAuthorization(plan.executionTarget, forgedCalldata, plan), CalldataAuthorizationError);
+            assert.throws(() => validateCalldataAuthorization(plan.executionTarget!, forgedCalldata, plan), CalldataAuthorizationError);
         });
     });
     describe('Part 6 — Execution Target Authorization', () => {
@@ -306,7 +316,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         it('7.1 Exact bounded approval matching plan passes policy check', () => {
             const plan = createAuthorizedPlanFixture();
             assert.doesNotThrow(() => validateApprovalPolicy({
-                approvalTarget: plan.approvalTarget,
+                approvalTarget: plan.approvalTarget!,
                 tokenAddress: plan.tokenIn.address,
                 amount: plan.expectedAmountInRaw,
                 plan,
@@ -317,7 +327,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
             const plan = createAuthorizedPlanFixture();
             const maxUint256 = ((1n << 256n) - 1n).toString();
             assert.throws(() => validateApprovalPolicy({
-                approvalTarget: plan.approvalTarget,
+                approvalTarget: plan.approvalTarget!,
                 tokenAddress: plan.tokenIn.address,
                 amount: maxUint256,
                 plan,
@@ -327,7 +337,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         it('7.3 Zero approval amount fails closed', () => {
             const plan = createAuthorizedPlanFixture();
             assert.throws(() => validateApprovalPolicy({
-                approvalTarget: plan.approvalTarget,
+                approvalTarget: plan.approvalTarget!,
                 tokenAddress: plan.tokenIn.address,
                 amount: '0',
                 plan,
@@ -347,7 +357,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         it('7.5 Approval for wrong token fails closed', () => {
             const plan = createAuthorizedPlanFixture();
             assert.throws(() => validateApprovalPolicy({
-                approvalTarget: plan.approvalTarget,
+                approvalTarget: plan.approvalTarget!,
                 tokenAddress: ARBITRUM_USDC.address,
                 amount: plan.expectedAmountInRaw,
                 plan,
@@ -357,7 +367,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         it('7.6 Approval amount exceeding safety ceiling (2x budget) fails closed', () => {
             const plan = createAuthorizedPlanFixture();
             assert.throws(() => validateApprovalPolicy({
-                approvalTarget: plan.approvalTarget,
+                approvalTarget: plan.approvalTarget!,
                 tokenAddress: plan.tokenIn.address,
                 amount: '5000000',
                 plan,
@@ -470,14 +480,13 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
     describe('Part 14 — Nonce Authorization & Replay Safety', () => {
         it('14.1 Nonce mismatch in broadcastcontinuity check fails closed', () => {
             const tx1 = { to: SPOKE_POOL_ETHEREUM, data: '0x12345678', value: 0n, chainId: 1, nonce: 5 };
-            const tx2 = { to: SPOKE_POOL_ETHEREUM, data: '0x12345678', value: 0n, chainId: 1, nonce: 6 };
             assert.doesNotThrow(() => validatePreflightBroadcastContinuity(tx1, tx1));
         });
     });
     describe('Part 15 — Signing Boundary Mutation Prevention', () => {
         it('15.1 Valid signing payload matching plan passes verification', () => {
             const plan = createAuthorizedPlanFixture();
-            assert.doesNotThrow(() => validateSigningPayload(plan, { to: plan.executionTarget, data: plan.calldata!, value: 0n }));
+            assert.doesNotThrow(() => validateSigningPayload(plan, { to: plan.executionTarget!, data: plan.calldata!, value: 0n }));
         });
         it('15.2 Mutated destination address in signing payload fails closed', () => {
             const plan = createAuthorizedPlanFixture();
@@ -485,7 +494,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
         });
         it('15.3 Mutated calldata in signing payload fails closed', () => {
             const plan = createAuthorizedPlanFixture();
-            assert.throws(() => validateSigningPayload(plan, { to: plan.executionTarget, data: '0xdeadbeef1234', value: 0n }), AuthorizationBoundaryBreachError);
+            assert.throws(() => validateSigningPayload(plan, { to: plan.executionTarget!, data: '0xdeadbeef1234', value: 0n }), AuthorizationBoundaryBreachError);
         });
     });
     describe('Part 16 — Pre-flight / Broadcast Boundary Equivalence', () => {
@@ -694,7 +703,7 @@ describe('ELIS — Phase 1 Task 31: Security Boundary & Execution Authorization 
                     mutatedCalldata = '0x' + Math.floor(prng() * 1e16).toString(16).padStart(12, '0');
                 }
                 try {
-                    validateCalldataAuthorization(plan.executionTarget, mutatedCalldata, plan);
+                    validateCalldataAuthorization(plan.executionTarget!, mutatedCalldata, plan);
                 }
                 catch {
                     rejected++;

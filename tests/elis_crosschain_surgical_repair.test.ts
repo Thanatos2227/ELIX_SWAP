@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
-import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, ElisRouter, scaleTokenUnits } from '../packages/routing/src';
-import { EVMExecutionAdapter, ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine } from '../packages/execution/src';
-import { ACROSS_V3_SPOKE_POOLS, STARGATE_V2_ROUTERS, DEBRIDGE_DLN_SOURCE_CONTRACTS, ACROSS_SPOKE_POOL_ABI, DEBRIDGE_DLN_SOURCE_ABI, STARGATE_ROUTER_ABI, RecipientMismatchError, SignerRequiredError, InvalidCalldataError, InvalidRecipientAddressError } from '../packages/contracts/src';
+import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, scaleTokenUnits } from '../packages/routing/src';
+import { EVMExecutionAdapter, CrossChainTracker } from '../packages/execution/src';
+import { ACROSS_V3_SPOKE_POOLS, STARGATE_V2_ROUTERS, DEBRIDGE_DLN_SOURCE_CONTRACTS, DEBRIDGE_DLN_SOURCE_ABI, SignerRequiredError } from '../packages/contracts/src';
 import { DEFAULT_TOKENS } from '../packages/tokens/src';
-import { QuoteRequest, CrossChainQuote, Token } from '../packages/types/src';
+import { CrossChainQuote } from '../packages/types/src';
 test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () => {
     const tokenIn = DEFAULT_TOKENS.find((t) => t.chainId === 'ethereum' && t.symbol === 'USDC')!;
     const tokenOut = DEFAULT_TOKENS.find((t) => t.chainId === 'arbitrum' && t.symbol === 'USDC')!;

@@ -351,7 +351,7 @@ describe('ELIS Phase 3 — Task 56: Production Observability, Metrics & Alerting
                 providerId: 'polygon-alchemy-1',
                 chainId: '137',
                 operation: 'eth_call',
-                category: 'SIMULATION',
+                category: 'PRE_BROADCAST',
                 latencyMs: 120,
                 success: true,
                 retryCount: 0,

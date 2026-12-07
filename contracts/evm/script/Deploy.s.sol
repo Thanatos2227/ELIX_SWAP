@@ -17,6 +17,9 @@ import {ElisCircuitBreaker} from "../src/ElisCircuitBreaker.sol";
 contract DeployElis is Script {
     struct DeploymentConfig {
         uint256 deployerPrivateKey;
+        address deployer;
+        uint256 governancePrivateKey;
+        bool bootstrapGovernanceHandoff;
         address governance;
         address emergencyGuardian;
         address wethAddress;
@@ -52,7 +55,8 @@ contract DeployElis is Script {
         address unifiedRouterAddr,
         address crossChainRouterAddr
     ) {
-        DeployedContracts memory d = _executeDeployment();
+        DeploymentConfig memory cfg = _loadConfig();
+        DeployedContracts memory d = _executeDeploymentWithConfig(cfg);
         return (
             d.treasuryAddr,
             d.feeControllerAddr,
@@ -71,18 +75,43 @@ contract DeployElis is Script {
 
     function _executeDeployment() internal returns (DeployedContracts memory d) {
         DeploymentConfig memory cfg = _loadConfig();
+        return _executeDeploymentWithConfig(cfg);
+    }
+
+    function _executeDeploymentWithConfig(DeploymentConfig memory cfg) internal returns (DeployedContracts memory d) {
+        _validateConfig(cfg);
         _logDeploymentStart(cfg);
+
+        bool useBootstrapHandoff = (
+            cfg.deployer != cfg.governance &&
+            cfg.governancePrivateKey == 0 &&
+            cfg.bootstrapGovernanceHandoff
+        );
+        address initialTreasuryGovernance = useBootstrapHandoff ? cfg.deployer : cfg.governance;
 
         vm.startBroadcast(cfg.deployerPrivateKey);
 
-        _deployCore(cfg, d);
+        _deployCore(cfg, d, initialTreasuryGovernance);
         _deployV1(cfg, d);
         _deployV2(cfg, d);
         _deployV3(cfg, d);
         _deployRouters(cfg, d);
-        _wireAuthorizations(d);
 
-        vm.stopBroadcast();
+        if (cfg.deployer == cfg.governance) {
+            _wireAuthorizations(d);
+            vm.stopBroadcast();
+        } else if (cfg.governancePrivateKey != 0) {
+            vm.stopBroadcast();
+            vm.startBroadcast(cfg.governancePrivateKey);
+            _wireAuthorizations(d);
+            vm.stopBroadcast();
+        } else {
+            _wireAuthorizations(d);
+            _initiateGovernanceHandoff(cfg, d);
+            vm.stopBroadcast();
+        }
+
+        _verifyPostDeploymentState(cfg, d, useBootstrapHandoff);
 
         console.log("=== Canonical Deployment Complete ===");
     }
@@ -92,9 +121,13 @@ contract DeployElis is Script {
 
         cfg.deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
         require(cfg.deployerPrivateKey != 0, "DeployElis: DEPLOYER_PRIVATE_KEY required");
+        cfg.deployer = vm.addr(cfg.deployerPrivateKey);
 
         cfg.governance = vm.envAddress("GOVERNANCE_MULTISIG");
         require(cfg.governance != address(0), "DeployElis: GOVERNANCE_MULTISIG cannot be zero address");
+
+        cfg.governancePrivateKey = vm.envOr("GOVERNANCE_PRIVATE_KEY", uint256(0));
+        cfg.bootstrapGovernanceHandoff = vm.envOr("BOOTSTRAP_GOVERNANCE_HANDOFF", false);
 
         cfg.emergencyGuardian = vm.envAddress("EMERGENCY_GUARDIAN");
         require(cfg.emergencyGuardian != address(0), "DeployElis: EMERGENCY_GUARDIAN cannot be zero address");
@@ -106,23 +139,49 @@ contract DeployElis is Script {
         require(cfg.permit2Address != address(0), "DeployElis: PERMIT2_ADDRESS cannot be zero address");
     }
 
+    function _validateConfig(DeploymentConfig memory cfg) internal view {
+        require(block.chainid != 0, "DeployElis: Invalid chainId");
+        require(cfg.deployerPrivateKey != 0, "DeployElis: DEPLOYER_PRIVATE_KEY required");
+        address derivedDeployer = cfg.deployer;
+        require(derivedDeployer != address(0), "DeployElis: Zero deployer");
+        require(cfg.governance != address(0), "DeployElis: GOVERNANCE_MULTISIG cannot be zero address");
+        require(cfg.emergencyGuardian != address(0), "DeployElis: EMERGENCY_GUARDIAN cannot be zero address");
+        require(cfg.wethAddress != address(0), "DeployElis: WETH_ADDRESS cannot be zero address");
+        require(cfg.permit2Address != address(0), "DeployElis: PERMIT2_ADDRESS cannot be zero address");
+
+        if (cfg.governancePrivateKey != 0) {
+            address govSigner = vm.addr(cfg.governancePrivateKey);
+            require(govSigner == cfg.governance, "DeployElis: GOVERNANCE_PRIVATE_KEY mismatches GOVERNANCE_MULTISIG");
+        } else if (derivedDeployer != cfg.governance && !cfg.bootstrapGovernanceHandoff) {
+            revert(
+                "DeployElis: Governance authority unavailable for post-deploy wiring (set GOVERNANCE_PRIVATE_KEY or BOOTSTRAP_GOVERNANCE_HANDOFF=true)"
+            );
+        }
+    }
+
     function _logDeploymentStart(DeploymentConfig memory cfg) internal view {
         console.log("=== Deploying ELIS SWAP Canonical Protocol Suite ===");
         console.log("Chain ID:           ", block.chainid);
+        console.log("Deployer:           ", cfg.deployer);
         console.log("Governance:         ", cfg.governance);
+        console.log("Bootstrap Handoff:  ", cfg.bootstrapGovernanceHandoff);
         console.log("Emergency Guardian: ", cfg.emergencyGuardian);
         console.log("WETH Address:       ", cfg.wethAddress);
         console.log("Permit2 Address:    ", cfg.permit2Address);
     }
 
-    function _deployCore(DeploymentConfig memory cfg, DeployedContracts memory d) internal {
-        d.treasuryAddr = address(new ElisTreasury(cfg.governance));
+    function _deployCore(
+        DeploymentConfig memory cfg,
+        DeployedContracts memory d,
+        address initialTreasuryGovernance
+    ) internal {
+        d.treasuryAddr = address(new ElisTreasury(initialTreasuryGovernance));
         console.log("1. ElisTreasury:                    ", d.treasuryAddr);
 
         d.circuitBreakerAddr = address(new ElisCircuitBreaker(cfg.governance, cfg.emergencyGuardian));
         console.log("2. ElisCircuitBreaker:          ", d.circuitBreakerAddr);
 
-        d.feeControllerAddr = address(new ElisFeeController(cfg.governance, d.treasuryAddr));
+        d.feeControllerAddr = address(new ElisFeeController(initialTreasuryGovernance, d.treasuryAddr));
         console.log("3. ElisFeeController:            ", d.feeControllerAddr);
     }
 
@@ -181,5 +240,37 @@ contract DeployElis is Script {
         ElisFeeController(d.feeControllerAddr).setFeeCollector(d.unifiedRouterAddr, true);
         ElisFeeController(d.feeControllerAddr).setFeeCollector(d.crossChainRouterAddr, true);
         console.log("13. Post-Deployment Authorizations Wired Successfully");
+    }
+
+    function _initiateGovernanceHandoff(DeploymentConfig memory cfg, DeployedContracts memory d) internal {
+        ElisTreasury(payable(d.treasuryAddr)).transferGovernance(cfg.governance);
+        ElisFeeController(d.feeControllerAddr).transferGovernance(cfg.governance);
+        console.log("14. Two-Step Governance Handoff Initiated -> ACTION REQUIRED: Governance must call acceptGovernance()");
+    }
+
+    function _verifyPostDeploymentState(
+        DeploymentConfig memory cfg,
+        DeployedContracts memory d,
+        bool usedBootstrapHandoff
+    ) internal view {
+        ElisTreasury tres = ElisTreasury(payable(d.treasuryAddr));
+        ElisFeeController fc = ElisFeeController(d.feeControllerAddr);
+
+        require(tres.isAuthorizedCollector(d.unifiedRouterAddr), "DeployElis: Treasury unifiedRouter collector unset");
+        require(tres.isAuthorizedCollector(d.crossChainRouterAddr), "DeployElis: Treasury crossChainRouter collector unset");
+        require(fc.isFeeCollector(d.unifiedRouterAddr), "DeployElis: FeeController unifiedRouter collector unset");
+        require(fc.isFeeCollector(d.crossChainRouterAddr), "DeployElis: FeeController crossChainRouter collector unset");
+
+        require(ElisCircuitBreaker(d.circuitBreakerAddr).governance() == cfg.governance, "DeployElis: CircuitBreaker gov mismatch");
+        require(ElisRouter(payable(d.unifiedRouterAddr)).governance() == cfg.governance, "DeployElis: UnifiedRouter gov mismatch");
+        require(ElisCrossChainRouter(payable(d.crossChainRouterAddr)).owner() == cfg.governance, "DeployElis: CrossChainRouter owner mismatch");
+
+        if (usedBootstrapHandoff) {
+            require(tres.pendingGovernance() == cfg.governance, "DeployElis: Treasury pendingGovernance unset");
+            require(fc.pendingGovernance() == cfg.governance, "DeployElis: FeeController pendingGovernance unset");
+        } else {
+            require(tres.governance() == cfg.governance, "DeployElis: Treasury gov mismatch");
+            require(fc.governance() == cfg.governance, "DeployElis: FeeController gov mismatch");
+        }
     }
 }

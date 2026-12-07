@@ -1,56 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, parseUnits, parseEther, sha256, toUtf8Bytes } from 'ethers';
+import { Interface, parseEther } from 'ethers';
 import {
-    ExecutionPlanBuilder,
     sealPlan,
     assertPlanIntegrity,
     verifyPlanIntegrity,
     computeExecutionPlanHash,
     canonicalStringify,
     validateExecutionPlanAuthorization,
-    validateCalldataAuthorization,
     validateTargetAllowlist,
     validateTransactionPlanEquivalence,
     validateApprovalSemantics,
     validateSwapSemantics,
-    validateBridgeSemantics,
-    validateNativeValueSemantics,
     validateGasSemantics,
     validateNonceSemantics,
     validateReceiptSemantics,
-    validateCompositeSemantics,
     ExecutionIntegrationPipeline,
     CompositeSettlementMonitoringEngine,
     verifyDestinationSettlement,
-    SQLiteCrossChainStateRepository,
-    CrossChainRecoveryEngine,
-    StatusConflictError
+    SQLiteCrossChainStateRepository
 } from '../packages/execution/src';
 import {
     ExecutionPlan,
-    QuoteRequest,
     CanonicalTransactionPayload,
     Token,
-    CrossChainIntent,
+    TokenIdentity,
+    CanonicalCrossChainIntent,
     PersistentIntent,
-    SettlementEvidenceRecord
+    PersistentTransaction
 } from '../packages/types/src';
 import {
     ZERO_ADDRESS,
-    ACROSS_SPOKE_POOLS,
     ACROSS_SPOKE_POOL_ABI,
-    UNISWAP_V3_SWAP_ROUTERS,
-    UNISWAP_V3_SWAP_ROUTER_ABI,
     PlanIntegrityBreachError,
     UnauthorizedExecutionError,
     AuthorizationBoundaryBreachError,
     SemanticEquivalenceBreachError,
     ParameterSemanticMismatchError,
     ApprovalPolicyViolationError,
-    ReceiptSemanticError,
-    AmountMismatchError,
-    MinimumOutputBreachError
+    ReceiptSemanticError
 } from '../packages/contracts/src';
 
 const USER_ADDR = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
@@ -58,10 +46,8 @@ const ATTACKER_ADDR = '0x9999999999999999999999999999999999999999';
 const POLYGON_USDC = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
 const ARBITRUM_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const SPOKE_POOL_POLYGON = '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096';
-const UNISWAP_V3_ROUTER = '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45';
 
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
-const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 
 function createSamplePlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan {
     const tokenIn: Token = {
@@ -133,7 +119,7 @@ function createSamplePlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan
                 approvalTarget: SPOKE_POOL_POLYGON,
                 requiredAmountRaw: '100000000',
                 requiredTokenAddress: POLYGON_USDC,
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: [],
                 retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
             },
@@ -151,7 +137,7 @@ function createSamplePlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan
                 outputTokenAddress: ARBITRUM_USDC,
                 expectedAmountOutRaw: '99800000',
                 minimumAmountOutRaw: '99500000',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-01-approval'],
                 retryPolicy: { maxRetries: 2, backoffMs: 2000, timeoutMs: 60000 }
             }
@@ -164,7 +150,66 @@ function createSamplePlan(overrides: Partial<ExecutionPlan> = {}): ExecutionPlan
     return sealPlan(plan);
 }
 
-function createSampleIntent(overrides: Partial<CrossChainIntent> = {}): CrossChainIntent {
+function makeUsdcTokenIdentity(networkId: string, chainId: number, address: string): TokenIdentity {
+    return {
+        tokenId: `eip155:${chainId}:erc20:${address.toLowerCase()}`,
+        networkId,
+        networkIdentityKey: `evm:${chainId}`,
+        family: 'EVM',
+        namespace: 'eip155',
+        standard: 'ERC20',
+        address,
+        normalizedAddress: address.toLowerCase(),
+        symbol: 'USDC',
+        name: 'USD Coin',
+        decimals: 6,
+        assetType: 'FUNGIBLE_TOKEN',
+        isNative: false,
+        isWrappedNative: false,
+        verificationStatus: 'IDENTITY_VERIFIED',
+        verificationDimensions: {
+            identityVerified: true,
+            addressVerified: true,
+            standardVerified: true,
+            decimalsVerified: true,
+            metadataVerified: true,
+            contractCodeVerified: true,
+            networkVerified: true
+        },
+        metadataStatus: 'LIVE_VERIFIED',
+        capabilityLevel: 'LIVE_VERIFIED',
+        onboardingState: 'LIVE_VERIFIED',
+        source: 'CANONICAL_SEED',
+        isFungible: true,
+        isNFT: false,
+        isMultiToken: false
+    };
+}
+
+function makeMonitoringIntent(intentId: string): CanonicalCrossChainIntent {
+    return {
+        intentId,
+        recipient: USER_ADDR,
+        sourceChainId: 137,
+        destinationChainId: 42161,
+        inputToken: makeUsdcTokenIdentity('polygon', 137, POLYGON_USDC),
+        requestedOutputToken: makeUsdcTokenIdentity('arbitrum', 42161, ARBITRUM_USDC),
+        inputAmountRaw: 100000000n,
+        minimumOutputRaw: 99500000n,
+        routeType: 'DIRECT_CROSS_CHAIN',
+        bridgeProvider: 'across',
+        sourceExecutionMode: 'DIRECT',
+        destinationExecutionMode: 'DIRECT',
+        deadline: Date.now() + 3600000,
+        slippageBps: 50,
+        executionPlanId: `plan-${intentId}`,
+        planHash: '0x' + 'a'.repeat(64),
+        semanticHash: '0x' + 'b'.repeat(64),
+        createdAt: Date.now()
+    };
+}
+
+function createSampleIntent(overrides: Record<string, any> = {}) {
     return {
         intentId: 'intent-auth-001',
         userAddress: USER_ADDR,
@@ -177,7 +222,7 @@ function createSampleIntent(overrides: Partial<CrossChainIntent> = {}): CrossCha
         minAmountOutRaw: '99500000',
         deadline: Date.now() + 3600000,
         slippageBps: 50,
-        executionMode: 'LIVE_EXECUTION',
+        executionMode: 'LIVE_EXECUTION' as const,
         ...overrides
     };
 }
@@ -692,20 +737,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
     await t.test('38. Destination: Provider API response cannot override on-chain transfer deficit', () => {
         const monitor = new CompositeSettlementMonitoringEngine();
-        const intent = {
-            intentId: 'intent-001',
-            userAddress: USER_ADDR,
-            recipient: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            inputToken: { symbol: 'USDC', address: POLYGON_USDC, decimals: 6 },
-            requestedOutputToken: { symbol: 'USDC', address: ARBITRUM_USDC, decimals: 6 },
-            inputAmountRaw: 100000000n,
-            minimumOutputRaw: 99500000n,
-            routeType: 'DIRECT_CROSS_CHAIN' as const,
-            bridgeProvider: 'across',
-            createdAt: Date.now()
-        };
+        const intent = makeMonitoringIntent('intent-001');
         monitor.registerIntent(intent);
         monitor.recordBridgeProviderProgress({
             intentId: 'intent-001',
@@ -732,20 +764,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
     await t.test('39. Destination: Local cache cannot finalize settlement without on-chain proof', () => {
         const monitor = new CompositeSettlementMonitoringEngine();
-        const intent = {
-            intentId: 'intent-002',
-            userAddress: USER_ADDR,
-            recipient: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            inputToken: { symbol: 'USDC', address: POLYGON_USDC, decimals: 6 },
-            requestedOutputToken: { symbol: 'USDC', address: ARBITRUM_USDC, decimals: 6 },
-            inputAmountRaw: 100000000n,
-            minimumOutputRaw: 99500000n,
-            routeType: 'DIRECT_CROSS_CHAIN' as const,
-            bridgeProvider: 'across',
-            createdAt: Date.now()
-        };
+        const intent = makeMonitoringIntent('intent-002');
         monitor.registerIntent(intent);
 
         const record = monitor.reconcileDestinationSettlement({
@@ -766,20 +785,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
     await t.test('40. Finality: Insufficient confirmations remain pending and cannot SETTLE', () => {
         const monitor = new CompositeSettlementMonitoringEngine();
-        const intent = {
-            intentId: 'intent-003',
-            userAddress: USER_ADDR,
-            recipient: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            inputToken: { symbol: 'USDC', address: POLYGON_USDC, decimals: 6 },
-            requestedOutputToken: { symbol: 'USDC', address: ARBITRUM_USDC, decimals: 6 },
-            inputAmountRaw: 100000000n,
-            minimumOutputRaw: 99500000n,
-            routeType: 'DIRECT_CROSS_CHAIN' as const,
-            bridgeProvider: 'across',
-            createdAt: Date.now()
-        };
+        const intent = makeMonitoringIntent('intent-003');
         monitor.registerIntent(intent);
 
         const record = monitor.reconcileDestinationSettlement({
@@ -810,20 +816,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
     await t.test('41. Finality: Reorg detection invalidates stale settlement evidence', () => {
         const monitor = new CompositeSettlementMonitoringEngine();
-        const intent = {
-            intentId: 'intent-004',
-            userAddress: USER_ADDR,
-            recipient: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            inputToken: { symbol: 'USDC', address: POLYGON_USDC, decimals: 6 },
-            requestedOutputToken: { symbol: 'USDC', address: ARBITRUM_USDC, decimals: 6 },
-            inputAmountRaw: 100000000n,
-            minimumOutputRaw: 99500000n,
-            routeType: 'DIRECT_CROSS_CHAIN' as const,
-            bridgeProvider: 'across',
-            createdAt: Date.now()
-        };
+        const intent = makeMonitoringIntent('intent-004');
         monitor.registerIntent(intent);
 
         const record = monitor.reconcileDestinationSettlement({
@@ -846,20 +839,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
     await t.test('42. Finality: Finality cannot be asserted from missing block data', () => {
         const monitor = new CompositeSettlementMonitoringEngine();
-        const intent = {
-            intentId: 'intent-005',
-            userAddress: USER_ADDR,
-            recipient: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            inputToken: { symbol: 'USDC', address: POLYGON_USDC, decimals: 6 },
-            requestedOutputToken: { symbol: 'USDC', address: ARBITRUM_USDC, decimals: 6 },
-            inputAmountRaw: 100000000n,
-            minimumOutputRaw: 99500000n,
-            routeType: 'DIRECT_CROSS_CHAIN' as const,
-            bridgeProvider: 'across',
-            createdAt: Date.now()
-        };
+        const intent = makeMonitoringIntent('intent-005');
         monitor.registerIntent(intent);
 
         const record = monitor.reconcileDestinationSettlement({
@@ -884,9 +864,8 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
         const intent: PersistentIntent = {
             intentId: plan.planId,
             userAddress: USER_ADDR,
-            recipientAddress: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
+            sourceChainId: '137',
+            destinationChainId: '42161',
             sourceTokenAddress: POLYGON_USDC,
             sourceTokenSymbol: 'USDC',
             destinationTokenAddress: ARBITRUM_USDC,
@@ -897,9 +876,8 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             provider: 'across',
             routeId: plan.routeId,
             deadline: Date.now() + 3600000,
-            slippageBps: 50,
-            nonce: 1,
-            status: 'PENDING',
+            nonce: '1',
+            status: 'CREATED',
             createdAt: Date.now(),
             updatedAt: Date.now()
         };
@@ -915,7 +893,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             expectedAmountRaw: '99500000',
             actualAmountRaw: '0',
             verified: false,
-            verifiedAt: null,
+            verifiedAt: 0,
             destinationTxHash: '0xpending_dest_tx_001'
         });
 
@@ -931,9 +909,8 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
         const intent: PersistentIntent = {
             intentId: plan.planId,
             userAddress: USER_ADDR,
-            recipientAddress: USER_ADDR,
-            sourceChainId: 137,
-            destinationChainId: 42161,
+            sourceChainId: '137',
+            destinationChainId: '42161',
             sourceTokenAddress: POLYGON_USDC,
             sourceTokenSymbol: 'USDC',
             destinationTokenAddress: ARBITRUM_USDC,
@@ -944,9 +921,8 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             provider: 'across',
             routeId: plan.routeId,
             deadline: Date.now() + 3600000,
-            slippageBps: 50,
-            nonce: 1,
-            status: 'PENDING',
+            nonce: '1',
+            status: 'CREATED',
             createdAt: Date.now(),
             updatedAt: Date.now()
         };
@@ -975,7 +951,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             expectedAmountRaw: '99500000',
             actualAmountRaw: '0',
             verified: false,
-            verifiedAt: null,
+            verifiedAt: 0,
             destinationTxHash: '0xunverified_attempt_tx'
         });
 

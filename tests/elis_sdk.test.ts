@@ -12,21 +12,23 @@ describe('ELIS SWAP — Sovereign TypeScript SDK Suite', () => {
     });
     const tokenIn: Token = {
         address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174',
-        chainId: 137,
+        chainId: 'polygon',
         symbol: 'USDC',
         name: 'USD Coin',
         decimals: 6,
         isNative: false,
-        priceUSD: 1.0
+        priceUSD: 1.0,
+        verificationTier: 'VERIFIED_CANONICAL'
     };
     const tokenOut: Token = {
         address: '0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619',
-        chainId: 137,
+        chainId: 'polygon',
         symbol: 'WETH',
         name: 'Wrapped Ether',
         decimals: 18,
         isNative: false,
-        priceUSD: 3000.0
+        priceUSD: 3000.0,
+        verificationTier: 'VERIFIED_CANONICAL'
     };
     describe('1. SDK Initialization & Configuration', () => {
         it('instantiates ElisSDK with defaults and custom options', () => {

@@ -1,13 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, JsonRpcProvider, Contract, parseEther, formatUnits, parseUnits } from 'ethers';
-import { runControlledPolygonCrossChainExecution, formatPolygonSourcePreExecutionSummary, formatPolygonBridgePreExecutionSummary, assertSanitizedAuditRecord, POLYGON_CROSSCHAIN_CONFIG, OPERATOR_CONFIRM_SOURCE_TOKEN, OPERATOR_CONFIRM_BRIDGE_TOKEN, PolygonCrossChainExecutionResult, normalizePrivateKey, SafeSignerDiagnostic } from '../scripts/execute-controlled-polygon-crosschain';
-import { ExecutionCoordinator, ExecutionStateMachine, ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, extractActualSourceSwapOutput } from '../packages/execution/src';
-import { defaultAcrossProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
-import { ACROSS_SPOKE_POOLS, ACROSS_SPOKE_POOL_ABI, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '../packages/contracts/src';
-import { QuoteRequest, ExecutionPlan, OperatorAuditRecord } from '../packages/types/src';
+import { Interface, Wallet, parseEther, parseUnits } from 'ethers';
+import { runControlledPolygonCrossChainExecution, assertSanitizedAuditRecord, POLYGON_CROSSCHAIN_CONFIG, OPERATOR_CONFIRM_SOURCE_TOKEN, normalizePrivateKey } from '../scripts/execute-controlled-polygon-crosschain';
+import { extractActualSourceSwapOutput } from '../packages/execution/src';
+import { ZERO_ADDRESS, ACROSS_SPOKE_POOL_ABI } from '../packages/contracts/src';
+import { OperatorAuditRecord } from '../packages/types/src';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
-const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const USER_ADDR = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 test('ELIS — PHASE 1 / TASK 16: POLYGON -> ARBITRUM LIVE CROSS-CHAIN EXECUTION MATRIX', async (t) => {
@@ -223,18 +221,22 @@ test('ELIS — PHASE 1 / TASK 16: POLYGON -> ARBITRUM LIVE CROSS-CHAIN EXECUTION
     });
     await t.test('9. Security Invariant: Sanitized audit records never contain secret key material', () => {
         const cleanRecord: OperatorAuditRecord = {
+            auditId: 'audit_poly_001',
             timestamp: Date.now(),
-            level: 'INFO',
-            category: 'EXECUTION',
-            message: 'Polygon source swap simulated successfully',
+            mode: 'READ_ONLY',
             planId: 'plan_poly_001',
-            txHashes: ['0x1111111111111111111111111111111111111111111111111111111111111111']
+            stepId: 'step_simulate_1',
+            action: 'SIMULATE_SOURCE_SWAP',
+            operatorConfirmationState: 'UNCONFIRMED',
+            quoteIdentifiers: {},
+            transactionHashes: { sourceTxHash: '0x1111111111111111111111111111111111111111111111111111111111111111' },
+            receiptStates: {},
+            actualAmounts: {}
         };
         assert.doesNotThrow(() => assertSanitizedAuditRecord(cleanRecord));
     });
     await t.test('10. Address Consistency: Rejects unknown wallet address with BLOCKED_SIGNER_ADDRESS_MISMATCH', async () => {
         const { mockProvider, mockArbitrumProvider } = createMockProviders();
-        const randomWallet = Wallet.createRandom();
         const result = await runControlledPolygonCrossChainExecution({
             executionMode: 'READ_ONLY',
             injectedProvider: mockProvider as any,
@@ -1118,7 +1120,7 @@ test('ELIS — PHASE 1 / TASK 21D: LOCAL SIGNER INITIALIZATION & SAFETY TEST MAT
         }
     });
     await t.test('Format L: Disconnected / unavailable provider fails closed', async () => {
-        const testWallet = Wallet.createRandom();
+        const testWallet = new Wallet(Wallet.createRandom().privateKey);
         const brokenProvider: any = {
             getNetwork: async () => { throw new Error('RPC connection refused'); },
             getBlockNumber: async () => { throw new Error('Network unreachable'); },

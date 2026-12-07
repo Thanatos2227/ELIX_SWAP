@@ -1,15 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { ExecutionCoordinator, CrossChainTracker, EVMExecutionAdapter, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput } from '../packages/execution/src';
-import { CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, defaultStargateProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
+import { ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput } from '../packages/execution/src';
+import { CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
 import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { SignerRequiredError, ElisSimulationFailedError, InsufficientBalanceError, InvalidExecutionTargetError, DestinationExecutionUnavailableError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, DestinationVerificationFailedError, ConfigurationError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, QuoteUnavailableError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
-import { QuoteResponse, CrossChainQuote, SwapRoute, DEXQuote } from '../packages/types/src';
+import { SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
+import { CrossChainQuote, SwapRoute, DEXQuote } from '../packages/types/src';
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const ROUTER_ADDR = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
-const POOL_ADDR = '0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640';
 const ERC20_INTERFACE = new Interface([
     'event Transfer(address indexed from, address indexed to, uint256 value)'
 ]);
@@ -86,6 +84,7 @@ test('Test 1: Valid Source DEX -> Bridge Plan correctly structures DAG steps', a
         routeType: 'CROSS_CHAIN',
         hops: [],
         gasCostUSD: 7.5,
+        estimatedGasUnits: 250000n,
         crossChainQuote: compositeQuote,
         isExecutable: true
     };
@@ -97,6 +96,7 @@ test('Test 1: Valid Source DEX -> Bridge Plan correctly structures DAG steps', a
             tokenIn: daiEth as any,
             tokenOut: usdcArb,
             amountInRaw: '1000000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -183,6 +183,7 @@ test('Test 2: Source DEX has quote but no calldata -> SOURCE_SWAP_UNAVAILABLE', 
             routeType: 'CROSS_CHAIN',
             hops: [],
             gasCostUSD: 7.5,
+            estimatedGasUnits: 250000n,
             crossChainQuote: compositeQuote,
             isExecutable: false
         },
@@ -192,6 +193,7 @@ test('Test 2: Source DEX has quote but no calldata -> SOURCE_SWAP_UNAVAILABLE', 
             tokenIn: daiEth as any,
             tokenOut: usdcArb,
             amountInRaw: '1000000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -208,6 +210,7 @@ test('Test 2: Source DEX has quote but no calldata -> SOURCE_SWAP_UNAVAILABLE', 
                     tokenIn: daiEth as any,
                     tokenOut: usdcArb,
                     amountInRaw: '1000000000000000000000',
+                    slippageTolerancePercent: 0.5,
                     userWalletAddress: USER_ADDR
                 },
                 tradeType: 'EXACT_INPUT',
@@ -217,6 +220,7 @@ test('Test 2: Source DEX has quote but no calldata -> SOURCE_SWAP_UNAVAILABLE', 
                     routeType: 'CROSS_CHAIN',
                     hops: [],
                     gasCostUSD: 7.5,
+                    estimatedGasUnits: 250000n,
                     crossChainQuote: compositeQuote,
                     isExecutable: false
                 },
@@ -308,6 +312,7 @@ test('Test 3: Destination DEX has quote but no executable mechanism -> DESTINATI
             routeType: 'CROSS_CHAIN',
             hops: [],
             gasCostUSD: 5.2,
+            estimatedGasUnits: 250000n,
             crossChainQuote: compositeQuote,
             isExecutable: false
         },
@@ -317,6 +322,7 @@ test('Test 3: Destination DEX has quote but no executable mechanism -> DESTINATI
             tokenIn: usdcEth,
             tokenOut: arbToken as any,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -660,6 +666,7 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
             routeType: 'CROSS_CHAIN',
             hops: [],
             gasCostUSD: 5.2,
+            estimatedGasUnits: 250000n,
             crossChainQuote: compositeQuote,
             isExecutable: true
         },
@@ -669,6 +676,7 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
             tokenIn: usdcEth,
             tokenOut: arbToken as any,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -776,6 +784,10 @@ test('Test 7: Destination transaction succeeds but expected output is not receiv
         value: '0',
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
+        expiration: Date.now() + 300000,
+        routeIdentifier: 'across-dest-verify-fail',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const activeOrder: ActiveCrossChainOrder = {
@@ -838,6 +850,10 @@ test('Test 8: Tracking temporarily fails -> Do not duplicate bridge transaction'
         value: '0',
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
+        expiration: Date.now() + 300000,
+        routeIdentifier: 'across-dest-verify-fail',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const activeOrder: ActiveCrossChainOrder = {
@@ -898,6 +914,8 @@ test('Test 9: Browser/backend restart recovery with deterministic order identifi
             relayerFee: '0.05%',
             gasEstimateUSD: 5,
             recipient: USER_ADDR,
+            expiration: Date.now() + 300000,
+            routeIdentifier: 'across-persisted-order',
             executionTarget: ACROSS_SPOKE_POOLS[1],
             calldata: '0x1234',
             value: '0',
@@ -924,14 +942,16 @@ test('Test 10: Invalid source/destination chain mismatch rejects execution', () 
                 id: 'route-invalid-chain',
                 routeType: 'DIRECT',
                 hops: [],
-                gasCostUSD: 1
+                gasCostUSD: 1,
+                estimatedGasUnits: 150000n
             },
             request: {
                 sourceChainId: 'unsupported_chain_xyz',
                 destinationChainId: 'arbitrum',
                 tokenIn: DEFAULT_TOKENS[0],
                 tokenOut: DEFAULT_TOKENS[1],
-                amountInRaw: '1000000000000000000'
+                amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5
             }
         });
     }, /Invalid or unrecognized token address|Invalid EVM address format|Unsupported token chain/);
@@ -956,6 +976,7 @@ test('Test 11: Source and destination token decimals differ -> Amounts remain nu
         routeType: 'CROSS_CHAIN',
         hops: [],
         gasCostUSD: 5,
+        estimatedGasUnits: 250000n,
         crossChainQuote: {
             provider: 'ACROSS',
             providerName: 'Across Protocol V3',
@@ -991,6 +1012,7 @@ test('Test 11: Source and destination token decimals differ -> Amounts remain nu
             tokenIn: daiEth as any,
             tokenOut: usdcArb as any,
             amountInRaw: '1000000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDR
         }
     });
@@ -1420,6 +1442,9 @@ test('Test 21: validateCrossChainQuoteExecutability rejects expired quotes', () 
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now() - 600000,
         expiration: Date.now() - 1000,
+        routeIdentifier: 'across-expired-test',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const validation = validateCrossChainQuoteExecutability(expiredQuote);
@@ -1445,9 +1470,13 @@ test('Test 22: Across Protocol Calldata verification: depositV3 target matches S
         recipient: USER_ADDR,
         executionTarget: ACROSS_SPOKE_POOLS[1],
         calldata: '0x1234',
+        value: '0',
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
         expiration: Date.now() + 300000,
+        routeIdentifier: 'across-spokepool-test',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const exec = await defaultAcrossProvider.buildExecution(quote, USER_ADDR, USER_ADDR);
@@ -1474,9 +1503,13 @@ test('Test 23: deBridge DLN Calldata verification: createOrder target matches DL
         recipient: USER_ADDR,
         executionTarget: DEBRIDGE_DLN_SOURCE[1],
         calldata: '0x1234',
+        value: '0',
         approvalTarget: DEBRIDGE_DLN_SOURCE[1],
         quoteTimestamp: Date.now(),
         expiration: Date.now() + 300000,
+        routeIdentifier: 'debridge-target-test',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const exec = await defaultDeBridgeProvider.buildExecution(quote, USER_ADDR, USER_ADDR);
@@ -1506,6 +1539,9 @@ test('Test 24: Bridge Target Validation: rejects invalid or zero execution targe
         approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
         expiration: Date.now() + 300000,
+        routeIdentifier: 'across-invalid-target',
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: true
     };
     const validation = validateCrossChainQuoteExecutability(invalidQuote);
@@ -1898,7 +1934,15 @@ test('Test 30: Anti-Mock & Safety Audit: Zero live transactions, zero synthetic 
         relayerFee: '0.1%',
         gasEstimateUSD: 2,
         recipient: USER_ADDR,
+        expiration: Date.now() + 300000,
+        routeIdentifier: 'across-unverified-test',
+        executionTarget: ACROSS_SPOKE_POOLS[1],
+        calldata: '0x',
+        value: '0',
+        approvalTarget: ACROSS_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
+        estimatedTransferTimeSec: 30,
+        securityRating: 'A+',
         isExecutable: false,
         unexecutableReason: 'PROVIDER_UNAVAILABLE: Test mock unavailable'
     };

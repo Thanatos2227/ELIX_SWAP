@@ -1,14 +1,12 @@
-import test, { describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { EVMExecutionAdapter, decodeRevertReason, KNOWN_REVERT_ERRORS } from '../packages/execution/src/adapters/evmAdapter';
+import { EVMExecutionAdapter, decodeRevertReason } from '../packages/execution/src/adapters/evmAdapter';
 import { CrossChainTracker } from '../packages/execution/src/crosschain/crossChainTracker';
-import { ElisSimulationFailedError, GasEstimationFailedError, GasLimitOverflowError, FeeDataUnavailableError, ReceiptRevertedError, ConfirmationTimeoutError, InsufficientBalanceError, InvalidCalldataError, InvalidExecutionTargetError, SignerRequiredError } from '../packages/contracts/src/errors';
-import { defaultChainRegistry } from '../packages/chains/src/registry';
+import { ElisSimulationFailedError, GasEstimationFailedError, GasLimitOverflowError, ReceiptRevertedError, ConfirmationTimeoutError, InsufficientBalanceError, InvalidCalldataError, InvalidExecutionTargetError } from '../packages/contracts/src/errors';
 describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test Suite', () => {
     const adapter = new EVMExecutionAdapter();
     const validAddress = '0x1234567890abcdef1234567890abcdef12345678';
     const validRouter = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
-    const validToken = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
     const validTxHash = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
     it('1. Exact eth_call transaction matching validates all fields match broadcast payload', async () => {
         let callParams: any = null;

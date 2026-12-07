@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, ElisRouter, validateCrossChainQuoteExecutability, CrossChainCapabilityMatrix, defaultQuoteDiagnosticLogger } from '../packages/routing/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { AggregateCrossChainQuoteError, QuoteExpiredError, InvalidQuoteAmountError, UnsupportedCrossChainRouteError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE, STARGATE_V2_ROUTERS } from '../packages/contracts/src';
-import { CrossChainQuote, QuoteRequest, Token } from '../packages/types/src';
+import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, validateCrossChainQuoteExecutability, CrossChainCapabilityMatrix, defaultQuoteDiagnosticLogger } from '../packages/routing/src';
+import { defaultTokenService } from '../packages/tokens/src';
+import { AggregateCrossChainQuoteError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
+import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
 const USER_ADDRESS = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalization', async (t) => {
     const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
@@ -68,6 +67,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '500000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -91,6 +91,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '500000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -128,6 +129,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: usdcEth,
                 tokenOut: usdcArb,
                 amountInRaw: '1000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS,
                 recipientAddress: USER_ADDRESS
             };
@@ -155,6 +157,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: usdcEth,
                 tokenOut: usdcArb,
                 amountInRaw: '1000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS
             };
             const quote = await provider.getQuote(req);
@@ -175,6 +178,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS
         };
         const quote = await provider.getQuote(req);
@@ -365,6 +369,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS
         });
         assert.equal(quotes.length, 1);
@@ -398,6 +403,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: usdcEth,
                 tokenOut: usdcArb,
                 amountInRaw: '1000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS
             });
             assert.ok(quote);
@@ -415,6 +421,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: usdcEth,
             tokenOut: usdcArb,
             amountInRaw: '1000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS
         });
         assert.ok(quote);
@@ -424,7 +431,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
         const ethArb = defaultTokenService.getNativeToken('arbitrum')!;
         const ethBase = defaultTokenService.getNativeToken('base')!;
         let capturedUrl = '';
-        const mockFetch = async (url: any, opts?: any) => {
+        const mockFetch = async (url: any) => {
             capturedUrl = String(url);
             return new Response(JSON.stringify({
                 swapTx: {
@@ -449,6 +456,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: ethArb,
             tokenOut: ethBase,
             amountInRaw: '1000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -484,6 +492,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: ethArb,
             tokenOut: ethBase,
             amountInRaw: '1000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -509,6 +518,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: ethArb,
             tokenOut: ethBase,
             amountInRaw: '1000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -534,6 +544,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
             tokenIn: ethArb,
             tokenOut: ethBase,
             amountInRaw: '1000000000000000000',
+            slippageTolerancePercent: 0.5,
             userWalletAddress: USER_ADDRESS,
             recipientAddress: USER_ADDRESS
         };
@@ -570,6 +581,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: ethArb,
                 tokenOut: ethBase,
                 amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS,
                 recipientAddress: USER_ADDRESS
             };
@@ -606,6 +618,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: ethArb,
                 tokenOut: ethBase,
                 amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS
             };
             const quote = await provider.getQuote(req);
@@ -631,6 +644,7 @@ test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalizati
                 tokenIn: ethArb,
                 tokenOut: ethBase,
                 amountInRaw: '1000000000000000000',
+                slippageTolerancePercent: 0.5,
                 userWalletAddress: USER_ADDRESS
             };
             const quote = await provider.getQuote(req);

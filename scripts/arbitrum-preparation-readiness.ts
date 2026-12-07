@@ -1,4 +1,4 @@
-import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, getAddress, parseEther, Interface, sha256, toUtf8Bytes } from 'ethers';
+import { JsonRpcProvider, Contract, formatUnits, formatEther, getAddress, parseUnits, parseEther, Interface, sha256, toUtf8Bytes } from 'ethers';
 const ARBITRUM_CHAIN_ID = 42161;
 const ARBITRUM_RPCS = [
     'https://arb1.arbitrum.io/rpc',
@@ -105,7 +105,7 @@ async function runPreparationAnalysis() {
     let wrapEthCall = 'FAIL_CLOSED (INSUFFICIENT_NATIVE_ETH_FOR_VALUE)';
     let wrapEstGas = 0n;
     try {
-        const res = await provider.call({
+        await provider.call({
             to: WETH_ADDR,
             from: OPERATOR_ADDR,
             data: wrapCalldata,

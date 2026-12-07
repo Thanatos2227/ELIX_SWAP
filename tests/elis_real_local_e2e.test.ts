@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ElisV1Provider, ElisV2Provider, ElisV3Provider, DEXAggregator, ElisRouter } from '@elis/routing';
-import { registerElisDeployment, CANONICAL_NATIVE_ADDRESS, ElisSimulationFailedError, ElisApprovalTargetMismatchError, InvalidTokenAddressError } from '@elis/contracts';
+import { ElisV1Provider, ElisV2Provider, ElisV3Provider, DEXAggregator } from '@elis/routing';
+import { registerElisDeployment, CANONICAL_NATIVE_ADDRESS, ElisSimulationFailedError } from '@elis/contracts';
 import { EVMExecutionAdapter } from '@elis/execution';
 import { Token, QuoteResponse } from '@elis/types';
-import { Interface, ethers } from 'ethers';
+import { ethers } from 'ethers';
 test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', async (t) => {
     const polygonChainId = 137;
     const v1RouterAddress = '0x1000000000000000000000000000000000000001';
@@ -86,7 +86,7 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         });
         assert.ok(quotes.length > 0, 'Must produce valid sovereign quotes');
         const bestQuote = quotes[0];
-        assert.ok(bestQuote.provider === 'ELIS_V3' || bestQuote.provider === 'ELIS_V3');
+        assert.strictEqual(bestQuote.provider, 'ELIS_V3');
         assert.ok(bestQuote.amountOut > 0n);
         const execution = await dexAggregator.buildExecution(bestQuote, userAddress);
         assert.equal(execution.to.toLowerCase(), v3RouterAddress.toLowerCase());
@@ -102,7 +102,7 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         let txBroadcasted = false;
         const mockSigner: any = {
             provider: {
-                getBalance: async (addr: string) => userPolBalance,
+                getBalance: async () => userPolBalance,
                 call: async (tx: any) => {
                     ethCallSimulated = true;
                     assert.equal(tx.to.toLowerCase(), v3RouterAddress.toLowerCase());
@@ -133,17 +133,26 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
                 };
             }
         };
+        const route1 = {
+            id: 'route-e2e-v3-1',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: bestQuote,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-e2e-1',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: polToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '1.0',
@@ -151,19 +160,18 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
             amountOutFormatted: '0.418',
             minimumReceivedRaw: bestQuote.minimumAmountOut.toString(),
             minimumReceivedFormatted: '0.416',
-            priceImpactPercent: bestQuote.priceImpactPercent,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.418,
+            priceImpact: { percentage: bestQuote.priceImpactPercent },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: bestQuote.quoteTimestamp,
+            expiresAt: bestQuote.expiration,
+            deadline: Math.floor(bestQuote.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: CANONICAL_NATIVE_ADDRESS,
             dexQuote: bestQuote,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: CANONICAL_NATIVE_ADDRESS,
-                dexQuote: bestQuote,
-                execution
-            }
+            routes: [route1],
+            bestRoute: route1
         };
         const result = await executionAdapter.executeSwap({
             quote: fullQuote,
@@ -208,24 +216,33 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
                 })
             },
             estimateGas: async () => 145000n,
-            sendTransaction: async (tx: any) => {
+            sendTransaction: async () => {
                 return {
                     hash: '0xabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789',
                     wait: async () => ({ status: 1, blockNumber: 50000001 })
                 };
             }
         };
+        const route2 = {
+            id: 'route-e2e-v3-2',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            dexQuote: bestQuote,
+            execution
+        };
         const fullQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-e2e-2',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: usdtToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '100.0',
@@ -233,19 +250,18 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
             amountOutFormatted: '99.5',
             minimumReceivedRaw: bestQuote.minimumAmountOut.toString(),
             minimumReceivedFormatted: '99.0',
-            priceImpactPercent: 0.05,
-            estimatedGasUnits: '145000',
-            estimatedGasUsd: 0.04,
+            executionPrice: 0.995,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: bestQuote.quoteTimestamp,
+            expiresAt: bestQuote.expiration,
+            deadline: Math.floor(bestQuote.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: v3RouterAddress,
             dexQuote: bestQuote,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: v3RouterAddress,
-                dexQuote: bestQuote,
-                execution
-            }
+            routes: [route2],
+            bestRoute: route2
         };
         const customAdapter = new EVMExecutionAdapter();
         customAdapter.checkAllowance = async () => {
@@ -283,56 +299,70 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
     });
     await t.test('Phase 25 Negative Test: Broken Token Transfer -> Simulation Reverts and Aborts', async () => {
         const amountIn = 10n * 10n ** 18n;
+        const brokenDexQuote = {
+            provider: 'ELIS_V3' as const,
+            providerName: 'ELIS V3 Concentrated AMM',
+            chainId: polygonChainId,
+            tokenIn: brokenToken,
+            tokenOut: usdcToken,
+            amountIn,
+            amountOut: 10000000n,
+            minimumAmountOut: 9900000n,
+            feeAmount: 30000n,
+            feeTierBps: 30,
+            priceImpactPercent: 0.05,
+            executionTarget: v3RouterAddress,
+            approvalTarget: v3RouterAddress,
+            gasEstimate: 145000n,
+            gasCostUSD: 0.04,
+            quoteTimestamp: Date.now(),
+            expiration: Date.now() + 15000
+        };
+        const route3 = {
+            id: 'route-e2e-v3-3',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 145000n,
+            execution: {
+                to: v3RouterAddress,
+                data: '0x12345678',
+                value: '0',
+                chainId: polygonChainId,
+                approvalTarget: v3RouterAddress,
+                requiredAllowanceRaw: amountIn.toString()
+            }
+        };
         const mockQuote: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-e2e-3',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: brokenToken,
                 tokenOut: usdcToken,
                 amountInRaw: amountIn.toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: amountIn.toString(),
             amountInFormatted: '10.0',
             amountOutRaw: '10000000',
+            amountOutFormatted: '10.0',
             minimumReceivedRaw: '9900000',
+            minimumReceivedFormatted: '9.9',
+            executionPrice: 1.0,
+            priceImpact: { percentage: 0.05 },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: brokenDexQuote.quoteTimestamp,
+            expiresAt: brokenDexQuote.expiration,
+            deadline: Math.floor(brokenDexQuote.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: v3RouterAddress,
-            dexQuote: {
-                provider: 'ELIS_V3',
-                providerName: 'ELIS V3 Concentrated AMM',
-                chainId: polygonChainId,
-                tokenIn: brokenToken,
-                tokenOut: usdcToken,
-                amountIn,
-                amountOut: 10000000n,
-                minimumAmountOut: 9900000n,
-                feeAmount: 30000n,
-                feeTierBps: 30,
-                priceImpactPercent: 0.05,
-                executionTarget: v3RouterAddress,
-                approvalTarget: v3RouterAddress,
-                gasEstimate: 145000n,
-                gasCostUSD: 0.04,
-                quoteTimestamp: Date.now(),
-                expiration: Date.now() + 15000
-            },
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: v3RouterAddress,
-                execution: {
-                    to: v3RouterAddress,
-                    data: '0x12345678',
-                    value: '0',
-                    chainId: polygonChainId,
-                    approvalTarget: v3RouterAddress,
-                    requiredAllowanceRaw: amountIn.toString()
-                }
-            }
+            dexQuote: brokenDexQuote,
+            routes: [route3],
+            bestRoute: route3
         };
         let walletPrompted = false;
         const brokenMockSigner: any = {
@@ -396,32 +426,45 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         });
         assert.ok(quoteObj);
         const execution = await v3Provider.buildExecution(quoteObj, userAddress);
+        const route4 = {
+            id: 'route-e2e-v3-4',
+            routeType: 'DIRECT' as const,
+            hops: [],
+            gasCostUSD: 0.04,
+            estimatedGasUnits: 150000n,
+            dexQuote: quoteObj,
+            execution
+        };
         const quoteResp: QuoteResponse = {
-            protocol: 'ELIS_V3',
-            provider: 'ELIS_V3',
+            requestId: 'req-e2e-4',
+            tradeType: 'EXACT_INPUT',
             request: {
-                sourceChainId: polygonChainId,
-                destinationChainId: polygonChainId,
+                sourceChainId: 'polygon',
+                destinationChainId: 'polygon',
                 tokenIn: polToken,
                 tokenOut: usdcToken,
                 amountInRaw: (10n ** 18n).toString(),
-                slippageToleranceBps: 50,
-                userAddress
+                slippageTolerancePercent: 0.5,
+                userWalletAddress: userAddress
             },
             amountInRaw: (10n ** 18n).toString(),
             amountInFormatted: '1.0',
             amountOutRaw: quoteObj.amountOut.toString(),
+            amountOutFormatted: '0.418',
             minimumReceivedRaw: quoteObj.minimumAmountOut.toString(),
+            minimumReceivedFormatted: '0.416',
+            executionPrice: 0.418,
+            priceImpact: { percentage: quoteObj.priceImpactPercent },
+            protocolFee: { feeBps: 0, feeAmountRaw: '0', feeAmountFormatted: '0', feeUSD: 0 },
+            effectiveExecutionScore: 100,
+            quoteTimestamp: quoteObj.quoteTimestamp,
+            expiresAt: quoteObj.expiration,
+            deadline: Math.floor(quoteObj.expiration / 1000),
+            freshnessSeconds: 15,
             executionTarget: v3RouterAddress,
-            approvalTarget: CANONICAL_NATIVE_ADDRESS,
             dexQuote: quoteObj,
-            bestRoute: {
-                provider: 'ELIS_V3',
-                executionTarget: v3RouterAddress,
-                approvalTarget: CANONICAL_NATIVE_ADDRESS,
-                dexQuote: quoteObj,
-                execution
-            }
+            routes: [route4],
+            bestRoute: route4
         };
         await executionAdapter.executeSwap({
             quote: quoteResp,

@@ -1,12 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defaultTokenService } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
 import {
   CrossChainAggregator,
   ElisRouter,
-  defaultAcrossProvider,
-  defaultDeBridgeProvider,
   defaultStargateProvider,
   validateCrossChainQuoteExecutability,
   RouteArbitrator,
@@ -17,10 +14,7 @@ import { defaultDEXAggregator } from '../packages/routing/src/dex/dexAggregator'
 import { calculateDEXLiquidityOutput } from '../packages/routing/src/dex/dexMath';
 import { CrossChainQuote, QuoteRequest, SwapRoute, DEXQuote } from '../packages/types/src';
 import {
-  AggregateCrossChainQuoteError,
-  DestinationExecutionUnavailableError,
   ExecutionUnavailableError,
-  SourceSwapUnavailableError,
   AmountMismatchError,
   ACROSS_SPOKE_POOLS
 } from '../packages/contracts/src';
@@ -41,6 +35,7 @@ test('1. Direct bridge for ETH (Arbitrum) -> BRETT (Base) is rejected (fails clo
     tokenIn: ethArb,
     tokenOut: brettBase,
     amountInRaw: '1000000000000000000',
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR
   });
 
@@ -84,6 +79,7 @@ test('3. Bridgeable intermediate asset selection & quote acquisition', async () 
     tokenIn: usdcArb,
     tokenOut: usdcBase,
     amountInRaw: '2498125468', // ~2,498.12 USDC
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR
   });
 
@@ -213,7 +209,7 @@ test('5. Complete composite route construction with dynamic amount propagation',
     compositeExecutionMode: 'SEPARATE_DESTINATION_TX',
     isExecutable: true,
     executionTarget: srcDexQuote.executionTarget,
-    calldata: srcDexQuote.calldata
+    calldata: srcDexQuote.calldata || '0x'
   };
 
   const route: SwapRoute = {
@@ -251,6 +247,7 @@ test('5. Complete composite route construction with dynamic amount propagation',
       relayerFee: '1248750'
     },
     gasCostUSD: 0.17,
+    estimatedGasUnits: 310000n,
     crossChainQuote: compositeQuote,
     isExecutable: true
   };
@@ -263,6 +260,7 @@ test('5. Complete composite route construction with dynamic amount propagation',
       tokenIn: ethArb,
       tokenOut: brettBase,
       amountInRaw: userAmountIn.toString(),
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     }
@@ -384,6 +382,8 @@ test('7. Source DEX quote unavailable -> fail closed with SOURCE_SWAP_UNAVAILABL
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     isExecutable: false,
     unexecutableReason: 'SOURCE_SWAP_UNAVAILABLE',
     sourceDexQuote: {
@@ -407,6 +407,7 @@ test('7. Source DEX quote unavailable -> fail closed with SOURCE_SWAP_UNAVAILABL
       routeType: 'CROSS_CHAIN',
       hops: [],
       gasCostUSD: 0.1,
+      estimatedGasUnits: 150000n,
       crossChainQuote: compositeQuote,
       isExecutable: false,
       unexecutableReason: 'SOURCE_SWAP_UNAVAILABLE'
@@ -416,7 +417,8 @@ test('7. Source DEX quote unavailable -> fail closed with SOURCE_SWAP_UNAVAILABL
       destinationChainId: 'base',
       tokenIn: ethArb,
       tokenOut: brettBase,
-      amountInRaw: '1000000000000000000'
+      amountInRaw: '1000000000000000000',
+      slippageTolerancePercent: 0.5
     }
   });
 
@@ -450,6 +452,8 @@ test('8. Destination DEX unavailable -> fail closed with DESTINATION_EXECUTION_U
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     isExecutable: false,
     unexecutableReason: 'DESTINATION_EXECUTION_UNAVAILABLE',
     destConnectorToken: usdcBase,
@@ -474,6 +478,7 @@ test('8. Destination DEX unavailable -> fail closed with DESTINATION_EXECUTION_U
       routeType: 'CROSS_CHAIN',
       hops: [],
       gasCostUSD: 0.1,
+      estimatedGasUnits: 160000n,
       crossChainQuote: compositeQuote,
       isExecutable: false,
       unexecutableReason: 'DESTINATION_EXECUTION_UNAVAILABLE'
@@ -483,7 +488,8 @@ test('8. Destination DEX unavailable -> fail closed with DESTINATION_EXECUTION_U
       destinationChainId: 'base',
       tokenIn: ethArb,
       tokenOut: brettBase,
-      amountInRaw: '1000000000000000000'
+      amountInRaw: '1000000000000000000',
+      slippageTolerancePercent: 0.5
     }
   });
 
@@ -518,6 +524,8 @@ test('9. Quote expiration across multi-hop route marks route unexecutable', () =
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: expiredTimestamp - 15000,
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     sourceConnectorToken: usdcArb,
     destConnectorToken: usdcArb,
     isExecutable: true
@@ -555,6 +563,8 @@ test('10. Route arbitration: Composite executable route is preferred over unsupp
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     isExecutable: false,
     unexecutableReason: 'DIRECT_BRIDGE_UNSUPPORTED: Across only supports same-asset bridging'
   };
@@ -580,6 +590,8 @@ test('10. Route arbitration: Composite executable route is preferred over unsupp
     value: '1000000000000000000',
     approvalTarget: '0xc873fEcbd354f5A56E00E710B90EF4201db2448d',
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     sourceConnectorToken: usdcArb,
     destConnectorToken: usdcBase,
     isExecutable: true
@@ -591,6 +603,7 @@ test('10. Route arbitration: Composite executable route is preferred over unsupp
     tokenIn: ethArb,
     tokenOut: brettBase,
     amountInRaw: '1000000000000000000',
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR
   };
 
@@ -612,6 +625,7 @@ test('11. Stargate remains non-executable unless genuinely configured', async ()
     tokenIn: ethArb,
     tokenOut: brettBase,
     amountInRaw: '1000000000000000000',
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR
   });
 
@@ -628,7 +642,8 @@ test('12. Unsupported intermediate asset fails closed', () => {
     symbol: 'FAKECOIN',
     name: 'Fake Token',
     decimals: 18,
-    chainId: 'arbitrum'
+    chainId: 'arbitrum',
+    verificationTier: 'UNVERIFIED' as const
   };
 
   const quote: CrossChainQuote = {
@@ -652,6 +667,8 @@ test('12. Unsupported intermediate asset fails closed', () => {
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     sourceConnectorToken: fakeToken,
     destConnectorToken: fakeToken,
     isExecutable: true
@@ -691,6 +708,8 @@ test('13. Missing calldata or execution target cannot become executable', () => 
     value: '0',
     approvalTarget: ACROSS_SPOKE_POOLS[42161],
     quoteTimestamp: Date.now(),
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     sourceConnectorToken: usdcArb,
     destConnectorToken: usdcArb,
     isExecutable: true
@@ -883,6 +902,7 @@ test('18. Simulated quote cannot become executable in production modes', async (
         tokenIn: ethArb,
         tokenOut: brettBase,
         amountInRaw: '1000000000000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         executionMode: 'LIVE_EXECUTION'
       });
@@ -903,6 +923,7 @@ test('19. Production provider without live liquidity returns non-executable', as
     tokenIn: ethArb,
     tokenOut: brettBase,
     amountInRaw: '1000000000000000000',
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR,
     executionMode: 'LIVE_EXECUTION'
   });
@@ -934,6 +955,11 @@ test('20. Missing live DEX quote prevents composite execution', async () => {
     recipient: USER_ADDR,
     expiration: Date.now() + 60000,
     routeIdentifier: 'test-partial',
+    bridgeFeeUSD: 1.25,
+    relayerFee: '1248750',
+    gasEstimateUSD: 0.1,
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     executionTarget: '0xc873fEcbd354f5A56E00E710B90EF4201db2448d',
     approvalTarget: '0xc873fEcbd354f5A56E00E710B90EF4201db2448d',
     calldata: '0x1234',
@@ -982,6 +1008,7 @@ test('21. Static reserves cannot be consumed by production executable routing', 
         tokenIn: ethArb,
         tokenOut: brettBase,
         amountInRaw: '1000000000000000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_ADDR,
         executionMode: 'LIVE_EXECUTION'
       });
@@ -1000,8 +1027,9 @@ test('22. Token registry presence does not imply DEX liquidity', () => {
     address: '0x9999999999999999999999999999999999999999',
     symbol: 'UNLISTED',
     decimals: 18,
-    chainId: 8453,
-    name: 'Unlisted Token'
+    chainId: 'base',
+    name: 'Unlisted Token',
+    verificationTier: 'UNVERIFIED' as const
   };
 
   const calculated = calculateDEXLiquidityOutput({
@@ -1034,6 +1062,11 @@ test('23. Composite route requires real evidence for every executable hop', () =
     recipient: USER_ADDR,
     expiration: Date.now() + 60000,
     routeIdentifier: 'test-real-evidence',
+    bridgeFeeUSD: 1.25,
+    relayerFee: '1248750',
+    gasEstimateUSD: 0.1,
+    estimatedTransferTimeSec: 45,
+    securityRating: 'A+',
     executionTarget: '0xc873fEcbd354f5A56E00E710B90EF4201db2448d',
     approvalTarget: '0xc873fEcbd354f5A56E00E710B90EF4201db2448d',
     calldata: '0x1234567890abcdef',
@@ -1091,7 +1124,6 @@ test('23. Composite route requires real evidence for every executable hop', () =
 });
 
 test('24. Amount propagation remains exact across multi-hop composite', () => {
-  const hop1AmountIn = 1000000000000000000n; // 1 ETH (18 dec)
   const hop1AmountOut = 2498125468n; // 2498.125468 USDC (6 dec)
   const hop2AmountIn = 2498125468n; // Across bridge in (6 dec)
   const hop2AmountOut = 2496876718n; // Across bridge out (6 dec)
@@ -1114,6 +1146,7 @@ test('25. Existing composite tests remain valid after separating simulation from
     tokenIn: ethArb,
     tokenOut: brettBase,
     amountInRaw: '1000000000000000000',
+    slippageTolerancePercent: 0.5,
     userWalletAddress: USER_ADDR
   });
 

@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, JsonRpcProvider, Contract, parseEther, formatUnits } from 'ethers';
-import { runControlledCompositeTestnetExecution, getCompositeEnvironmentDiagnostics, assertSanitizedAuditRecord, formatSourcePreExecutionSummary, formatBridgePreExecutionSummary, ALLOWED_LIVE_TESTNET_CHAINS, OPERATOR_CONFIRM_SOURCE_TOKEN, OPERATOR_CONFIRM_BRIDGE_TOKEN, ControlledCompositeExecutionResult } from '../scripts/execute-controlled-composite-testnet';
-import { ExecutionCoordinator, ExecutionStateMachine, ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, extractActualSourceSwapOutput } from '../packages/execution/src';
-import { defaultAcrossProvider, defaultCrossChainAggregator, validateCrossChainQuoteExecutability } from '../packages/routing/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { defaultTokenService } from '../packages/tokens/src';
-import { ACROSS_SPOKE_POOLS, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ACROSS_SPOKE_POOL_ABI, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, QuoteUnavailableError, SignerRequiredError, InsufficientBalanceError, BlockedOperatorConfirmationError, ProductionChainProhibitedError, ZERO_ADDRESS } from '../packages/contracts/src';
-import { QuoteRequest, ExecutionPlan, CrossChainQuote, OperatorAuditRecord } from '../packages/types/src';
+import { Interface } from 'ethers';
+import { runControlledCompositeTestnetExecution, getCompositeEnvironmentDiagnostics, assertSanitizedAuditRecord, OPERATOR_CONFIRM_SOURCE_TOKEN, OPERATOR_CONFIRM_BRIDGE_TOKEN, ControlledCompositeExecutionResult } from '../scripts/execute-controlled-composite-testnet';
+import { ExecutionPlanBuilder, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, extractActualSourceSwapOutput } from '../packages/execution/src';
+import { ACROSS_SPOKE_POOLS, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ACROSS_SPOKE_POOL_ABI, AmountMismatchError, StatusConflictError, ZERO_ADDRESS } from '../packages/contracts/src';
+import { ExecutionPlan, OperatorAuditRecord } from '../packages/types/src';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
-const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const USER_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 const RECIPIENT_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 

@@ -7,7 +7,10 @@ import { validateCrossChainQuoteExecutability } from '@elis/routing';
 import { Token } from '@elis/types';
 
 describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
-  const isLiveTest = process.env.ELIS_LIVE_DEX_TESTS === '1' || process.env.LIVE_RPC_TESTS === '1';
+  const isLiveTest =
+    process.env.ELIS_LIVE_DEX_TESTS === '1' ||
+    process.env.LIVE_RPC_TESTS === '1' ||
+    process.env.ELIS_LIVE_INTEGRATION_TESTS === '1';
   const VALID_USER_ADDRESS = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 
   const tokens = defaultTokenService.getTokensForChain('arbitrum');
@@ -18,16 +21,21 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
 
   const baseTokens = defaultTokenService.getTokensForChain('base');
   const baseUsdc = baseTokens.find((t) => t.symbol === 'USDC')!;
-  const brett = baseTokens.find((t) => t.symbol === 'BRETT') || {
+  const brett: Token = baseTokens.find((t) => t.symbol === 'BRETT') || {
     address: '0x532f27101965dd16442e59d40670faf5ebb142e4',
     symbol: 'BRETT',
     name: 'Brett',
     decimals: 18,
-    chainId: 'base'
+    chainId: 'base',
+    verificationTier: 'VERIFIED_CANONICAL'
   };
 
   describe('1. Same-Chain Arbitrum Live Quoting Diagnostics (READ-ONLY)', () => {
-    it('ETH -> WBTC on Arbitrum via Uniswap V3 returns real live quote', async () => {
+    it('ETH -> WBTC on Arbitrum via Uniswap V3 returns real live quote', async (t) => {
+      if (!isLiveTest) {
+        t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Arbitrum live RPC quoting requires ELIS_LIVE_DEX_TESTS=1 or ELIS_LIVE_INTEGRATION_TESTS=1');
+        return;
+      }
       const aggregator = new DEXAggregator();
       const quote = await aggregator.getBestQuote({
         chainId: 42161,
@@ -46,7 +54,11 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
       assert.ok(quote.amountOut > 1000000n, 'Expected > 0.01 WBTC');
     });
 
-    it('ETH -> GMX on Arbitrum via Uniswap V3 / Camelot returns real live quote', async () => {
+    it('ETH -> GMX on Arbitrum via Uniswap V3 / Camelot returns real live quote', async (t) => {
+      if (!isLiveTest) {
+        t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Arbitrum live RPC quoting requires ELIS_LIVE_DEX_TESTS=1 or ELIS_LIVE_INTEGRATION_TESTS=1');
+        return;
+      }
       const aggregator = new DEXAggregator();
       const quote = await aggregator.getBestQuote({
         chainId: 42161,
@@ -63,7 +75,11 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
       assert.ok(quote.amountOut > 10000000000000000000n, 'Expected > 10 GMX');
     });
 
-    it('USDC -> WBTC on Arbitrum via Uniswap V3 returns real live quote', async () => {
+    it('USDC -> WBTC on Arbitrum via Uniswap V3 returns real live quote', async (t) => {
+      if (!isLiveTest) {
+        t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Arbitrum live RPC quoting requires ELIS_LIVE_DEX_TESTS=1 or ELIS_LIVE_INTEGRATION_TESTS=1');
+        return;
+      }
       const aggregator = new DEXAggregator();
       const quote = await aggregator.getBestQuote({
         chainId: 42161,
@@ -79,7 +95,11 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
       assert.ok(quote.amountOut > 500000n, 'Expected > 0.005 WBTC');
     });
 
-    it('USDC -> GMX on Arbitrum via Uniswap V3 / Camelot returns real live quote', async () => {
+    it('USDC -> GMX on Arbitrum via Uniswap V3 / Camelot returns real live quote', async (t) => {
+      if (!isLiveTest) {
+        t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Arbitrum live RPC quoting requires ELIS_LIVE_DEX_TESTS=1 or ELIS_LIVE_INTEGRATION_TESTS=1');
+        return;
+      }
       const aggregator = new DEXAggregator();
       const quote = await aggregator.getBestQuote({
         chainId: 42161,
@@ -104,7 +124,8 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
         symbol: 'NONEXISTENT',
         name: 'Nonexistent',
         decimals: 18,
-        chainId: 'arbitrum'
+        chainId: 'arbitrum',
+        verificationTier: 'UNVERIFIED'
       };
 
       const quote = await provider.getQuote({
@@ -165,6 +186,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
         tokenIn: eth,
         tokenOut: brett,
         amountInRaw: '1000000000000000000',
+        slippageTolerancePercent: 0.5,
         executionMode: 'LIVE_EXECUTION',
         userWalletAddress: VALID_USER_ADDRESS
       });
@@ -204,6 +226,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
         tokenIn: usdc,
         tokenOut: baseUsdc,
         amountInRaw: '1000000000',
+        slippageTolerancePercent: 0.5,
         executionMode: 'READ_ONLY',
         userWalletAddress: VALID_USER_ADDRESS
       });
@@ -223,6 +246,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
           tokenIn: usdc,
           tokenOut: baseUsdc,
           amountInRaw: '1000000000', // 1000 USDC
+          slippageTolerancePercent: 0.5,
           executionMode: 'READ_ONLY',
           userWalletAddress: VALID_USER_ADDRESS,
           recipientAddress: VALID_USER_ADDRESS
@@ -240,6 +264,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
           tokenIn: usdc,
           tokenOut: baseUsdc,
           amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
           executionMode: 'READ_ONLY',
           userWalletAddress: VALID_USER_ADDRESS,
           recipientAddress: VALID_USER_ADDRESS
@@ -273,6 +298,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
           tokenIn: usdc,
           tokenOut: baseUsdc,
           amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
           executionMode: 'READ_ONLY',
           userWalletAddress: VALID_USER_ADDRESS,
           recipientAddress: VALID_USER_ADDRESS
@@ -283,7 +309,11 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
       }
     });
 
-    it('Composite route composition (ETH Arbitrum -> BRETT Base) chains live DEX and Bridge hops', async () => {
+    it('Composite route composition (ETH Arbitrum -> BRETT Base) chains live DEX and Bridge hops', async (t) => {
+      if (!isLiveTest) {
+        t.skip('SKIPPED — EXTERNAL SERVICE UNAVAILABLE: Composite live DEX+Bridge route requires ELIS_LIVE_DEX_TESTS=1 or ELIS_LIVE_INTEGRATION_TESTS=1');
+        return;
+      }
       const crossChainAggregator = new CrossChainAggregator();
       const connectorQuotes = await crossChainAggregator.findConnectorBridgeQuotes({
         sourceChainId: 'arbitrum',
@@ -291,6 +321,7 @@ describe('ELIS Live DEX Liquidity & Cross-Chain Execution Suite', () => {
         tokenIn: eth,
         tokenOut: brett,
         amountInRaw: '1000000000000000000', // 1 ETH
+        slippageTolerancePercent: 0.5,
         executionMode: isLiveTest ? 'LIVE_EXECUTION' : 'READ_ONLY',
         userWalletAddress: VALID_USER_ADDRESS
       });

@@ -1,7 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { EconomicParametersInventory, SlippagePolicyConfig, GasEconomicParams, EconomicTelemetryRecord } from '@elis/types';
-import { EconomicSafetyBreachError, SlippagePolicyViolationError, MinimumOutputBreachError, InsufficientNativeReserveError, QuoteFreshnessExpiredError, FeeAccountingBreachError, PriceImpactExceededError, InvalidQuoteAmountError, StatusConflictError, SourceSwapFailedError, AmountMismatchError, ZERO_ADDRESS } from '@elis/contracts';
+import { EconomicParametersInventory, GasEconomicParams } from '@elis/types';
+import { EconomicSafetyBreachError, SlippagePolicyViolationError, MinimumOutputBreachError, InsufficientNativeReserveError, QuoteFreshnessExpiredError, FeeAccountingBreachError, PriceImpactExceededError, InvalidQuoteAmountError, StatusConflictError, SourceSwapFailedError, AmountMismatchError } from '@elis/contracts';
 import { validateAmountFormat, calculateDeterministicMinimumOutput, validateSlippagePolicy, validateMinimumOutput, validateSourceSwapEconomics, validateBridgeQuoteRefreshEconomics, validateBridgeEconomics, validateDestinationSettlementEconomics, validateCrossChainEconomicBounds, validateFeeAccounting, validateGasEconomicsAndReserve, validatePriceImpactEconomics, validateQuoteFreshnessEconomics, validateApprovalEconomics, validateCompositeEconomicInvariant, validateDirectCrossChainInvariant, defaultEconomicTelemetry, UINT256_MAX, DEFAULT_MAX_SLIPPAGE_BPS, ABSOLUTE_MAX_SLIPPAGE_BPS } from '../packages/execution/src/economic';
 import { extractActualSourceSwapOutput } from '../packages/execution/src/crosschain/sourceSwapOutputExtractor';
 import { verifyDestinationSettlement } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';

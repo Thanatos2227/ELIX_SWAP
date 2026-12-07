@@ -4,9 +4,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Token, QuoteRequest, DestinationExecutionRequest, PersistentIntent } from '@elis/types';
 import { defaultChainRegistry } from '@elis/chains';
-import { AcrossProvider, defaultCrossChainAggregator } from '@elis/routing';
+import { AcrossProvider } from '@elis/routing';
 import { ExecutionPlanBuilder, SolverEngine, DestinationExecutionEngine, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '../packages/execution/src';
-import { validateRecipientAddress, validateTokenAddress, getAcrossSpokePool, DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError } from '../packages/contracts/src';
+import { getAcrossSpokePool, DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError } from '../packages/contracts/src';
 const USER_TESTNET_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const usdcSepolia: Token = {
     symbol: 'USDC',
@@ -14,7 +14,7 @@ const usdcSepolia: Token = {
     address: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238',
     decimals: 6,
     chainId: 'sepolia',
-    verified: true,
+    verificationTier: 'VERIFIED_CANONICAL',
     priceUSD: 1.0,
     tags: ['stablecoin']
 };
@@ -24,7 +24,7 @@ const usdcArbSepolia: Token = {
     address: '0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d',
     decimals: 6,
     chainId: 'arbitrum_sepolia',
-    verified: true,
+    verificationTier: 'VERIFIED_CANONICAL',
     priceUSD: 1.0,
     tags: ['stablecoin']
 };
@@ -34,7 +34,7 @@ const wethArbSepolia: Token = {
     address: '0x980B62Da83eFf3D4576C647993b0c1D7faf17c73',
     decimals: 18,
     chainId: 'arbitrum_sepolia',
-    verified: true,
+    verificationTier: 'VERIFIED_CANONICAL',
     priceUSD: 3000.0
 };
 test('Test 1: Testnet RPC Health & Chain ID Verification', async () => {
@@ -174,6 +174,7 @@ test('Test 4: ExecutionPlan Construction for Testnet Route', async () => {
         tokenIn: usdcSepolia,
         tokenOut: usdcArbSepolia,
         amountInRaw: '1000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_TESTNET_ADDR,
         recipientAddress: USER_TESTNET_ADDR
     };
@@ -181,7 +182,7 @@ test('Test 4: ExecutionPlan Construction for Testnet Route', async () => {
     assert.ok(ccQuote);
     const swapRoute = {
         id: 'route-testnet-1',
-        routeType: 'CROSS_CHAIN_DIRECT' as const,
+        routeType: 'CROSS_CHAIN' as const,
         sourceChainId: 'sepolia',
         destinationChainId: 'arbitrum_sepolia',
         tokenIn: usdcSepolia,
@@ -191,6 +192,7 @@ test('Test 4: ExecutionPlan Construction for Testnet Route', async () => {
         minimumAmountOut: BigInt(ccQuote.minDestinationAmountRaw),
         priceImpact: { percentage: 0.01 },
         estimatedGasUSD: 0.05,
+        estimatedGasUnits: 150000n,
         gasCostUSD: 0.05,
         executionTimeMs: 15000,
         hops: [],
@@ -234,6 +236,7 @@ test('Test 5: Exact Calldata & Target Address Validation for Testnet SpokePool',
         tokenIn: usdcSepolia,
         tokenOut: usdcArbSepolia,
         amountInRaw: '1000000',
+        slippageTolerancePercent: 0.5,
         userWalletAddress: USER_TESTNET_ADDR,
         recipientAddress: USER_TESTNET_ADDR
     };
@@ -243,7 +246,7 @@ test('Test 5: Exact Calldata & Target Address Validation for Testnet SpokePool',
     assert.equal(execution.to.toLowerCase(), getAcrossSpokePool(11155111).toLowerCase());
     assert.ok(execution.data.startsWith('0x'));
     assert.ok(execution.data.length > 50, 'Calldata must contain valid swapTx function data');
-    assert.equal(execution.approvalTarget.toLowerCase(), getAcrossSpokePool(11155111).toLowerCase());
+    assert.equal(execution.approvalTarget!.toLowerCase(), getAcrossSpokePool(11155111).toLowerCase());
 });
 test('Test 6: Pre-Flight eth_call Simulation Catches Reverts Before Broadcast', async () => {
     const mockFailingRpc = {

@@ -1,8 +1,8 @@
-import { JsonRpcProvider, FetchRequest, Network, Wallet, Contract, Interface, formatEther, formatUnits, AbiCoder } from 'ethers';
+import { JsonRpcProvider, FetchRequest, Network, Wallet, Contract, Interface, formatEther, formatUnits } from 'ethers';
 import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateEvmAddress, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, BlockedOperatorConfirmationError, ProductionChainProhibitedError, ZERO_ADDRESS } from '@elis/contracts';
+import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '@elis/contracts';
 import { defaultAcrossProvider, validateCrossChainQuoteExecutability } from '@elis/routing';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, defaultEVMAdapter, extractActualSourceSwapOutput } from '@elis/execution';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, extractActualSourceSwapOutput } from '@elis/execution';
 import { QuoteRequest, ExecutionPlan, ElisExecutionMode, OperatorAuditRecord } from '@elis/types';
 
 export interface ManagedRpcProvider {
@@ -527,7 +527,6 @@ export async function runControlledCompositeTestnetExecution(options?: {
     }
     const inputAmountEthRaw = options?.testAmountEthRaw || '1000000000000000';
     const userAddress = diagnostics.signerAddress || '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
-    const recipientAddress = userAddress;
     const expectedUsdcOutRaw = '2492500';
     const minUsdcOutRaw = '2480037';
     const swapCalldata = swapRouterInterface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [

@@ -2,7 +2,6 @@ import { JsonRpcProvider, Contract, Interface, formatUnits } from 'ethers';
 const POLYGON_RPC = process.env.POLYGON_MAINNET_RPC_URL || 'https://polygon-bor-rpc.publicnode.com';
 const ARBITRUM_RPC = process.env.ARBITRUM_MAINNET_RPC_URL || 'https://arb1.arbitrum.io/rpc';
 const OPERATOR_WALLET = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
-const POLYGON_USDC = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
 const ARBITRUM_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const SOURCE_SWAP_TX = '0xbeaa1d786b82b5639bc89f0357dd00fd4f6ef801385a30f2a0e916e2f6bc60c0';
 const APPROVAL_TX = '0x49247a7d4a59df80339c283406855d9ac6faa2e0ca1cc6cb61f19263e6b66c69';
@@ -12,7 +11,6 @@ const ERC20_ABI = [
     'event Transfer(address indexed from, address indexed to, uint256 value)'
 ];
 const FUNDS_DEPOSITED_EVENT = 'event FundsDeposited(uint256 inputAmount, uint256 outputAmount, uint256 indexed destinationChainId, uint256 indexed depositId, uint32 quoteTimestamp, uint32 fillDeadline, uint32 exclusivityDeadline, address indexed recipient, address depositor, address inputToken, address outputToken, bytes message)';
-const FILLED_RELAY_EVENT = 'event FilledRelay(uint256 inputAmount, uint256 outputAmount, uint256 repaymentChainId, uint256 indexed originChainId, uint256 indexed depositId, uint32 fillDeadline, uint32 exclusivityDeadline, address indexed relayer, address depositor, address recipient, address inputToken, address outputToken, bytes message, tuple(address recipient, bytes message, uint256 amount, bytes) executionDetails)';
 async function runTask23Reconciliation() {
     console.log('================================================================================');
     console.log('ELIS PHASE 1 TASK 23: EXISTING ACROSS DEPOSIT RECONCILIATION PROBE');
@@ -42,10 +40,7 @@ async function runTask23Reconciliation() {
     console.log('  Resolved Fill Tx Hash:     ', fillTxHash || 'NOT_FOUND');
     console.log('\n[2/5] Querying Polygon Deposit Transaction On-Chain...');
     try {
-        const [depTx, depReceipt] = await Promise.all([
-            polygonProvider.getTransaction(DEPOSIT_TX),
-            polygonProvider.getTransactionReceipt(DEPOSIT_TX)
-        ]);
+        const depReceipt = await polygonProvider.getTransactionReceipt(DEPOSIT_TX);
         if (depReceipt) {
             console.log('  Polygon Deposit Block:     ', depReceipt.blockNumber);
             console.log('  Polygon Deposit Status:    ', depReceipt.status === 1 ? 'SUCCESS (1)' : 'REVERTED (0)');
@@ -83,7 +78,6 @@ async function runTask23Reconciliation() {
     let destTimestamp = 0;
     let usdcTransferFound = false;
     let actualUsdcReceivedRaw = 0n;
-    let relayerAddress = 'UNKNOWN';
     if (fillTxHash) {
         try {
             const [destTx, destReceipt] = await Promise.all([
@@ -95,7 +89,6 @@ async function runTask23Reconciliation() {
                 console.log('  From (Relayer):            ', destTx.from);
                 console.log('  To:                        ', destTx.to);
                 console.log('  Chain ID:                  ', destTx.chainId.toString());
-                relayerAddress = destTx.from;
             }
             if (destReceipt) {
                 destReceiptFound = true;

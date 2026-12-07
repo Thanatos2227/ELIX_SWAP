@@ -2,16 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as path from 'path';
 import * as fs from 'fs';
-import { MultiProviderRpcManager, RpcManagerConfig } from '../packages/chains/src/rpc/multiProviderRpcManager';
+import { MultiProviderRpcManager } from '../packages/chains/src/rpc/multiProviderRpcManager';
 import { MultiProviderRpcClient } from '../packages/execution/src/providers/multiProviderRpcClient';
-import { CrossChainStatusReconciler } from '../packages/execution/src/reconciliation/statusReconciler';
 import { SQLiteCrossChainStateRepository } from '../packages/execution/src/persistence/sqliteRepository';
-import { GoldenPathCrashRecoveryCoordinator, GoldenPathAdapter, GoldenPathPhase } from '../packages/execution/src/crosschain/goldenPathCrashRecoveryCoordinator';
+import { GoldenPathCrashRecoveryCoordinator, GoldenPathAdapter } from '../packages/execution/src/crosschain/goldenPathCrashRecoveryCoordinator';
 import { LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE } from '../packages/execution/src/fixtures/goldenPathExecutionFixture';
 import { normalizeAcrossDepositStatus, isValidHexTxHash } from '../packages/routing/src/crosschain/providers/acrossProvider';
 import { verifyDestinationSettlement } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
 import { MultiProviderMetricsCollector } from '../packages/execution/src/crosschain/multiProviderMetrics';
-import { AllProvidersUnavailableError, BroadcastUncertainError, ChainIdMismatchError, RpcTimeoutError } from '../packages/contracts/src';
+import { BroadcastUncertainError, RpcTimeoutError } from '../packages/contracts/src';
 import { ExecutionPlan } from '../packages/types/src';
 import { Interface } from 'ethers';
 const TEST_DB_DIR = path.join(__dirname, '..', 'temp_test_dbs');
@@ -45,15 +44,19 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
         destinationChainId: 'arbitrum',
         tokenIn: {
             address: '0x0000000000000000000000000000000000001010',
+            name: 'Polygon Ecosystem Token',
             symbol: 'POL',
             decimals: 18,
-            chainId: 'polygon'
+            chainId: 'polygon',
+            verificationTier: 'VERIFIED_CANONICAL'
         },
         tokenOut: {
             address: ARBITRUM_USDC,
+            name: 'USD Coin',
             symbol: 'USDC',
             decimals: 6,
-            chainId: 'arbitrum'
+            chainId: 'arbitrum',
+            verificationTier: 'VERIFIED_CANONICAL'
         },
         expectedAmountInRaw: '5000000000000000000',
         expectedAmountOutRaw: '542968',
@@ -69,9 +72,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: [],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-2-output-extract',
@@ -81,9 +84,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-1-source-swap'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-3-quote-refresh',
@@ -93,9 +96,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-2-output-extract'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-4-token-approval',
@@ -105,9 +108,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-3-quote-refresh'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-5-bridge-deposit',
@@ -117,9 +120,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-4-token-approval'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-6-relay-tracking',
@@ -129,9 +132,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'arbitrum',
                 numericChainId: 42161,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-5-bridge-deposit'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-7-dest-verify',
@@ -141,9 +144,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'arbitrum',
                 numericChainId: 42161,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-6-relay-tracking'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             }
         ],
         currentStepIndex: 0,
@@ -188,7 +191,6 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
             url: 'https://working-rpc-2.example.com',
             priority: 2
         });
-        const client = new MultiProviderRpcClient({ manager });
         const eligible = manager.selectEligibleEndpoints('polygon');
         assert.equal(eligible.length, 2);
         assert.equal(eligible[0].id, 'poly-rpc-1');
@@ -224,6 +226,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
     });
     await t.test('Task 2.9: Failure at Receipt Lookup (eth_getTransactionReceipt) -> pending receipt handled safely without fabricating status', () => {
         const result = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
@@ -239,6 +242,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
     });
     await t.test('Task 2.11 & 2.12: Failure at Destination Transaction & Receipt Lookup -> Arbitrum RPC timeout marks uncertain', () => {
         const result = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
@@ -269,7 +273,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
         await assert.rejects(async () => {
             await client.executeBroadcast('arbitrum', '0x1234', async () => {
                 broadcastAttempts++;
-                throw new RpcTimeoutError('Broadcast timed out after 200ms', 'arbitrum', 'eth_sendRawTransaction', 200);
+                throw new RpcTimeoutError('arbitrum', 200, 'eth_sendRawTransaction');
             });
         }, (err: any) => {
             assert.ok(err instanceof BroadcastUncertainError);
@@ -383,6 +387,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
         assert.equal(c9b.status, 'expired');
         assert.equal(c9b.resolvedFillTx, null);
         const c10 = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
@@ -394,6 +399,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
     });
     await t.test('Task 5.1: Provider Disagreement (Provider A = FILLED, Provider B = PENDING) + No On-Chain Receipt -> DESTINATION_STATUS_UNCERTAIN', () => {
         const result = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
@@ -407,6 +413,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
         const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
         const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, [ACROSS_SPOKE_POOL, OPERATOR_WALLET, 542968n]);
         const result = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
@@ -487,6 +494,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
         const eligible = manager.selectEligibleEndpoints('arbitrum');
         assert.equal(eligible.length, 0);
         const result = verifyDestinationSettlement({
+            destinationChainId: 42161,
             expectedRecipient: OPERATOR_WALLET,
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',

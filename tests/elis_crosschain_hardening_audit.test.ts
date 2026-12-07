@@ -1,15 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, parseEther, formatUnits } from 'ethers';
-import { ExecutionCoordinator, ExecutionStateMachine, ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, extractActualSourceSwapOutput, defaultEVMAdapter } from '../packages/execution/src';
-import { ElisRouter, CrossChainAggregator, defaultAcrossProvider, defaultCrossChainAggregator, CrossChainCapabilityMatrix, validateCrossChainQuoteExecutability } from '../packages/routing/src';
-import { defaultChainRegistry } from '../packages/chains/src';
+import { Interface } from 'ethers';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, extractActualSourceSwapOutput, defaultEVMAdapter } from '../packages/execution/src';
+import { ElisRouter, CrossChainAggregator, CrossChainCapabilityMatrix } from '../packages/routing/src';
 import { defaultTokenService } from '../packages/tokens/src';
-import { ACROSS_SPOKE_POOLS, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ACROSS_SPOKE_POOL_ABI, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, QuoteUnavailableError, SignerRequiredError, InsufficientBalanceError, BlockedOperatorConfirmationError, ProductionChainProhibitedError, ElisSimulationFailedError, InvalidExecutionTargetError, ZERO_ADDRESS } from '../packages/contracts/src';
-import { QuoteRequest, ExecutionPlan, CrossChainQuote, SwapRoute, Token } from '../packages/types/src';
-const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
-const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
-const ERC20_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+import { ACROSS_SPOKE_POOLS, AmountMismatchError, TokenMismatchError, StatusConflictError } from '../packages/contracts/src';
+import { QuoteRequest, ExecutionPlan, CrossChainQuote, Token } from '../packages/types/src';
 const USER_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 const RECIPIENT_ADDR = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 test('ELIS — PHASE 1 / TASK 14: CROSS-CHAIN EXECUTION AUDIT & HARDENING TEST SUITE', async (t) => {
@@ -188,29 +184,12 @@ test('ELIS — PHASE 1 / TASK 14: CROSS-CHAIN EXECUTION AUDIT & HARDENING TEST S
             request,
             route: {
                 id: 'route-test-1',
-                routeType: 'CROSS_CHAIN_COMPOSITE',
-                sourceChainId: 'sepolia',
-                destinationChainId: 'arbitrum_sepolia',
-                tokenIn: validCompositeQuote.sourceDexQuote.tokenIn,
-                tokenOut: validCompositeQuote.destinationToken,
+                routeType: 'CROSS_CHAIN',
                 amountInRaw: '1000000000000000',
-                expectedDestinationAmountRaw: '2415877',
-                minDestinationAmountRaw: '2403797',
+                amountOutRaw: '2415877',
                 crossChainQuote: validCompositeQuote,
-                compositeRoute: {
-                    sourceSwap: {
-                        dexName: 'Uniswap V3',
-                        routerAddress: '0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E',
-                        intermediateToken: validCompositeQuote.sourceDexQuote.tokenOut,
-                        expectedAmountOutRaw: '2492500',
-                        minimumAmountOutRaw: '2480037',
-                        calldata: '0x414bf389',
-                        valueWei: '1000000000000000'
-                    },
-                    bridgeQuote: validCompositeQuote
-                },
                 hops: [],
-                estimatedDurationSec: 30,
+                estimatedGasUnits: 250000n,
                 gasCostUSD: 0.1
             },
             options: {
@@ -348,7 +327,7 @@ test('ELIS — PHASE 1 / TASK 14: CROSS-CHAIN EXECUTION AUDIT & HARDENING TEST S
             isExecutable: true,
             diagnostics: [],
             currentStepIndex: 0,
-            overallStatus: 'IN_PROGRESS',
+            overallStatus: 'EXECUTING',
             createdAt: Date.now(),
             updatedAt: Date.now(),
             steps: [

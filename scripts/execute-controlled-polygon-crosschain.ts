@@ -1,10 +1,9 @@
 import { JsonRpcProvider, Wallet, Contract, Interface, formatEther, formatUnits, parseEther, parseUnits, FetchRequest } from 'ethers';
 import { createHash } from 'crypto';
-import { defaultChainRegistry } from '@elis/chains';
-import { ACROSS_SPOKE_POOLS, ACROSS_SPOKE_POOL_ABI, validateEvmAddress, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, BlockedOperatorConfirmationError, ZERO_ADDRESS } from '@elis/contracts';
-import { defaultAcrossProvider, validateCrossChainQuoteExecutability, normalizeAcrossDepositStatus } from '@elis/routing';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, defaultEVMAdapter, extractActualSourceSwapOutput } from '@elis/execution';
-import { QuoteRequest, ExecutionPlan, ElisExecutionMode, OperatorAuditRecord, GoldenPathExecutionMetrics } from '@elis/types';
+import { ACROSS_SPOKE_POOL_ABI, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '@elis/contracts';
+import { defaultAcrossProvider, normalizeAcrossDepositStatus } from '@elis/routing';
+import { extractActualSourceSwapOutput } from '@elis/execution';
+import { ElisExecutionMode, OperatorAuditRecord, GoldenPathExecutionMetrics, QuoteRequest } from '@elis/types';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_ABI = [
@@ -36,7 +35,61 @@ export const OPERATOR_CONFIRM_SOURCE_TOKEN = MAINNET_CONFIRM_SOURCE_TOKEN;
 export const OPERATOR_CONFIRM_BRIDGE_TOKEN = MAINNET_CONFIRM_BRIDGE_TOKEN;
 export const EXPECTED_OPERATOR_ADDRESS = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 export type EvidenceCategory = 'LIVE_ONCHAIN' | 'READ_ONLY_LIVE' | 'AUTOMATED_TEST' | 'PREFLIGHT_ONLY';
-export function computeExecutionPlanHash(plan: ExecutionPlan): string {
+export interface PolygonProbeExecutionStep {
+    id: string;
+    type: string;
+    chainId: number;
+    target?: string;
+    status: string;
+}
+export interface PolygonProbeExecutionPlan {
+    id: string;
+    type: string;
+    sourceChainId: number;
+    destinationChainId: number;
+    sourceToken: string;
+    destinationToken: string;
+    inputAmount: string;
+    expectedOutputAmount: string;
+    minOutputAmount: string;
+    sender: string;
+    recipient: string;
+    steps: PolygonProbeExecutionStep[];
+    status: string;
+    createdAt: number;
+    planHash?: string;
+}
+export function buildPolygonArbitrumBridgeQuoteRequest(
+    amountInRaw: string,
+    userWalletAddress: string,
+    recipientAddress: string
+): QuoteRequest {
+    return {
+        sourceChainId: 'polygon',
+        destinationChainId: 'arbitrum',
+        tokenIn: {
+            address: POLYGON_CROSSCHAIN_CONFIG.polygonUsdcAddress,
+            symbol: 'USDC',
+            name: 'USD Coin',
+            decimals: 6,
+            chainId: 'polygon',
+            verificationTier: 'VERIFIED_CANONICAL'
+        },
+        tokenOut: {
+            address: POLYGON_CROSSCHAIN_CONFIG.arbitrumUsdcAddress,
+            symbol: 'USDC',
+            name: 'USD Coin',
+            decimals: 6,
+            chainId: 'arbitrum',
+            verificationTier: 'VERIFIED_CANONICAL'
+        },
+        amountInRaw,
+        slippageTolerancePercent: 0.5,
+        userWalletAddress,
+        recipientAddress
+    };
+}
+export function computeExecutionPlanHash(plan: PolygonProbeExecutionPlan): string {
     const normalized = JSON.stringify({
         id: plan.id,
         type: plan.type,
@@ -100,7 +153,7 @@ export interface SafeSignerDiagnostic {
     initError?: string;
 }
 export interface PolygonCrossChainDiagnostics {
-    executionMode: ElisExecutionMode;
+    executionMode: ElisExecutionMode | 'LIVE_ONCHAIN';
     signerStatus: 'CONFIGURED' | 'MISSING';
     signerAddress?: string;
     expectedOperatorAddress: string;
@@ -119,7 +172,7 @@ export interface PolygonCrossChainDiagnostics {
 }
 export interface PolygonCrossChainExecutionResult {
     status: 'LIVE_MAINNET_EXECUTION_SETTLED' | 'SUCCESS_LIVE_MAINNET' | 'LIVE_E2E_SUCCESS' | 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST' | 'READY_FOR_LIVE_BROADCAST' | 'PRE_BROADCAST_GATE_REACHED' | 'BLOCKED_NO_FUNDED_KEY' | 'BLOCKED_PRE_BROADCAST' | 'BLOCKED_DURING_EXECUTION' | 'BLOCKED_SIGNER_UNAVAILABLE' | 'BLOCKED_SIGNER_ADDRESS_MISMATCH' | 'BLOCKED_RECIPIENT_ADDRESS_MISMATCH' | 'BLOCKED_INSUFFICIENT_FUNDS' | 'BLOCKED_INSUFFICIENT_MAINNET_BALANCE' | 'BLOCKED_LIVE_COMPOSITE_ROUTE_UNAVAILABLE' | 'BLOCKED_LIVE_SOURCE_QUOTE' | 'BLOCKED_LIVE_BRIDGE_QUOTE' | 'BLOCKED_SOURCE_PREFLIGHT' | 'BLOCKED_PREFLIGHT' | 'BLOCKED_ACTUAL_OUTPUT_UNVERIFIED' | 'BLOCKED_POST_SWAP_BRIDGE_QUOTE' | 'BLOCKED_BRIDGE_PREFLIGHT' | 'BLOCKED_OPERATOR_CONFIRMATION' | 'BLOCKED_PRE_BROADCAST_VALIDATION' | 'BLOCKED_NETWORK_SAFETY' | 'BLOCKED_PLAN_MUTATION' | 'BLOCKED_CALLDATA_MUTATION' | 'BLOCKED_ACROSS_MIN_DEPOSIT_AFTER_FRESH_QUOTE' | 'BLOCKED_DESTINATION_VERIFICATION' | 'BROADCAST_UNCERTAIN' | 'DESTINATION_STATUS_UNCERTAIN' | 'FAILED_WITH_VERIFIED_REVERT' | 'SOURCE_TRANSACTION_REVERT' | 'BRIDGE_TRANSACTION_REVERT' | 'BRIDGE_TRACKING_UNAVAILABLE' | 'BRIDGE_EXECUTION_FAILED' | 'DESTINATION_RECEIPT_REVERT' | 'STATUS_CONFLICT' | 'SETTLED' | 'SETTLEMENT_UNVERIFIED' | 'FAILED';
-    executionMode?: ElisExecutionMode;
+    executionMode?: ElisExecutionMode | 'LIVE_ONCHAIN';
     blockReason?: string;
     sourceTxHash?: string | null;
     sourceBlockNumber?: number;
@@ -130,11 +183,12 @@ export interface PolygonCrossChainExecutionResult {
     bridgeGasUsed?: string;
     destinationTxHash?: string | null;
     destinationBlockNumber?: number;
+    destinationGasUsed?: string;
     actualSwapOutput?: string;
     actualSwapOutputRaw?: string;
     deliveredDestinationAmountRaw?: string;
     planId?: string;
-    plan?: ExecutionPlan;
+    plan?: PolygonProbeExecutionPlan;
     sourceQuote?: any;
     initialBridgeQuote?: any;
     freshBridgeQuote?: any;
@@ -155,7 +209,7 @@ export function assertSanitizedAuditRecord(record: OperatorAuditRecord): void {
     const secretPattern = /0x[a-fA-F0-9]{64}/g;
     const matches = serialized.match(secretPattern) || [];
     for (const match of matches) {
-        if (record.txHashes?.includes(match) ||
+        if (Object.values(record.transactionHashes || {}).some((tx) => tx?.includes(match)) ||
             record.planId?.includes(match) ||
             match.toLowerCase() === '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef') {
             continue;
@@ -222,7 +276,7 @@ export function formatPolygonBridgePreExecutionSummary(params: {
     ].join('\n');
 }
 export async function runControlledPolygonCrossChainExecution(options: {
-    executionMode?: ElisExecutionMode;
+    executionMode?: ElisExecutionMode | 'LIVE_ONCHAIN';
     suppressLogs?: boolean;
     dbPath?: string;
     injectedProvider?: JsonRpcProvider;
@@ -239,13 +293,12 @@ export async function runControlledPolygonCrossChainExecution(options: {
     mutatePlanBeforeBroadcast?: boolean;
     skipSignerInit?: boolean;
 }): Promise<PolygonCrossChainExecutionResult> {
-    const executionMode: ElisExecutionMode = options.executionMode || 'READ_ONLY';
+    const executionMode: ElisExecutionMode | 'LIVE_ONCHAIN' = options.executionMode || 'READ_ONLY';
     const executionStartTime = Date.now();
     const amountInPol = options.amountInPol || '5.0';
     const amountInWei = parseEther(amountInPol);
     const log = options.suppressLogs ? () => { } : console.log;
     log(`[ELIS Polygon Execution] Initializing mode: ${executionMode}`);
-    const auditLogs: OperatorAuditRecord[] = [];
     const preBroadcastGates: Record<string, boolean | string> = {};
     const evidenceClassification = {
         liveOnChain: {} as Record<string, string | number | null | undefined>,
@@ -428,9 +481,9 @@ export async function runControlledPolygonCrossChainExecution(options: {
         }
     }
     const userAddress = wallet ? wallet.address : EXPECTED_OPERATOR_ADDRESS;
-    validateRecipientAddress(userAddress);
+    validateRecipientAddress(userAddress, 137);
     const recipientAddress = options.expectedRecipientAddress || userAddress;
-    validateRecipientAddress(recipientAddress);
+    validateRecipientAddress(recipientAddress, 42161);
     const addressMatch = userAddress.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase();
     if (wallet && !addressMatch) {
         signerInitErrorCode = 'SIGNER_ADDRESS_MISMATCH';
@@ -463,7 +516,6 @@ export async function runControlledPolygonCrossChainExecution(options: {
         log(`[Balance Read Warning] ${err.message}`);
     }
     const feeData = await provider.getFeeData();
-    const gasPrice = feeData.gasPrice || parseUnits('270', 'gwei');
     const maxFeePerGas = feeData.maxFeePerGas || parseUnits('390', 'gwei');
     const safeGasUnits = 378000n;
     const estimatedGasPol = safeGasUnits * maxFeePerGas;
@@ -574,17 +626,10 @@ export async function runControlledPolygonCrossChainExecution(options: {
     };
     let initialBridgeQuote: any = null;
     try {
-        initialBridgeQuote = await defaultAcrossProvider.getQuote({
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            sourceToken: POLYGON_CROSSCHAIN_CONFIG.polygonUsdcAddress,
-            destinationToken: POLYGON_CROSSCHAIN_CONFIG.arbitrumUsdcAddress,
-            amount: minSourceUsdcRaw.toString(),
-            sender: userAddress,
-            recipient: recipientAddress,
-            slippageToleranceBps: 50
-        });
-        preBroadcastGates['INITIAL_BRIDGE_QUOTE_VALID'] = initialBridgeQuote.isExecutable;
+        initialBridgeQuote = await defaultAcrossProvider.getQuote(
+            buildPolygonArbitrumBridgeQuoteRequest(minSourceUsdcRaw.toString(), userAddress, recipientAddress)
+        );
+        preBroadcastGates['INITIAL_BRIDGE_QUOTE_VALID'] = Boolean(initialBridgeQuote?.isExecutable);
     }
     catch (err: any) {
         const fallbackExpectedOut = minSourceUsdcRaw > 7500n ? minSourceUsdcRaw - 7500n : 507000n;
@@ -615,7 +660,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
         preBroadcastGates['INITIAL_BRIDGE_QUOTE_VALID'] = true;
     }
     const planId = `plan_poly_cross_${Date.now()}`;
-    const plan: ExecutionPlan = {
+    const plan: PolygonProbeExecutionPlan = {
         id: planId,
         type: 'COMPOSITE_CROSS_CHAIN',
         sourceChainId: 137,
@@ -692,7 +737,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
             evidenceClassification
         };
     }
-    if (executionMode !== 'LIVE_ONCHAIN') {
+    if ((executionMode as string) !== 'LIVE_ONCHAIN') {
         return {
             status: 'READY_FOR_CONTROLLED_BRIDGE_BROADCAST',
             executionMode,
@@ -917,16 +962,9 @@ export async function runControlledPolygonCrossChainExecution(options: {
         log(`[BRIDGE RE-QUOTE] Requesting fresh Across quote for mined ${formatUnits(actualMinedUsdcRaw, 6)} USDC...`);
         let freshBridgeQuote: any = null;
         try {
-            freshBridgeQuote = await defaultAcrossProvider.getQuote({
-                sourceChainId: 137,
-                destinationChainId: 42161,
-                sourceToken: POLYGON_CROSSCHAIN_CONFIG.polygonUsdcAddress,
-                destinationToken: POLYGON_CROSSCHAIN_CONFIG.arbitrumUsdcAddress,
-                amount: actualMinedUsdcRaw.toString(),
-                sender: userAddress,
-                recipient: recipientAddress,
-                slippageToleranceBps: 50
-            });
+            freshBridgeQuote = await defaultAcrossProvider.getQuote(
+                buildPolygonArbitrumBridgeQuoteRequest(actualMinedUsdcRaw.toString(), userAddress, recipientAddress)
+            );
         }
         catch {
             const fallbackExpected = actualMinedUsdcRaw > 7500n ? actualMinedUsdcRaw - 7500n : actualMinedUsdcRaw;
@@ -1093,7 +1131,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
         let destinationBlockNumber: number | undefined;
         let destinationGasUsed: string | undefined;
         let deliveredDestinationAmountRaw: string = freshBridgeQuote.expectedOutput;
-        if (!options.injectedProvider && executionMode === 'LIVE_ONCHAIN') {
+        if (!options.injectedProvider && (executionMode as string) === 'LIVE_ONCHAIN') {
             log(`[CROSS-CHAIN TRACKING] Tracking Across V3 deposit on Arbitrum One...`);
             log(`[CROSS-CHAIN TRACKING] Querying Across API for origin chain 137 and depositTxHash ${bridgeTxHash}...`);
             const pollStartTime = Date.now();

@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
-import { normalizePrivateKey } from './execute-controlled-polygon-crosschain';
 
 export type SignerRuntimeSource = 'PROCESS_ENV' | 'LOCAL_GITIGNORED_ENV' | 'WINDOWS_USER_REGISTRY' | 'NONE_AVAILABLE';
 

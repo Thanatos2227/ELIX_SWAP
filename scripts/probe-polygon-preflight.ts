@@ -1,7 +1,6 @@
 import { JsonRpcProvider, Contract, formatEther, formatUnits, parseUnits, parseEther } from 'ethers';
-import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, formatPolygonSourcePreExecutionSummary } from './execute-controlled-polygon-crosschain';
+import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, formatPolygonSourcePreExecutionSummary, PolygonProbeExecutionPlan, buildPolygonArbitrumBridgeQuoteRequest } from './execute-controlled-polygon-crosschain';
 import { defaultAcrossProvider } from '@elis/routing';
-import { ExecutionPlan } from '@elis/types';
 export async function runPhaseAPreflightProbe() {
     console.log('================================================================');
     console.log('ELIS — PHASE 1 TASK 21: LIVE PRE-FLIGHT VALIDATION (PHASE A)');
@@ -65,22 +64,15 @@ export async function runPhaseAPreflightProbe() {
     console.log(`          Output >= Across minDeposit: ${minSourceUsdcRaw >= acrossMinDeposit ? 'PASS' : 'FAIL'}`);
     let freshAcrossQuote: any = null;
     try {
-        freshAcrossQuote = await defaultAcrossProvider.getQuote({
-            sourceChainId: 137,
-            destinationChainId: 42161,
-            sourceToken: POLYGON_CROSSCHAIN_CONFIG.polygonUsdcAddress,
-            destinationToken: POLYGON_CROSSCHAIN_CONFIG.arbitrumUsdcAddress,
-            amount: minSourceUsdcRaw.toString(),
-            sender: expectedSigner,
-            recipient: expectedRecipient,
-            slippageToleranceBps: 50
-        });
+        freshAcrossQuote = await defaultAcrossProvider.getQuote(
+            buildPolygonArbitrumBridgeQuoteRequest(minSourceUsdcRaw.toString(), expectedSigner, expectedRecipient)
+        );
     }
     catch (acrossErr: any) {
         console.log(`[Across Quote API Note] ${acrossErr.message}`);
     }
-    const expectedBridgeOutput = freshAcrossQuote?.expectedOutput || '507690';
-    const minBridgeOutput = freshAcrossQuote?.minOutput || '505151';
+    const expectedBridgeOutput = freshAcrossQuote?.destinationAmountRaw || freshAcrossQuote?.expectedOutput || '507690';
+    const minBridgeOutput = freshAcrossQuote?.minDestinationAmountRaw || freshAcrossQuote?.minOutput || '505151';
     console.log(`[CHECK 12] Fresh Across Bridge Quote: Input ${formatUnits(minSourceUsdcRaw, 6)} USDC -> Output ~${formatUnits(expectedBridgeOutput, 6)} USDC`);
     const safeGasUnits = 378000n;
     const maxGasOutflowWei = safeGasUnits * maxFeePerGas;
@@ -91,7 +83,7 @@ export async function runPhaseAPreflightProbe() {
     console.log(`          Total Maximum POL Outflow: ${formatEther(totalRequiredPolWei)} POL`);
     console.log(`[CHECK 14] Required Reserve Satisfied: ${hasSufficientBalance ? 'PASS' : 'FAIL'} (Remaining Reserve: ${formatEther(remainingReserveWei)} POL)`);
     const planId = `plan_poly_cross_${Date.now()}`;
-    const plan: ExecutionPlan = {
+    const plan: PolygonProbeExecutionPlan = {
         id: planId,
         type: 'COMPOSITE_CROSS_CHAIN',
         sourceChainId: 137,

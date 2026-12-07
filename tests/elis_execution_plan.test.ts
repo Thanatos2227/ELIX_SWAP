@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ExecutionPlanBuilder } from '@elis/execution';
-import { defaultElisRouter, defaultAcrossProvider, defaultStargateProvider, defaultDeBridgeProvider, defaultCrossChainAggregator, defaultDEXAggregator, UniswapV3Provider, QuickSwapProvider } from '@elis/routing';
+import { defaultElisRouter, defaultStargateProvider, defaultCrossChainAggregator } from '@elis/routing';
 import { defaultTokenService } from '@elis/tokens';
-import { defaultChainRegistry } from '@elis/chains';
-import { QuoteRequest, SwapRoute, Token, DEXQuote, CrossChainQuote } from '@elis/types';
-import { DestinationExecutionUnavailableError, ExecutionUnavailableError } from '@elis/contracts';
+import { QuoteRequest, SwapRoute, CrossChainQuote } from '@elis/types';
+import { DestinationExecutionUnavailableError } from '@elis/contracts';
 const USER_ADDR = '0x1234567890123456789012345678901234567890';
 test('1. Same-chain swap execution plan contains VALIDATION, APPROVAL, SOURCE_SWAP, DESTINATION_VERIFY and NO bridge step', async () => {
-    const polygon = defaultChainRegistry.getChain('polygon')!;
     const usdc = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'USDC')!;
     const usdt = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'USDT')!;
     const request: QuoteRequest = {
@@ -90,7 +88,8 @@ test('3. Composite cross-chain route with missing destination execution is flagg
         name: 'Uniswap',
         symbol: 'UNI',
         decimals: 18,
-        priceUSD: 8.5
+        priceUSD: 8.5,
+        verificationTier: 'VERIFIED_CANONICAL' as const
     };
     const request: QuoteRequest = {
         sourceChainId: 'polygon',
@@ -187,7 +186,6 @@ test('5. Provider API failure emits structured diagnostics and does NOT produce 
     });
 });
 test('6. Explicit dependency order in ExecutionPlan DAG', async () => {
-    const baseChain = defaultChainRegistry.getChain('base')!;
     const usdcBase = defaultTokenService.getTokensForChain('base').find((t) => t.symbol === 'USDC')!;
     const wethBase = defaultTokenService.getTokensForChain('base').find((t) => t.symbol === 'WETH')!;
     const request: QuoteRequest = {
@@ -260,7 +258,6 @@ test('7. Invalid or zero execution target address is rejected during plan constr
     assert.ok(plan.unexecutableReason?.includes('INVALID_EXECUTION_TARGET'));
 });
 test('8. Existing same-chain EVM simulation and execution safeguards remain intact', async () => {
-    const polygon = defaultChainRegistry.getChain('polygon')!;
     const pol = defaultTokenService.getNativeToken('polygon')!;
     const usdc = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'USDC')!;
     const quoteResp = await defaultElisRouter.getQuote({

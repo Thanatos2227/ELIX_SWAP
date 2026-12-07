@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as path from 'path';
 import * as fs from 'fs';
 import { SQLiteCrossChainStateRepository } from '../packages/execution/src/persistence/sqliteRepository';
-import { GoldenPathCrashRecoveryCoordinator, GoldenPathAdapter, GoldenPathPhase } from '../packages/execution/src/crosschain/goldenPathCrashRecoveryCoordinator';
+import { GoldenPathCrashRecoveryCoordinator, GoldenPathAdapter } from '../packages/execution/src/crosschain/goldenPathCrashRecoveryCoordinator';
 import { ExecutionPlan } from '../packages/types/src';
 import { Interface } from 'ethers';
 const TEST_DB_DIR = path.join(__dirname, '..', 'temp_test_dbs');
@@ -23,7 +23,6 @@ function removeTempDb(dbPath: string): void {
 const OPERATOR_WALLET = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
 const POLYGON_USDC = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
 const ARBITRUM_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
-const ACROSS_SPOKE_POOL = '0xFD03AbCAdaF3F930fA4E37Eb2f6ea3A44a41b7F0';
 const MINED_SOURCE_SWAP_TX = '0xbeaa1d786b82b5639bc89f0357dd00fd4f6ef801385a30f2a0e916e2f6bc60c0';
 const MINED_APPROVAL_TX = '0x49247a7d4a59df80339c283406855d9ac6faa2e0ca1cc6cb61f19263e6b66c69';
 const MINED_BRIDGE_DEPOSIT_TX = '0x6cdc877e7a12b0cefb05c480d507115456fef3a339908cf67484aa65103c99c8';
@@ -37,15 +36,19 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
         destinationChainId: 'arbitrum',
         tokenIn: {
             address: '0x0000000000000000000000000000000000001010',
+            name: 'Polygon Ecosystem Token',
             symbol: 'POL',
             decimals: 18,
-            chainId: 'polygon'
+            chainId: 'polygon',
+            verificationTier: 'VERIFIED_CANONICAL'
         },
         tokenOut: {
             address: ARBITRUM_USDC,
+            name: 'USD Coin',
             symbol: 'USDC',
             decimals: 6,
-            chainId: 'arbitrum'
+            chainId: 'arbitrum',
+            verificationTier: 'VERIFIED_CANONICAL'
         },
         expectedAmountInRaw: '5000000000000000000',
         expectedAmountOutRaw: '542968',
@@ -61,9 +64,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: [],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-2-output-extract',
@@ -73,9 +76,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-1-source-swap'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-3-quote-refresh',
@@ -85,9 +88,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-2-output-extract'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-4-token-approval',
@@ -97,9 +100,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-3-quote-refresh'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-5-bridge-deposit',
@@ -109,9 +112,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-4-token-approval'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-6-relay-tracking',
@@ -121,9 +124,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'arbitrum',
                 numericChainId: 42161,
                 executionEnvironment: 'OFF_CHAIN',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-5-bridge-deposit'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             },
             {
                 id: 'step-7-dest-verify',
@@ -133,9 +136,9 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'arbitrum',
                 numericChainId: 42161,
                 executionEnvironment: 'EVM',
-                status: 'IDLE',
+                status: 'NOT_STARTED',
                 dependencies: ['step-6-relay-tracking'],
-                retryPolicy: { maxAttempts: 1, initialDelayMs: 1000, maxDelayMs: 2000, backoffFactor: 1.5 }
+                retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
             }
         ],
         currentStepIndex: 0,
@@ -172,38 +175,38 @@ function createMockAdapter(counts: {
                 }
             };
         },
-        fetchFreshBridgeQuote: async (minedAmountRaw: string) => {
+        fetchFreshBridgeQuote: async (_minedAmountRaw: string) => {
             counts.quoteCalls++;
             return {
                 calldata: '0xmock_across_deposit_calldata_fresh',
                 expectedOutput: '542968'
             };
         },
-        executeApproval: async (spender: string, amount: bigint) => {
+        executeApproval: async (_spender: string, _amount: bigint) => {
             counts.approvalCalls++;
             return {
                 hash: MINED_APPROVAL_TX,
                 receipt: { status: 1, blockNumber: 94206633 }
             };
         },
-        checkAllowance: async (spender: string) => {
+        checkAllowance: async (_spender: string) => {
             return 0n;
         },
-        executeBridgeDeposit: async (calldata: string) => {
+        executeBridgeDeposit: async (_calldata: string) => {
             counts.depositCalls++;
             return {
                 hash: MINED_BRIDGE_DEPOSIT_TX,
                 receipt: { status: 1, blockNumber: 94206635 }
             };
         },
-        pollAcrossRelay: async (depositTxHash: string) => {
+        pollAcrossRelay: async (_depositTxHash: string) => {
             counts.relayCalls++;
             return {
                 fillTxHash: MINED_DESTINATION_FILL_TX,
                 status: 'filled'
             };
         },
-        fetchDestinationReceipt: async (fillTxHash: string) => {
+        fetchDestinationReceipt: async (_fillTxHash: string) => {
             counts.verifyCalls++;
             return {
                 status: 1,

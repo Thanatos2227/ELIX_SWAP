@@ -3,8 +3,6 @@ import assert from 'node:assert';
 import {
   TokenIdentity,
   TokenStandard,
-  TokenVerificationState,
-  CapabilityLevel,
   NetworkFamily
 } from '@elis/types';
 import {
@@ -26,8 +24,7 @@ import {
   TokenRpcVerifier
 } from '@elis/tokens';
 import {
-  defaultAuthoritativeNetworkRegistry,
-  AuthoritativeRpcProviderRegistry
+  defaultAuthoritativeNetworkRegistry
 } from '@elis/chains';
 
 /**
@@ -1162,7 +1159,7 @@ describe('ELIS — PHASE 2 TASK 39: AUTHORITATIVE TOKEN REGISTRY & TOKEN IDENTIT
         const isCorrupt = prng.next() < 0.5;
 
         if (family === 'EVM') {
-          const hex = Array.from({ length: 40 }, () => prng.choice('0123456789abcdefABCDEF')).join('');
+          const hex = Array.from({ length: 40 }, () => prng.choice('0123456789abcdefABCDEF'.split(''))).join('');
           const addr = isCorrupt ? `0x${hex.slice(0, 38)}` : `0x${hex}`;
           if (isCorrupt) {
             assert.throws(() => normalizeTokenAddress('EVM', addr), InvalidTokenAddressError);
