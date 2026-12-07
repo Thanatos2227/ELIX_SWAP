@@ -129,6 +129,7 @@ describe('ELIS — MarketDataService Offline Resilience & Fallback Regression Su
 
     assert.ok(elapsed < 1000, `Expected bounded abort under 1000ms, took ${elapsed}ms`);
     assert.equal(svc.getOverallStatus(), 'OFFLINE');
+    assert.match(svc.getLastError() || '', /timed out|TimeoutError/i);
     assert.equal(svc.getCachedMarketData(ethToken.chainId, ethToken.address)!.priceUSD, null);
   });
 
@@ -179,5 +180,23 @@ describe('ELIS — MarketDataService Offline Resilience & Fallback Regression Su
     const ethData = svc.getCachedMarketData(ethToken.chainId, ethToken.address)!;
     assert.equal(ethData.priceUSD, null);
     assert.equal(ethData.isLive, false);
+  });
+
+  it('8. Hung provider ignoring AbortSignal settles cleanly via timeout lifecycle without stalling subsequent tests', async () => {
+    const svc = new MarketDataService({
+      fetchFn: (() => new Promise(() => {
+        // Intentionally ignore init.signal to verify deterministic timeout settlement & cleanup
+      })) as typeof fetch,
+      timeoutMs: 40
+    });
+
+    const start = Date.now();
+    await svc.fetchMarketData(testTokens, true);
+    const elapsed = Date.now() - start;
+
+    assert.ok(elapsed < 1000, `Expected bounded timeout under 1000ms, took ${elapsed}ms`);
+    assert.equal(svc.getOverallStatus(), 'OFFLINE');
+    assert.match(svc.getLastError() || '', /timed out|TimeoutError/i);
+    assert.equal(svc.getCachedMarketData(ethToken.chainId, ethToken.address)!.priceUSD, null);
   });
 });

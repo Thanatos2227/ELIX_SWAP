@@ -359,6 +359,39 @@ export class MarketDataService {
         });
         return this.inFlightPromise;
     }
+    private async fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+        const controller = new AbortController();
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        const createTimeoutError = () => new DOMException(`The operation timed out after ${this.timeoutMs}ms`, 'TimeoutError');
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+            onAbort = () => {
+                reject(controller.signal.reason || createTimeoutError());
+            };
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        timeoutId = setTimeout(() => {
+            controller.abort(createTimeoutError());
+        }, this.timeoutMs);
+        try {
+            const fetchPromise = Promise.resolve(
+                this.fetchFn(url, {
+                    ...init,
+                    signal: controller.signal
+                })
+            );
+            fetchPromise.catch(() => {});
+            return await Promise.race([fetchPromise, abortPromise]);
+        }
+        finally {
+            if (timeoutId !== undefined) {
+                clearTimeout(timeoutId);
+            }
+            if (onAbort) {
+                controller.signal.removeEventListener('abort', onAbort);
+            }
+        }
+    }
     private async executeFetchMultiTier(tokens: Token[]): Promise<Map<string, LiveMarketData>> {
         const idToTokensMap = new Map<string, Token[]>();
         const cgIdsSet = new Set<string>();
@@ -380,9 +413,8 @@ export class MarketDataService {
             }
             const idsParam = cgIdsArray.join(',');
             const url = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(idsParam)}&vs_currencies=usd&include_24hr_vol=true&include_24hr_change=true`;
-            const response = await this.fetchFn(url, {
-                headers: { Accept: 'application/json' },
-                signal: AbortSignal.timeout(this.timeoutMs)
+            const response = await this.fetchWithTimeout(url, {
+                headers: { Accept: 'application/json' }
             });
             if (!response.ok) {
                 throw new Error(`CoinGecko HTTP ${response.status}: ${response.statusText}`);
@@ -464,9 +496,7 @@ export class MarketDataService {
         }
     }
     private async executeFetchBinanceFallback(tokens: Token[]): Promise<void> {
-        const res = await this.fetchFn('https://api.binance.com/api/v3/ticker/24hr', {
-            signal: AbortSignal.timeout(this.timeoutMs)
-        });
+        const res = await this.fetchWithTimeout('https://api.binance.com/api/v3/ticker/24hr');
         if (!res.ok) {
             throw new Error(`Binance HTTP ${res.status}: ${res.statusText}`);
         }
