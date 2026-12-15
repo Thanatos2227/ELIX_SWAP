@@ -83,20 +83,24 @@ jobs:
       - name: Setup Approved Stable Foundry Toolchain
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.10.1
 
       - name: Verify Foundry & Compile with Pinned Solc 0.8.24
         run: |
+          set -euo pipefail
+          mkdir -p /tmp/ci-reports
           forge --version
           cast --version
           anvil --version
+          forge --version > /tmp/ci-reports/foundry-toolchain.txt
           cd contracts/evm
-          forge build --sizes --use 0.8.24
+          forge build --sizes --use 0.8.24 | tee /tmp/ci-reports/forge-build-sizes.txt
 
       - name: EVM Smart Contract Test Suite (Unit & Fuzz)
         run: |
+          set -euo pipefail
           cd contracts/evm
-          forge test -vvv
+          forge test -vvv | tee /tmp/ci-reports/forge-test-vvv.txt
 
       - name: Compiler-Generated Storage Layout Comparison vs e460633
         run: |
@@ -135,6 +139,16 @@ jobs:
 
       - name: Compiled ABI Canonical Selector Verification (Forge Artifacts)
         run: node scripts/verify-ci-abi-selectors.mjs --out-dir contracts/evm/out
+
+      - name: Upload Independent CI Foundry Certification Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elixswap-foundry-ci-evidence-${{ github.sha }}
+          retention-days: 30
+          path: |
+            /tmp/ci-reports/
+            contracts/evm/out/
 
       - name: Production Web Application Build Gate
         run: npm run build
