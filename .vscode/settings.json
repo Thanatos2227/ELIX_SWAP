@@ -9,5 +9,6 @@
   ],
   "solidity.remappingsWindows": [
     "forge-std/=contracts/evm/lib/forge-std/src/"
-  ]
+  ],
+  "typescript.tsdk": "node_modules\\typescript\\lib"
 }
