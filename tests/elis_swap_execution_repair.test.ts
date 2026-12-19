@@ -56,7 +56,8 @@ const NATIVE_BLAST_ETH: Token = {
     symbol: 'ETH',
     decimals: 18,
     chainId: 'blast',
-    isNative: true
+    isNative: true,
+    verificationTier: 'VERIFIED_CANONICAL'
 };
 const USDC_OP: Token = {
     address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85',

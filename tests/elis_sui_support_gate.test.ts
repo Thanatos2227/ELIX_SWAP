@@ -30,8 +30,8 @@ test('Sui is read-only until wallet and execution adapters are implemented', () 
     assert.equal(profile?.sameChainSwapCapability, 'UNSUPPORTED');
     assert.equal(profile?.crossChainSourceCapability, 'UNSUPPORTED');
     assert.equal(profile?.crossChainDestCapability, 'UNSUPPORTED');
-    assert.equal(authoritative?.dexRegistryReferences.length, 0);
-    assert.equal(authoritative?.bridgeRegistryReferences.length, 0);
+    assert.equal(authoritative?.dexRegistryReferences?.length, 0);
+    assert.equal(authoritative?.bridgeRegistryReferences?.length, 0);
     assert.equal(authoritative?.completenessStatus, 'PARTIAL');
 });
 

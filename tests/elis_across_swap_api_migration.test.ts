@@ -1,13 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { AcrossProvider, defaultAcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
-import { CrossChainAggregator, ElisRouter } from '../packages/routing/src';
+import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
+import { CrossChainAggregator } from '../packages/routing/src';
 import { defaultTokenService } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { ExecutionPlanBuilder, ExecutionCoordinator, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
-import { QuoteRequest, CrossChainQuote, Token, DEXQuote } from '../packages/types/src';
-import { ACROSS_SPOKE_POOL_ABI, ProviderUnavailableError, ExecutionUnavailableError, DestinationExecutionUnavailableError } from '../packages/contracts/src';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
+import { CrossChainQuote } from '../packages/types/src';
+import { ACROSS_SPOKE_POOL_ABI } from '../packages/contracts/src';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const RECIPIENT_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
@@ -457,6 +456,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -507,6 +507,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       tokenIn: usdcArb,
       tokenOut: usdcBase,
       amountInRaw: '1000000000',
+      slippageTolerancePercent: 0.5,
       userWalletAddress: USER_ADDR,
       recipientAddress: RECIPIENT_ADDR
     });
@@ -1338,10 +1339,10 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       assert.ok(plan);
       const approvalSteps = plan.steps.filter((s) => s.type === 'APPROVAL');
       assert.equal(approvalSteps.length, 1);
-      assert.equal(approvalSteps[0].targetAddress.toLowerCase(), tokenAddress.toLowerCase());
-      assert.equal(approvalSteps[0].approvalTarget?.toLowerCase(), SPOKE_POOL_ARB.toLowerCase());
-      assert.equal(approvalSteps[0].requiredAmountRaw, '1000000000');
-      assert.equal(approvalSteps[0].calldata, undefined);
+      assert.equal(approvalSteps[0]!.targetAddress!.toLowerCase(), tokenAddress.toLowerCase());
+      assert.equal(approvalSteps[0]!.approvalTarget?.toLowerCase(), SPOKE_POOL_ARB.toLowerCase());
+      assert.equal(approvalSteps[0]!.requiredAmountRaw, '1000000000');
+      assert.equal(approvalSteps[0]!.calldata, undefined);
       const sealed = sealPlan(plan);
       assert.ok(sealed.planHash, 'Sealed plan must have computed planHash');
       assert.ok(sealed.integrityHash, 'Sealed plan must have computed integrityHash');

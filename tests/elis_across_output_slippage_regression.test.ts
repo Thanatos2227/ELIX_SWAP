@@ -6,7 +6,7 @@ import { RouteNormalizer } from '../packages/routing/src/arbitration/routeNormal
 import { defaultTokenService } from '../packages/tokens/src';
 import { ExecutionPlanBuilder, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
 import { BroadcastAuthorizationGate } from '../packages/execution/src/security/broadcastAuthorizationGate';
-import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
+import { QuoteRequest } from '../packages/types/src';
 import { ACROSS_SPOKE_POOL_ABI } from '../packages/contracts/src';
 import { ethers } from 'ethers';
 
@@ -37,7 +37,7 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
 
   const createMockResponse = (dataOverrides: Record<string, any>) => {
     return (async (input: string | URL | Request) => {
-      const payload = {
+      const payload: Record<string, any> = {
         swapTx: {
           to: SPOKE_POOL_ARB,
           data: '0x7b9392320000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72',

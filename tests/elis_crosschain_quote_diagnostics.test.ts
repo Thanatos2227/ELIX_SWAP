@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, ElisRouter, validateCrossChainQuoteExecutability, CrossChainCapabilityMatrix, defaultQuoteDiagnosticLogger } from '../packages/routing/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { AggregateCrossChainQuoteError, QuoteExpiredError, InvalidQuoteAmountError, UnsupportedCrossChainRouteError, ACROSS_SPOKE_POOLS, ACROSS_SPOKE_POOL_ABI, DEBRIDGE_DLN_SOURCE, STARGATE_V2_ROUTERS } from '../packages/contracts/src';
-import { CrossChainQuote, QuoteRequest, Token } from '../packages/types/src';
+import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, validateCrossChainQuoteExecutability, CrossChainCapabilityMatrix, defaultQuoteDiagnosticLogger } from '../packages/routing/src';
+import { defaultTokenService } from '../packages/tokens/src';
+import { AggregateCrossChainQuoteError, ACROSS_SPOKE_POOLS, ACROSS_SPOKE_POOL_ABI, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
+import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
 const USER_ADDRESS = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const acrossInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 test('ELIS SWAP — Phase 0 / Task 6 Cross-Chain Quote Diagnostics & Normalization', async (t) => {
