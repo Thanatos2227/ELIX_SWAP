@@ -38,7 +38,7 @@ export class TokenService {
     public getToken(chainId: string, address: string): Token | undefined {
         const found = this.tokens.get(this.getTokenKey(chainId, address));
         if (found)
-            return found;
+            return found.enabled === false ? undefined : found;
         const auth = defaultAuthoritativeTokenRegistry.getTokenByAddress(chainId, 'ERC20', address);
         if (auth) {
             return {
@@ -109,17 +109,24 @@ export class TokenService {
         if (!this.chainTokenIndex.has(chain)) {
             throw new Error(`[TokenService] Unsupported network: ${params.chainId}`);
         }
-        const isEVM = params.address.startsWith('0x');
-        if (isEVM && params.address.length !== 42) {
+        const isEVM = /^0x[0-9a-fA-F]{40}$/.test(params.address);
+        if (chain === 'mode' && !isEVM) {
+            throw new Error(`[TokenService] Invalid Mode ERC-20 token address format`);
+        }
+        if (/^0x/i.test(params.address) && !isEVM) {
             throw new Error(`[TokenService] Invalid EVM token address format: ${params.address}`);
         }
+        if (!Number.isInteger(params.decimals) || params.decimals < 0 || params.decimals > 18) {
+            throw new Error(`[TokenService] Invalid token decimals: ${params.decimals}`);
+        }
+        const normalizedAddress = isEVM ? params.address.toLowerCase() : params.address;
         const importedToken: Token = {
-            address: params.address,
+            address: normalizedAddress,
             chainId: chain,
             name: params.name,
             symbol: params.symbol.toUpperCase(),
             decimals: params.decimals,
-            enabled: true,
+            enabled: false,
             verificationTier: 'UNVERIFIED',
             securityProfile: params.securityProfile || {
                 isHoneypot: false,

@@ -1,11 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
 import { RouteNormalizer } from '../packages/routing/src/arbitration/routeNormalizer';
 import { defaultTokenService } from '../packages/tokens/src';
 import { ExecutionPlanBuilder, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
 import { BroadcastAuthorizationGate } from '../packages/execution/src/security/broadcastAuthorizationGate';
-import { QuoteRequest } from '../packages/types/src';
+import { CrossChainQuote, QuoteRequest } from '../packages/types/src';
+import { ACROSS_SPOKE_POOL_ABI } from '../packages/contracts/src';
 import { ethers } from 'ethers';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
@@ -13,6 +15,7 @@ const RECIPIENT_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 const SPOKE_POOL_ARB = '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A';
 const MOCK_API_KEY = 'test_across_api_key_regression_12345';
 const MOCK_INTEGRATOR_ID = '0x0001';
+const acrossInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 
 describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Suite', () => {
   const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
@@ -33,7 +36,7 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
   });
 
   const createMockResponse = (dataOverrides: Record<string, any>) => {
-    return (async () => {
+    return (async (input: string | URL | Request) => {
       const payload = {
         swapTx: {
           to: SPOKE_POOL_ARB,
@@ -48,6 +51,33 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
         estimatedFillTimeSec: 20,
         ...dataOverrides
       };
+      const params = new URL(String(input)).searchParams;
+      const amount = params.get('amount');
+      const expectedOutput = payload.expectedOutputAmount ?? payload.outputAmount ?? payload.destinationAmount;
+      let outputAmount = expectedOutput === undefined ? undefined : String(expectedOutput);
+      if (outputAmount === undefined && amount) {
+        const fee = payload.totalRelayFee?.total ?? payload.fees?.total?.amount;
+        if (fee !== undefined && /^(0|[1-9][0-9]*)$/.test(String(fee))) {
+          outputAmount = (BigInt(amount) - BigInt(String(fee))).toString();
+        }
+      }
+      if (amount && outputAmount && /^(0|[1-9][0-9]*)$/.test(outputAmount) && BigInt(outputAmount) > 0n) {
+        const quoteTimestamp = Math.floor(Date.now() / 1000);
+        payload.swapTx.data = acrossInterface.encodeFunctionData('depositV3', [
+          params.get('depositor')!,
+          params.get('recipient')!,
+          params.get('inputToken')!,
+          params.get('outputToken')!,
+          amount,
+          outputAmount,
+          params.get('destinationChainId')!,
+          '0x0000000000000000000000000000000000000000',
+          quoteTimestamp,
+          quoteTimestamp + 600,
+          0,
+          '0x'
+        ]);
+      }
       return new Response(JSON.stringify(payload), {
         status: 200,
         headers: { 'Content-Type': 'application/json' }

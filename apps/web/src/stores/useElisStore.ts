@@ -79,6 +79,7 @@ export interface ElisState {
     walletAddress: string;
     connectedWalletName: string;
     walletBalances: Record<string, string>;
+    balanceErrors: Record<string, string>;
     isBalanceLoading: boolean;
     provider: BrowserProvider | null;
     signer: JsonRpcSigner | null;
@@ -251,6 +252,12 @@ export const resolveTokenBalance = (chainId: string, token: Token, walletBalance
     }
     return '0.00';
 };
+export const resolveTokenBalanceError = (chainId: string, token: Token, balanceErrors: Record<string, string>): string | undefined => {
+    if (!balanceErrors || !token)
+        return undefined;
+    const tokenKey = token.isNative ? 'native' : token.address.toLowerCase();
+    return balanceErrors[`${chainId.toLowerCase()}:${tokenKey}`];
+};
 export const useElisStore = create<ElisState>((set, get) => {
     executionSM.subscribe((status, steps) => {
         set({
@@ -281,6 +288,7 @@ export const useElisStore = create<ElisState>((set, get) => {
         walletAddress: '',
         connectedWalletName: '',
         walletBalances: {},
+        balanceErrors: {},
         isBalanceLoading: false,
         provider: null,
         signer: null,
@@ -602,6 +610,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                     chainId: connectedChainId,
                     isWrongNetwork,
                     walletBalances: {},
+                    balanceErrors: {},
                     walletError: null,
                     isWalletModalOpen: false,
                     ...(matchedChain ? {
@@ -650,7 +659,8 @@ export const useElisStore = create<ElisState>((set, get) => {
                         set({
                             walletAddress: newAddress,
                             signer: newSigner,
-                            walletBalances: {}
+                            walletBalances: {},
+                            balanceErrors: {}
                         });
                         await get().refreshBalance();
                         get().addNotification({
@@ -692,6 +702,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                             provider: newProvider,
                             signer: newSigner,
                             walletBalances: {},
+                            balanceErrors: {},
                             ...(chainMatch ? {
                                 sourceChain: chainMatch,
                                 destChain: newDest,
@@ -769,6 +780,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                 chainId: null,
                 isWrongNetwork: false,
                 walletBalances: {},
+                balanceErrors: {},
                 isBalanceLoading: false,
                 walletError: null
             });
@@ -832,11 +844,13 @@ export const useElisStore = create<ElisState>((set, get) => {
         refreshBalance: async () => {
             const { provider, walletAddress, sourceChain, isWalletConnected, chainId } = get();
             if (!isWalletConnected || !walletAddress) {
-                set({ walletBalances: {}, isBalanceLoading: false });
+                set({ walletBalances: {}, balanceErrors: {}, isBalanceLoading: false });
                 return;
             }
             set({ isBalanceLoading: true });
             const newBalances: Record<string, string> = { ...get().walletBalances };
+            const newBalanceErrors: Record<string, string> = {};
+            const chainTokens = defaultTokenService.getTokensForChain(sourceChain.id);
             try {
                 const chainProvider = getChainRpcProvider(sourceChain.id, chainId, provider);
                 const nativeToken = defaultTokenService.getNativeToken(sourceChain.id);
@@ -860,9 +874,9 @@ export const useElisStore = create<ElisState>((set, get) => {
                     }
                     catch (nativeErr) {
                         console.warn(`[useElisStore] Native balance fetch failed for ${sourceChain.id}:`, nativeErr);
+                        newBalanceErrors[`${sourceChain.id.toLowerCase()}:native`] = 'Balance unavailable; refresh to retry.';
                     }
                 }
-                const chainTokens = defaultTokenService.getTokensForChain(sourceChain.id);
                 const erc20Tokens = chainTokens.filter((t) => !t.isNative && t.address.startsWith('0x') && t.address.length === 42);
                 const erc20Abi = ['function balanceOf(address) view returns (uint256)'];
                 await Promise.allSettled(erc20Tokens.map(async (tok) => {
@@ -875,19 +889,24 @@ export const useElisStore = create<ElisState>((set, get) => {
                         newBalances[`${sourceChain.id}:${tok.address}`] = valStr;
                         newBalances[`${sourceChain.id}:${tok.address.toLowerCase()}`] = valStr;
                     }
-                    catch {
-                        newBalances[`${sourceChain.id}:${tok.address}`] = '0.00';
-                        newBalances[`${sourceChain.id}:${tok.address.toLowerCase()}`] = '0.00';
+                    catch (balanceErr) {
+                        console.warn(`[useElisStore] Token balance fetch failed for ${sourceChain.id}:${tok.address}:`, balanceErr);
+                        newBalanceErrors[`${sourceChain.id.toLowerCase()}:${tok.address.toLowerCase()}`] = 'Balance unavailable; refresh to retry.';
                     }
                 }));
                 set({
                     walletBalances: newBalances,
+                    balanceErrors: newBalanceErrors,
                     isBalanceLoading: false
                 });
             }
             catch (err) {
                 console.warn('[useElisStore] refreshBalance failed:', err);
-                set({ isBalanceLoading: false });
+                for (const token of chainTokens) {
+                    const tokenKey = token.isNative ? 'native' : token.address.toLowerCase();
+                    newBalanceErrors[`${sourceChain.id.toLowerCase()}:${tokenKey}`] = 'Balance unavailable; refresh to retry.';
+                }
+                set({ balanceErrors: newBalanceErrors, isBalanceLoading: false });
             }
         },
         switchNetwork: async (targetChainId: number) => {

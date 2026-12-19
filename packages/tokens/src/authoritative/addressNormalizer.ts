@@ -128,7 +128,17 @@ export function normalizeTokenAddress(family: NetworkFamily, address: string | u
             return trimmed;
         }
         case 'NEAR': {
+            if (/^[0-9a-f]{64}$/.test(trimmed)) {
+                return trimmed;
+            }
             if (trimmed.length < 2 || trimmed.length > 64) {
+                throw new InvalidTokenAddressError(`Invalid NEAR token address format: "${address}".`, family, address);
+            }
+            if (!/^[a-z0-9._-]+$/.test(trimmed) ||
+                trimmed.startsWith('.') || trimmed.endsWith('.') ||
+                trimmed.startsWith('-') || trimmed.endsWith('-') ||
+                trimmed.startsWith('_') || trimmed.endsWith('_') ||
+                trimmed.includes('..') || trimmed.includes('.-') || trimmed.includes('-.')) {
                 throw new InvalidTokenAddressError(`Invalid NEAR token address format: "${address}".`, family, address);
             }
             return trimmed;

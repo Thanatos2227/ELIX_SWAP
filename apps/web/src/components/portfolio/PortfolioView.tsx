@@ -1,25 +1,28 @@
 import React from 'react';
-import { useElisStore, resolveTokenBalance } from '../../stores/useElisStore';
+import { useElisStore, resolveTokenBalance, resolveTokenBalanceError } from '../../stores/useElisStore';
 import { formatAddress } from '../../utils/walletDetector';
 import { defaultTokenService } from '@elis/tokens';
 import { defaultChainRegistry } from '@elis/chains';
 import { TokenLogo } from '../common/TokenLogo';
 import { Wallet, ShieldCheck, Zap, RefreshCw, Loader2 } from 'lucide-react';
 export const PortfolioView: React.FC = () => {
-    const { walletAddress, isWalletConnected, walletBalances, isBalanceLoading, sourceChain, openWalletModal, setSourceChain, setTokenIn, setActiveTab, refreshBalance } = useElisStore();
+    const { walletAddress, isWalletConnected, walletBalances, balanceErrors, isBalanceLoading, sourceChain, openWalletModal, setSourceChain, setTokenIn, setActiveTab, refreshBalance } = useElisStore();
     const chainTokens = isWalletConnected
         ? defaultTokenService.getTokensForChain(sourceChain.id)
         : [];
     const userTokens = chainTokens.map((token) => {
         const balStr = resolveTokenBalance(sourceChain.id, token, walletBalances);
-        const balance = parseFloat(balStr) || 0;
+        const balanceError = resolveTokenBalanceError(sourceChain.id, token, balanceErrors);
+        const balance = balanceError ? 0 : parseFloat(balStr) || 0;
         return {
             token,
             balance,
             balanceStr: balStr,
+            balanceError,
             chainId: sourceChain.id
         };
     });
+    const hasBalanceErrors = userTokens.some((item) => item.balanceError);
     const totalValueUSD = userTokens.reduce((acc, item) => {
         return acc + (item.token.priceUSD ? item.balance * item.token.priceUSD : 0);
     }, 0);
@@ -40,7 +43,7 @@ export const PortfolioView: React.FC = () => {
           </div>
           <div className="flex items-baseline gap-2">
             <p className="text-3xl font-extrabold font-mono text-white">
-              ${isWalletConnected ? totalValueUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '0.00'}
+              {isWalletConnected ? (hasBalanceErrors ? 'Unavailable' : `$${totalValueUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`) : '$0.00'}
             </p>
             {isBalanceLoading && <Loader2 className="w-4 h-4 text-cyan-400 animate-spin"/>}
           </div>
@@ -134,7 +137,7 @@ export const PortfolioView: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 font-bold text-white text-sm">
-                        {isBalanceLoading && item.balanceStr === '0.00' ? (<span className="text-slate-500 flex items-center gap-1">
+                        {item.balanceError ? (<span className="text-amber-400" title={item.balanceError}>Unavailable</span>) : isBalanceLoading && item.balanceStr === '0.00' ? (<span className="text-slate-500 flex items-center gap-1">
                             <Loader2 className="w-3 h-3 animate-spin text-cyan-400"/>
                             Loading...
                           </span>) : (<span>
@@ -147,7 +150,7 @@ export const PortfolioView: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 font-bold text-cyan-300 text-sm">
-                        ${valueUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {item.balanceError ? '—' : `$${valueUSD.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                       </td>
 
                       <td className="py-3.5 px-4 text-right">

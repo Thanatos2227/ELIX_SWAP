@@ -335,8 +335,12 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         nativeAsset: { symbol: 'CELO', name: 'Celo', decimals: 18, address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE' },
         onboardingState: 'CONFIGURED',
         overallCapabilityLevel: 'CONFIGURED',
-        finality: { model: 'INSTANT_FINALITY', reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 5, safeFinalityTimeSec: 5 },
-        gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 90000, typicalBridgeGasUnits: 140000 }
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
+        finality: { model: 'OPTIMISTIC', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 1, safeFinalityTimeSec: 20, description: 'OP Stack sequencer soft confirmation; L1 settlement is a separate finality stage.' },
+        gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 90000, typicalBridgeGasUnits: 140000 },
+        notes: 'Read and wallet support is configured; swap and bridge adapters are not registered.'
     }),
     gnosis: createProfile({
         networkId: 'gnosis',
@@ -413,6 +417,9 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         nativeAsset: { symbol: 'OKB', name: 'OKB', decimals: 18, address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE' },
         onboardingState: 'CONFIGURED',
         overallCapabilityLevel: 'CONFIGURED',
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
         finality: { model: 'CONFIRMATION_BASED', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 3, safeFinalityTimeSec: 60 },
         gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 135000, typicalBridgeGasUnits: 170000 }
     }),
@@ -465,6 +472,9 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         nativeAsset: { symbol: 'ETH', name: 'Ether', decimals: 18, address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE' },
         onboardingState: 'CONFIGURED',
         overallCapabilityLevel: 'CONFIGURED',
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
         finality: { model: 'OPTIMISTIC', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 40 },
         gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 120000, typicalBridgeGasUnits: 160000 }
     }),
@@ -643,6 +653,13 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         nativeAsset: { symbol: 'SUI', name: 'Sui', decimals: 9, address: '0x2::sui::SUI' },
         onboardingState: 'CONFIGURED',
         overallCapabilityLevel: 'CONFIGURED',
+        readCapability: 'CONFIGURED',
+        preflightCapability: 'UNSUPPORTED',
+        txConstructionCapability: 'UNSUPPORTED',
+        signingCapability: 'UNSUPPORTED',
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
         finality: { model: 'INSTANT_FINALITY', reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 0.4, safeFinalityTimeSec: 1, description: 'Mysticeti / Narwhal consensus checkpoint' },
         gas: { modelType: 'CHAIN_SPECIFIC', supportsEIP1559: false, baseFeeUnit: 'MIST', typicalSwapGasUnits: 2000, typicalBridgeGasUnits: 4000 },
         supportedTokenStandards: ['Move Object']
@@ -682,6 +699,13 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         nativeAsset: { symbol: 'OSMO', name: 'Osmosis', decimals: 6, address: 'uosmo' },
         onboardingState: 'CONFIGURED',
         overallCapabilityLevel: 'CONFIGURED',
+        readCapability: 'CONFIGURED',
+        preflightCapability: 'UNSUPPORTED',
+        txConstructionCapability: 'UNSUPPORTED',
+        signingCapability: 'UNSUPPORTED',
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
         finality: { model: 'INSTANT_FINALITY', reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 6, safeFinalityTimeSec: 6 },
         gas: { modelType: 'CHAIN_SPECIFIC', supportsEIP1559: false, baseFeeUnit: 'uosmo', typicalSwapGasUnits: 120000, typicalBridgeGasUnits: 160000 },
         supportedTokenStandards: ['Cosmos Bank Coin', 'IBC Voucher']

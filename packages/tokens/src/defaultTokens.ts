@@ -808,10 +808,8 @@ const TOKEN_CONFIG: Token[] = [
         name: 'Uniswap',
         symbol: 'UNI',
         decimals: 18,
-        priceUSD: 6.198,
-        change24hUSD: -8.01,
-        volume24hUSD: 53654995,
-        verificationTier: 'VERIFIED_CANONICAL',
+        enabled: false,
+        verificationTier: 'UNVERIFIED',
         logoURI: 'https://assets.coingecko.com/coins/images/12504/small/uniswap-uni.png'
     },
     {
@@ -820,10 +818,8 @@ const TOKEN_CONFIG: Token[] = [
         name: 'USD Coin',
         symbol: 'USDC',
         decimals: 6,
-        priceUSD: 1,
-        change24hUSD: 0.01,
-        volume24hUSD: 3077491461,
-        verificationTier: 'VERIFIED_CANONICAL',
+        enabled: false,
+        verificationTier: 'UNVERIFIED',
         logoURI: 'https://assets.coingecko.com/coins/images/6319/small/USD_Coin_icon.png'
     },
     {
@@ -832,10 +828,8 @@ const TOKEN_CONFIG: Token[] = [
         name: 'Tether USD',
         symbol: 'USDT',
         decimals: 6,
-        priceUSD: 1,
-        change24hUSD: 0.01,
-        volume24hUSD: 1500000000,
-        verificationTier: 'VERIFIED_CANONICAL',
+        enabled: false,
+        verificationTier: 'UNVERIFIED',
         logoURI: 'https://assets.coingecko.com/coins/images/325/small/Tether.png'
     },
     {
@@ -844,10 +838,8 @@ const TOKEN_CONFIG: Token[] = [
         name: 'Wrapped BTC',
         symbol: 'WBTC',
         decimals: 8,
-        priceUSD: 78247.22,
-        change24hUSD: -0.28,
-        volume24hUSD: 1113291568,
-        verificationTier: 'VERIFIED_CANONICAL',
+        enabled: false,
+        verificationTier: 'UNVERIFIED',
         logoURI: 'https://assets.coingecko.com/coins/images/7598/small/wrapped_bitcoin_wbtc.png'
     },
     {
@@ -1297,7 +1289,8 @@ const TOKEN_CONFIG: Token[] = [
         priceUSD: 78247.22,
         change24hUSD: 4.12,
         volume24hUSD: 95000000,
-        verificationTier: 'VERIFIED_CANONICAL',
+        enabled: false,
+        verificationTier: 'UNVERIFIED',
         logoURI: '/tokens/btcb.png'
     },
     {
@@ -1658,25 +1651,17 @@ const TOKEN_CONFIG: Token[] = [
     {
         address: '0x765DE816845861e75A25fCA122bb6898B8B1282a',
         chainId: 'celo',
-        name: 'Celo Dollar',
-        symbol: 'cUSD',
+        name: 'Mento Dollar',
+        symbol: 'USDm',
         decimals: 18,
-        priceUSD: 1,
-        change24hUSD: 0.01,
-        volume24hUSD: 626,
-        verificationTier: 'VERIFIED_CANONICAL',
-        logoURI: 'https://assets.coingecko.com/coins/images/11090/small/InjXBNx9_400x400.jpg'
+        verificationTier: 'VERIFIED_CANONICAL'
     },
     {
         address: '0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73',
         chainId: 'celo',
-        name: 'Celo Euro',
-        symbol: 'cEUR',
+        name: 'Mento Euro',
+        symbol: 'EURm',
         decimals: 18,
-        logoURI: '/tokens/ceur.png',
-        priceUSD: 1.08,
-        change24hUSD: -0.15,
-        volume24hUSD: 45000000,
         verificationTier: 'VERIFIED_CANONICAL'
     },
     {
@@ -1927,7 +1912,7 @@ const TOKEN_CONFIG: Token[] = [
         logoURI: 'https://assets.coingecko.com/coins/images/28205/small/Sei_Logo_-_Transparent.png'
     },
     {
-        address: '0x0000000000000000000000000000000000000002',
+        address: '0x2::sui::SUI',
         chainId: 'sui',
         name: 'Sui',
         symbol: 'SUI',
@@ -1938,18 +1923,6 @@ const TOKEN_CONFIG: Token[] = [
         volume24hUSD: 65970470,
         verificationTier: 'VERIFIED_CANONICAL',
         logoURI: 'https://assets.coingecko.com/coins/images/26375/small/sui-ocean-square.png'
-    },
-    {
-        address: '0x5d4b302506645c37ff133b98c4b50a5aeC4f9e63',
-        chainId: 'sui',
-        name: 'USD Coin',
-        symbol: 'USDC',
-        decimals: 6,
-        priceUSD: 1,
-        change24hUSD: 0.01,
-        volume24hUSD: 3077491461,
-        verificationTier: 'VERIFIED_CANONICAL',
-        logoURI: 'https://assets.coingecko.com/coins/images/6319/small/USD_Coin_icon.png'
     },
     {
         address: '0x1::aptos_coin::AptosCoin',
@@ -1967,10 +1940,10 @@ const TOKEN_CONFIG: Token[] = [
     {
         address: 'wrap.near',
         chainId: 'near',
-        name: 'NEAR Protocol',
-        symbol: 'NEAR',
+        name: 'Wrapped NEAR',
+        symbol: 'wNEAR',
         decimals: 24,
-        isNative: true,
+        isNative: false,
         priceUSD: 2.482,
         change24hUSD: 7.4,
         volume24hUSD: 111587440,

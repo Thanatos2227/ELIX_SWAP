@@ -21,7 +21,9 @@ import {
   AuthoritativeTokenRegistry,
   defaultAuthoritativeTokenRegistry,
   ELIS_CANONICAL_TOKENS,
-  TokenRpcVerifier
+  TokenRpcVerifier,
+  defaultTokenService,
+  DEFAULT_TOKENS
 } from '@elis/tokens';
 import {
   defaultAuthoritativeNetworkRegistry
@@ -49,6 +51,37 @@ class DeterministicPRNG {
 }
 
 describe('ELIS — PHASE 2 TASK 39: AUTHORITATIVE TOKEN REGISTRY & TOKEN IDENTITY CERTIFICATION', () => {
+  describe('Unichain unverified-token fail-closed regression', () => {
+    it('retains the four registry entries but disables trading and unverified market data', () => {
+      const entries = DEFAULT_TOKENS.filter(
+        (token) => token.chainId === 'unichain' && !token.isNative
+      );
+
+      assert.equal(entries.length, 4);
+      for (const token of entries) {
+        assert.equal(token.enabled, false);
+        assert.equal(token.verificationTier, 'UNVERIFIED');
+        assert.equal(token.priceUSD, undefined);
+        assert.equal(token.change24hUSD, undefined);
+        assert.equal(token.volume24hUSD, undefined);
+        assert.equal(defaultTokenService.getToken('unichain', token.address), undefined);
+      }
+      assert.equal(defaultTokenService.getTokensForChain('unichain').length, 1);
+    });
+  });
+
+  describe('Avalanche disabled-token fail-closed regression', () => {
+    it('does not expose the unverified BTC.b deployment through token lookup or chain listings', () => {
+      const btcBAddress = '0x152b9d0FdC40C096757F570A51E494ba4b945398';
+
+      assert.strictEqual(defaultTokenService.getToken('avalanche', btcBAddress), undefined);
+      assert.ok(
+        !defaultTokenService.getTokensForChain('avalanche').some(
+          (token) => token.address.toLowerCase() === btcBAddress.toLowerCase()
+        )
+      );
+    });
+  });
 
   // ==========================================================================
   // SUITE 1: Authoritative Token Registration & Canonical Seeding
@@ -591,6 +624,14 @@ describe('ELIS — PHASE 2 TASK 39: AUTHORITATIVE TOKEN REGISTRY & TOKEN IDENTIT
     it('12.5 Address normalizer correctly differentiates EVM and Solana validation', () => {
       assert.doesNotThrow(() => normalizeTokenAddress('SOLANA', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'));
       assert.throws(() => normalizeTokenAddress('EVM', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'), InvalidTokenAddressError);
+    });
+
+    it('12.6 NEAR account normalizer accepts valid named and implicit accounts only', () => {
+      assert.strictEqual(normalizeTokenAddress('NEAR', 'wrap.near'), 'wrap.near');
+      assert.strictEqual(normalizeTokenAddress('NEAR', 'a'.repeat(64)), 'a'.repeat(64));
+      assert.throws(() => normalizeTokenAddress('NEAR', '.'), InvalidTokenAddressError);
+      assert.throws(() => normalizeTokenAddress('NEAR', 'a..b.near'), InvalidTokenAddressError);
+      assert.throws(() => normalizeTokenAddress('NEAR', 'A'.repeat(64)), InvalidTokenAddressError);
     });
   });
 
