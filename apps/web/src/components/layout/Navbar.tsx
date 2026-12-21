@@ -24,8 +24,8 @@ export const Navbar: React.FC = () => {
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
 
         <div onClick={() => setActiveTab('TRADE')} className="flex items-center gap-2.5 sm:gap-3 cursor-pointer group select-none shrink-0">
-          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl gradient-brand flex items-center justify-center shadow-glow-cyan">
-            <Zap className="w-5 h-5 sm:w-6 sm:h-6 text-slate-950 fill-slate-950 transform group-hover:scale-110 transition-transform"/>
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0">
+            <img src="/elix-logo.png" alt="ElixSwap Logo" className="w-full h-full object-contain transform group-hover:scale-110 transition-transform"/>
           </div>
           <div>
             <div className="flex items-center gap-1.5">

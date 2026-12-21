@@ -110,7 +110,13 @@ export const SwapCard: React.FC = () => {
             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shadow-glow-emerald'
             : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'}`} title="Toggle between Gasless Intent (UniswapX RFQ) and Instant AMM">
             <Sparkles className="w-3 h-3"/>
-            {executionMode === 'GASLESS_INTENT' ? '⚡ Gasless (UniswapX)' : '⚡ Instant AMM'}
+            {executionMode === 'GASLESS_INTENT' ? (<span className="inline-flex items-center gap-1">
+                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
+                Gasless (UniswapX)
+              </span>) : (<span className="inline-flex items-center gap-1">
+                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
+                Instant AMM
+              </span>)}
           </button>
         </div>
 
