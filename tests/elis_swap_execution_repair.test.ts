@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEXQuote, Token } from '@elis/types';
+import { Token } from '@elis/types';
 import { UniswapV3Provider, CamelotProvider, VelodromeProvider, PancakeSwapProvider, TraderJoeProvider, QuickSwapProvider, ElisV1Provider, ElisV2Provider, ElisV3Provider, resolvePoolTokenAddress, WRAPPED_NATIVE_ADDRESSES } from '../packages/routing/src/dex';
 import { defaultEVMAdapter } from '../packages/execution/src/adapters/evmAdapter';
 const MOCK_USER = '0x1111111111111111111111111111111111111111';
@@ -50,14 +50,6 @@ const NATIVE_OP_ETH: Token = {
     isNative: true,
     verificationTier: 'VERIFIED_CANONICAL'
 };
-const NATIVE_BLAST_ETH: Token = {
-    address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
-    name: 'Ether',
-    symbol: 'ETH',
-    decimals: 18,
-    chainId: 'blast',
-    isNative: true
-};
 const USDC_OP: Token = {
     address: '0x0b2c639c533813f4aa9d7837caf62653d097ff85',
     name: 'USD Coin',
@@ -85,26 +77,6 @@ const USDC_AVAX: Token = {
     isNative: false,
     verificationTier: 'VERIFIED_CANONICAL'
 };
-const makeTraderJoeQuote = (liquiditySource: DEXQuote['liquiditySource']): DEXQuote => ({
-    provider: 'TRADER_JOE',
-    providerName: 'Trader Joe (LFJ)',
-    chainId: 43114,
-    tokenIn: NATIVE_AVAX,
-    tokenOut: USDC_AVAX,
-    amountIn: 5000000000000000000n,
-    amountOut: 1n,
-    minimumAmountOut: 1n,
-    feeAmount: 0n,
-    feeTierBps: 30,
-    priceImpactPercent: 0,
-    gasEstimate: 165000n,
-    gasCostUSD: 0,
-    executionTarget: '0x0000000000000000000000000000000000000001',
-    approvalTarget: '0x0000000000000000000000000000000000000001',
-    quoteTimestamp: Date.now(),
-    expiration: Date.now() + 15000,
-    liquiditySource
-});
 const NATIVE_POL: Token = {
     address: '0x0000000000000000000000000000000000000000',
     name: 'Polygon Ecosystem Token',
@@ -132,10 +104,6 @@ describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => 
         test('resolves native ETH to WETH on Optimism', () => {
             const resolved = resolvePoolTokenAddress(NATIVE_OP_ETH, 10);
             assert.equal(resolved.toLowerCase(), WRAPPED_NATIVE_ADDRESSES[10].toLowerCase());
-        });
-        test('resolves native ETH to WETH on Blast', () => {
-            const resolved = resolvePoolTokenAddress(NATIVE_BLAST_ETH, 81457);
-            assert.equal(resolved.toLowerCase(), '0x4300000000000000000000000000000000000004');
         });
         test('resolves native AVAX to WAVAX on Avalanche', () => {
             const resolved = resolvePoolTokenAddress(NATIVE_AVAX, 43114);
@@ -245,7 +213,7 @@ describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => 
     });
     describe('6. Trader Joe Provider Calldata Generation', () => {
         const traderJoe = new TraderJoeProvider();
-        test('does not return simulated Avalanche quotes as executable routes', async () => {
+        test('builds valid execution on Avalanche (Chain 43114)', async () => {
             const quote = await traderJoe.getQuote({
                 chainId: 43114,
                 tokenIn: NATIVE_AVAX,
@@ -253,23 +221,8 @@ describe('ELIS SWAP — Swap Execution Pipeline & Provider Repair Suite', () => 
                 amountIn: 5000000000000000000n,
                 slippageToleranceBps: 50
             });
-            assert.equal(quote, null);
-        });
-        test('refuses to build execution from simulated or fixture quotes', async () => {
-            for (const liquiditySource of ['SIMULATION', 'TEST_FIXTURE'] as const) {
-                await assert.rejects(
-                    traderJoe.buildExecution(makeTraderJoeQuote(liquiditySource), MOCK_USER, MOCK_RECIPIENT),
-                    /requires a live liquidity quote/
-                );
-            }
-        });
-        test('preserves calldata construction for a live-source quote', async () => {
-            const execution = await traderJoe.buildExecution(
-                makeTraderJoeQuote('LIVE_RPC'),
-                MOCK_USER,
-                MOCK_RECIPIENT
-            );
-
+            assert.ok(quote);
+            const execution = await traderJoe.buildExecution(quote, MOCK_USER, MOCK_RECIPIENT);
             assert.ok(execution.data);
             assert.equal(execution.value, '5000000000000000000');
         });

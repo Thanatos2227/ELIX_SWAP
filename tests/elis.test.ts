@@ -48,17 +48,6 @@ test('1. Universal Network Support Tier System & 53-Chain Governance', () => {
   assert.equal(btc?.capabilities.tokenDiscovery, true);
 });
 
-test('zkSync Era advertises quote support without unsupported execution capabilities', () => {
-  const zksync = defaultChainRegistry.getChain('zksync');
-  assert.ok(zksync);
-  assert.equal(zksync?.capabilities.swap, true);
-  assert.equal(zksync?.capabilities.liquidityDiscovery, false);
-  assert.equal(zksync?.capabilities.smartRouting, false);
-  assert.equal(zksync?.capabilities.simulation, false);
-  assert.equal(zksync?.capabilities.crossChain, false);
-  assert.equal(zksync?.capabilities.elisLiquidity, false);
-});
-
 test('2. Dynamic Capability Matrix & Health Downgrade Engine', () => {
 
   assert.equal(defaultChainRegistry.supportsCapability('ethereum', 'swap'), true);

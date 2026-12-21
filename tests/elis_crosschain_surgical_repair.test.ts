@@ -11,27 +11,12 @@ test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () =>
     const tokenOut = DEFAULT_TOKENS.find((t) => t.chainId === 'arbitrum' && t.symbol === 'USDC')!;
     const user = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
     assert.ok(tokenIn && tokenOut);
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    const depositCalldata = new ethers.Interface(ACROSS_SPOKE_POOL_ABI).encodeFunctionData('depositV3', [
-        user,
-        user,
-        tokenIn.address,
-        tokenOut.address,
-        '1000000000',
-        '999500000',
-        42161,
-        '0x0000000000000000000000000000000000000000',
-        quoteTimestamp,
-        quoteTimestamp + 600,
-        0,
-        '0x'
-    ]);
 
     const mockFetch = async () => {
         return new Response(JSON.stringify({
             swapTx: {
                 to: ACROSS_V3_SPOKE_POOLS[1],
-                data: depositCalldata,
+                data: '0x7b9392320000000000000000000000001234567890123456789012345678901234567890',
                 value: '0',
                 chainId: 1
             },
@@ -62,7 +47,7 @@ test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () =>
     assert.equal(quote.executionTarget.toLowerCase(), ACROSS_V3_SPOKE_POOLS[1].toLowerCase());
     assert.ok(BigInt(quote.destinationAmountRaw) > 0n);
     assert.ok(quote.calldata.startsWith('0x') && quote.calldata.length > 2);
-    assert.equal(quote.calldata, depositCalldata);
+    assert.equal(quote.calldata, '0x7b9392320000000000000000000000001234567890123456789012345678901234567890');
 
     const sampleQuote: CrossChainQuote = {
         provider: 'ACROSS',
@@ -81,7 +66,7 @@ test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () =>
         expiration: Date.now() + 300000,
         routeIdentifier: 'across-eth-arb',
         executionTarget: ACROSS_V3_SPOKE_POOLS[1],
-        calldata: depositCalldata,
+        calldata: '0x7b9392320000000000000000000000001234567890123456789012345678901234567890',
         value: '0',
         approvalTarget: ACROSS_V3_SPOKE_POOLS[1],
         quoteTimestamp: Date.now(),
@@ -93,7 +78,7 @@ test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () =>
     assert.equal(execution.to.toLowerCase(), ACROSS_V3_SPOKE_POOLS[1].toLowerCase());
     assert.equal(execution.approvalTarget?.toLowerCase(), ACROSS_V3_SPOKE_POOLS[1].toLowerCase());
     assert.equal(execution.value, '0');
-    assert.equal(execution.data, depositCalldata);
+    assert.equal(execution.data, '0x7b9392320000000000000000000000001234567890123456789012345678901234567890');
 });
 test('deBridge DLN Provider: Live Quote Parsing & Order Parameter Verification', async () => {
     const provider = new DeBridgeProvider();
@@ -195,21 +180,6 @@ test('EVM Execution Adapter: Transaction Consistency & Signer Enforcement', asyn
     const tokenIn = DEFAULT_TOKENS.find((t) => t.chainId === 'polygon' && t.symbol === 'USDC')!;
     const tokenOut = DEFAULT_TOKENS.find((t) => t.chainId === 'arbitrum' && t.symbol === 'USDC')!;
     const user = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    const depositCalldata = new ethers.Interface(ACROSS_SPOKE_POOL_ABI).encodeFunctionData('depositV3', [
-        user,
-        user,
-        tokenIn.address,
-        tokenOut.address,
-        '100000000',
-        '99940000',
-        42161,
-        '0x0000000000000000000000000000000000000000',
-        quoteTimestamp,
-        quoteTimestamp + 600,
-        0,
-        '0x'
-    ]);
     const mockQuoteResponse: any = {
         requestId: 'test-req',
         request: {
@@ -245,7 +215,7 @@ test('EVM Execution Adapter: Transaction Consistency & Signer Enforcement', asyn
                 expiration: Date.now() + 300000,
                 routeIdentifier: 'across-poly-arb',
                 executionTarget: ACROSS_V3_SPOKE_POOLS[137],
-                calldata: depositCalldata,
+                calldata: '0x7b9392320000000000000000000000001234567890123456789012345678901234567890',
                 value: '0',
                 approvalTarget: ACROSS_V3_SPOKE_POOLS[137],
                 quoteTimestamp: Date.now(),

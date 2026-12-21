@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useElisStore, resolveTokenLivePrice, resolveTokenBalance, resolveTokenBalanceError } from '../../stores/useElisStore';
+import { useElisStore, resolveTokenLivePrice, resolveTokenBalance } from '../../stores/useElisStore';
 import { TokenLogo } from '../common/TokenLogo';
 import { ArrowDownUp, RefreshCw, ShieldAlert, ShieldCheck, ChevronDown, Sparkles, ArrowRight, Wallet } from 'lucide-react';
 import { validateAndSanitizeAmount, truncateToThreeDecimals, MAX_SWAP_AMOUNT_NUM } from '../../utils/amountValidation';
@@ -15,7 +15,7 @@ const formatRateValue = (rate: number): string => {
     return rate.toExponential(4);
 };
 export const SwapCard: React.FC = () => {
-    const { sourceChain, destChain, tokenIn, tokenOut, amountIn, setAmountIn, switchTokens, openTokenPicker, openChainPicker, quote, quoteError, isQuoteLoading, fetchQuote, fetchMarketData, openConfirmSheet, isWalletConnected, walletBalances, balanceErrors, isBalanceLoading, openWalletModal, chainId, switchNetwork, marketData, lastMarketUpdate, executionMode, setExecutionMode, orderType, setOrderType, limitPrice, setLimitPrice, slippageTolerancePercent, slippagePreset, isExecutingTrade } = useElisStore();
+    const { sourceChain, destChain, tokenIn, tokenOut, amountIn, setAmountIn, switchTokens, openTokenPicker, openChainPicker, quote, quoteError, isQuoteLoading, fetchQuote, fetchMarketData, openConfirmSheet, isWalletConnected, walletBalances, isBalanceLoading, openWalletModal, chainId, switchNetwork, marketData, lastMarketUpdate, executionMode, setExecutionMode, orderType, setOrderType, limitPrice, setLimitPrice, slippageTolerancePercent, slippagePreset, isExecutingTrade } = useElisStore();
     const [refreshTimer, setRefreshTimer] = useState<number>(10);
     useEffect(() => {
         fetchMarketData();
@@ -58,14 +58,9 @@ export const SwapCard: React.FC = () => {
     const tokenInBalanceStr = isWalletConnected
         ? resolveTokenBalance(sourceChain.id, tokenIn, walletBalances)
         : '0.00';
-    const tokenInBalanceError = isWalletConnected
-        ? resolveTokenBalanceError(sourceChain.id, tokenIn, balanceErrors)
-        : undefined;
     const tokenInBalanceNum = parseFloat(tokenInBalanceStr) || 0;
-    const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && !tokenInBalanceError && tokenInBalanceNum > 0 && numAmountIn > tokenInBalanceNum;
+    const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && tokenInBalanceNum > 0 && numAmountIn > tokenInBalanceNum;
     const handlePercentage = (pct: number) => {
-        if (tokenInBalanceError)
-            return;
         if (tokenInBalanceNum <= 0) {
             setAmountIn('0.0');
             return;
@@ -170,15 +165,15 @@ export const SwapCard: React.FC = () => {
               You Pay
             </span>
             <div className="flex items-center gap-1.5 text-xs text-slate-400">
-              <span>Bal: {tokenInBalanceError ? 'Unavailable' : tokenInBalanceStr} {tokenIn.symbol}</span>
+              <span>Bal: {tokenInBalanceStr} {tokenIn.symbol}</span>
               <div className="flex gap-1 ml-1">
-                <button onClick={() => handlePercentage(0.25)} disabled={!!tokenInBalanceError || isBalanceLoading} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 transition-colors disabled:opacity-40">
+                <button onClick={() => handlePercentage(0.25)} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 transition-colors">
                   25%
                 </button>
-                <button onClick={() => handlePercentage(0.5)} disabled={!!tokenInBalanceError || isBalanceLoading} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 transition-colors disabled:opacity-40">
+                <button onClick={() => handlePercentage(0.5)} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-slate-300 transition-colors">
                   50%
                 </button>
-                <button onClick={() => handlePercentage(1)} disabled={!!tokenInBalanceError || isBalanceLoading} className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-[10px] font-semibold text-cyan-300 transition-colors disabled:opacity-40">
+                <button onClick={() => handlePercentage(1)} className="px-1.5 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-[10px] font-semibold text-cyan-300 transition-colors">
                   MAX
                 </button>
               </div>
@@ -382,8 +377,6 @@ export const SwapCard: React.FC = () => {
           </button>) : isNetworkMismatch ? (<button onClick={() => switchNetwork(sourceChain.chainId!)} className="w-full py-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-base tracking-wide shadow-lg transition-all flex items-center justify-center gap-2">
             <ShieldAlert className="w-5 h-5"/>
             Switch Network to {sourceChain.shortName}
-          </button>) : isWalletConnected && tokenInBalanceError ? (<button disabled className="w-full py-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-            {isBalanceLoading ? 'Checking balance...' : 'Balance Unavailable - Refresh and retry'}
           </button>) : hasInputError ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-amber-500/40 text-amber-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
             <ShieldAlert className="w-5 h-5 text-amber-400"/>
             {inputErrorMessage || 'Invalid Amount'}

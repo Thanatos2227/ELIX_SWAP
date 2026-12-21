@@ -5,7 +5,6 @@ export * from './dex';
 export * from './bridgeAggregator';
 export * from './crosschain/types';
 export * from './crosschain/providers/acrossProvider';
-export * from './crosschain/providers/acrossExecutionValidator';
 export * from './crosschain/providers/stargateProvider';
 export * from './crosschain/providers/debridgeProvider';
 export * from './crosschain/crossChainAggregator';

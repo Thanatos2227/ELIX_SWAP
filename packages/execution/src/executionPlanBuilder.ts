@@ -1,7 +1,7 @@
 import { sha256, toUtf8Bytes } from 'ethers';
 import { ExecutionPlan, ExecutionPlanStep, ExecutionPlanDiagnostic, SwapRoute, QuoteRequest, ExecutionStepType, NormalizedRoute } from '@elis/types';
 import { defaultChainRegistry, defaultNetworkCapabilityRegistry } from '@elis/chains';
-import { isNativeToken, isValidAcrossDeposit } from '@elis/routing';
+import { isNativeToken } from '@elis/routing';
 import { ZERO_ADDRESS, validateTokenAddress, validateEvmAddress, validateRecipientAddress, ExecutionPlanValidationError, DuplicateStepIdError, PlanMissingDependencyError, PlanDependencyCycleError, InvalidExecutionTargetError, InvalidCalldataError, AmountMismatchError, TokenMismatchError, ChainMismatchError, CompositePlanValidationError, PlanIntegrityBreachError, ExecutionPlanMutationError } from '@elis/contracts';
 export { PlanIntegrityBreachError, ExecutionPlanMutationError };
 export interface PlanBuilderOptions {
@@ -389,44 +389,6 @@ export class ExecutionPlanBuilder {
         const destChain = defaultChainRegistry.getChain(request.destinationChainId);
         const isCrossChain = request.sourceChainId !== request.destinationChainId;
         const ccQuote = route.crossChainQuote;
-        if (ccQuote?.provider === 'ACROSS') {
-            const bridgeInputToken = ccQuote.sourceConnectorToken || ccQuote.sourceToken;
-            const bridgeOutputToken = ccQuote.destConnectorToken || ccQuote.destinationToken;
-            const sourceIsNative = isNativeToken(bridgeInputToken.address) || Boolean(bridgeInputToken.isNative);
-            const expectedInputToken = sourceIsNative
-                ? (bridgeInputToken.wrappedAddress || (sourceChain?.nativeCurrency as any)?.wrappedAddress || bridgeInputToken.address)
-                : bridgeInputToken.address;
-            const outputIsNative = isNativeToken(bridgeOutputToken.address) || Boolean(bridgeOutputToken.isNative);
-            const expectedOutputToken = outputIsNative
-                ? (bridgeOutputToken.wrappedAddress || (destChain?.nativeCurrency as any)?.wrappedAddress || bridgeOutputToken.address)
-                : bridgeOutputToken.address;
-            const validation = {
-                sourceChainId: sourceChain?.chainId || 0,
-                destinationChainId: destChain?.chainId || 0,
-                target: route.execution?.to || ccQuote.executionTarget,
-                approvalTarget: route.execution?.approvalTarget || ccQuote.approvalTarget,
-                calldata: route.execution?.data || ccQuote.calldata,
-                value: route.execution?.value || ccQuote.value,
-                depositor: options?.userAddress || request.userWalletAddress || '',
-                recipient: options?.recipientAddress || request.recipientAddress || request.userWalletAddress || '',
-                inputToken: expectedInputToken,
-                outputToken: expectedOutputToken,
-                inputAmountRaw: ccQuote.sourceAmountRaw,
-                expectedOutputAmountRaw: ccQuote.destinationAmountRaw,
-                minimumOutputAmountRaw: ccQuote.minDestinationAmountRaw,
-                sourceIsNative
-            };
-            if (
-                sourceChain?.chainId === undefined ||
-                destChain?.chainId === undefined ||
-                Boolean(ccQuote.approvalTxns?.length) ||
-                !isValidAcrossDeposit(validation)
-            ) {
-                throw new ExecutionPlanValidationError(
-                    'Across quote is not bound to the canonical SpokePool, bounded approval, and requested deposit parameters.'
-                );
-            }
-        }
         const diagnostics: ExecutionPlanDiagnostic[] = [
             ...(route.diagnostics || []),
             ...(route.crossChainQuote?.diagnostics || [])

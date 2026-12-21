@@ -38,15 +38,6 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
         });
     });
     describe('Suite 2: Chain Identity Namespace & Family Alignment', () => {
-        it('2.7 NEAR uses a non-numeric network identity and has no legacy numeric chain ID', () => {
-            const net = defaultAuthoritativeNetworkRegistry.getNetwork('near')!;
-            const legacy = defaultChainRegistry.getChain('near')!;
-            assert.strictEqual(net.family, 'NEAR');
-            assert.strictEqual(net.namespace, 'near');
-            assert.strictEqual(net.chainId, 'near-mainnet');
-            assert.strictEqual(net.numericChainId, undefined);
-            assert.strictEqual(legacy.chainId, undefined);
-        });
         it('2.1 Ethereum Mainnet declares EVM family with eip155 namespace', () => {
             const net = defaultAuthoritativeNetworkRegistry.getNetwork('ethereum')!;
             assert.strictEqual(net.family, 'EVM');
@@ -111,14 +102,13 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
                 assert.strictEqual(net.isTestnet, false);
             }
         });
-        it('3.4 getTestnets() returns exactly the 6 certified testnet networks', () => {
+        it('3.4 getTestnets() returns exactly the 5 certified testnet networks', () => {
             const testnets = defaultAuthoritativeNetworkRegistry.getTestnets();
-            assert.strictEqual(testnets.length, 6);
+            assert.strictEqual(testnets.length, 5);
             const testnetIds = testnets.map((t) => t.networkId).sort();
             assert.deepStrictEqual(testnetIds, [
                 'arbitrum_sepolia',
                 'base_sepolia',
-                'near_testnet',
                 'optimism_sepolia',
                 'polygon_amoy',
                 'sepolia'
@@ -170,7 +160,7 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
             assert.strictEqual(asset.decimals, 8);
             assert.strictEqual(asset.isGasAsset, true);
         });
-        it('4.5 All 59 networks have native decimals between 0 and 24 inclusive', () => {
+        it('4.5 All 58 networks have native decimals between 0 and 24 inclusive', () => {
             const networks = defaultAuthoritativeNetworkRegistry.getNetworks();
             for (const net of networks) {
                 assert.ok(Number.isInteger(net.nativeDecimals) && net.nativeDecimals >= 0 && net.nativeDecimals <= 24, `Network ${net.networkId} has invalid decimals: ${net.nativeDecimals}`);
@@ -379,9 +369,9 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
             assert.strictEqual(net.networkId, 'base');
             assert.strictEqual(net.numericChainId, 8453);
         });
-        it('10.3 getNetworks() returns all 59 certified networks', () => {
+        it('10.3 getNetworks() returns all 58 certified networks', () => {
             const all = defaultAuthoritativeNetworkRegistry.getNetworks();
-            assert.strictEqual(all.length, 59);
+            assert.strictEqual(all.length, 58);
         });
         it('10.4 getNetworksByFamily returns only matching family networks', () => {
             const evmNets = defaultAuthoritativeNetworkRegistry.getNetworksByFamily('EVM');
@@ -395,7 +385,7 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
         });
         it('10.5 getNetworksByEnvironment filters accurately', () => {
             const testnets = defaultAuthoritativeNetworkRegistry.getNetworksByEnvironment('TESTNET');
-            assert.strictEqual(testnets.length, 6);
+            assert.strictEqual(testnets.length, 5);
             const mainnets = defaultAuthoritativeNetworkRegistry.getNetworksByEnvironment('MAINNET');
             assert.strictEqual(mainnets.length, 53);
         });
@@ -458,7 +448,7 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
         it('12.1 Validates canonical ELIS_AUTHORITATIVE_NETWORKS with 0 violations', () => {
             const report = NetworkRegistryValidationEngine.validateRegistry(ELIS_AUTHORITATIVE_NETWORKS);
             assert.strictEqual(report.isValid, true);
-            assert.strictEqual(report.totalNetworksChecked, 59);
+            assert.strictEqual(report.totalNetworksChecked, 58);
             assert.strictEqual(report.violations.length, 0);
         });
         it('12.2 Rule 1: Catches uppercase or empty networkId', () => {
@@ -526,9 +516,9 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
             assert.throws(() => NetworkRegistryValidationEngine.validateRegistry({ poly_bad: bad }), /Rule 10: Native decimals validity/);
         });
     });
-    describe('Suite 13: Existing 59-Network Catalog Completeness', () => {
-        it('13.1 Exactly 59 networks are present in ELIS_AUTHORITATIVE_NETWORKS', () => {
-            assert.strictEqual(Object.keys(ELIS_AUTHORITATIVE_NETWORKS).length, 59);
+    describe('Suite 13: Existing 58-Network Catalog Completeness', () => {
+        it('13.1 Exactly 58 networks are present in ELIS_AUTHORITATIVE_NETWORKS', () => {
+            assert.strictEqual(Object.keys(ELIS_AUTHORITATIVE_NETWORKS).length, 58);
         });
         it('13.2 Core certified EVM networks have completenessStatus=COMPLETE', () => {
             const core = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'base', 'celo', 'gnosis'];

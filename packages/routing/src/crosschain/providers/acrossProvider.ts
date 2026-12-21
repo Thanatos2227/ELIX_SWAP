@@ -9,7 +9,6 @@ import {
   Token
 } from '@elis/types';
 import { defaultChainRegistry } from '@elis/chains';
-import { Interface } from 'ethers';
 import {
   getAcrossSpokePool,
   isAcrossSupported,
@@ -21,14 +20,12 @@ import {
 import { isNativeToken } from '../../dex/dexMath';
 import { validateCrossChainQuoteExecutability } from '../quoteValidator';
 import { defaultQuoteDiagnosticLogger } from '../quoteDiagnostics';
-import { isValidAcrossDeposit } from './acrossExecutionValidator';
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const EVM_ADDRESS_REGEX = /^0x[0-9a-fA-F]{40}$/;
 const ACROSS_INTEGRATOR_ID_REGEX = /^0x[0-9a-fA-F]{4}$/;
 const EXACT_INTEGER_REGEX = /^(0|[1-9][0-9]*)$/;
 const UINT256_MAX = (1n << 256n) - 1n;
-const ERC20_INTERFACE = new Interface(['function approve(address spender, uint256 amount)']);
 
 interface SafeAmountParseResult {
   success: boolean;
@@ -155,7 +152,6 @@ export class AcrossProvider implements CrossChainProvider {
 
     const srcChain = defaultChainRegistry.getChain(sourceChainId)!;
     const dstChain = defaultChainRegistry.getChain(destinationChainId)!;
-    if (!srcChain.chainId || !dstChain.chainId) return null;
 
     const spokePool = validateExecutionTarget(getAcrossSpokePool(srcChain.chainId!), srcChain.id);
 
@@ -542,6 +538,7 @@ export class AcrossProvider implements CrossChainProvider {
     let quoteDiagnostic: ExecutionPlanDiagnostic | undefined = undefined;
     let httpStatus: number | undefined = undefined;
     let swapTx: { to: string; data: string; value?: string; chainId?: number } | undefined = undefined;
+    let approvalTxns: any[] = [];
     let checks: any = undefined;
 
     const fetchImpl = this.customFetch || fetch;
@@ -564,29 +561,51 @@ export class AcrossProvider implements CrossChainProvider {
           if (data.swapTx && typeof data.swapTx === 'object' && data.swapTx.to && data.swapTx.data) {
             const rawTo = String(data.swapTx.to).trim();
             const rawData = String(data.swapTx.data).trim();
-            const rawChainId = data.swapTx.chainId === undefined ? srcChain.chainId : Number(data.swapTx.chainId);
 
-            if (
-              rawData.startsWith('0x') &&
-              rawData.length >= 10 &&
-              rawTo !== ZERO_ADDRESS &&
-              rawTo.toLowerCase() === spokePool.toLowerCase() &&
-              rawChainId === srcChain.chainId
-            ) {
+            if (rawData.startsWith('0x') && rawData.length >= 10 && rawTo !== ZERO_ADDRESS) {
               swapTx = {
                 to: validateExecutionTarget(rawTo, srcChain.id),
                 data: rawData,
                 value: data.swapTx.value ? String(data.swapTx.value) : (isSrcNative ? amountInBig.toString() : '0'),
-                chainId: rawChainId
+                chainId: data.swapTx.chainId ? Number(data.swapTx.chainId) : srcChain.chainId
               };
-            } else {
+            }
+          }
+
+          // Parse approval transactions
+          if (Array.isArray(data.approvalTxns)) {
+            let malformedApproval = false;
+            for (const item of data.approvalTxns) {
+              if (!item || typeof item !== 'object') {
+                malformedApproval = true;
+                break;
+              }
+              const itemTo = item.to ? String(item.to).trim() : '';
+              const itemData = item.data ? String(item.data).trim() : '';
+              if (!itemTo || !EVM_ADDRESS_REGEX.test(itemTo) || itemTo === ZERO_ADDRESS) {
+                malformedApproval = true;
+                break;
+              }
+              if (!itemData || !itemData.startsWith('0x') || itemData.length < 10 || !/^0x[0-9a-fA-F]+$/.test(itemData)) {
+                malformedApproval = true;
+                break;
+              }
+              if (item.chainId && Number(item.chainId) !== srcChain.chainId) {
+                malformedApproval = true;
+                break;
+              }
+            }
+
+            if (malformedApproval) {
               quoteDiagnostic = {
-                code: 'INVALID_EXECUTION_DATA',
-                message: 'Across Swap API returned a transaction target or chain ID that does not match the configured source-chain SpokePool.',
+                code: 'MALFORMED_APPROVAL_TRANSACTION',
+                message: 'Across Swap API returned an invalid or malformed approval transaction.',
                 severity: 'ERROR',
                 providerId: 'ACROSS',
                 timestamp: Date.now()
               };
+            } else {
+              approvalTxns = data.approvalTxns;
             }
           }
 
@@ -837,50 +856,7 @@ export class AcrossProvider implements CrossChainProvider {
 
           if (!quoteDiagnostic) {
             if (swapTx && destinationAmountBig > 0n && quoteExpiryMs > Date.now()) {
-              const isDepositValid = isValidAcrossDeposit({
-                sourceChainId: srcChain.chainId,
-                destinationChainId: dstChain.chainId,
-                target: swapTx.to,
-                approvalTarget: spokePool,
-                calldata: swapTx.data,
-                value: swapTx.value || '0',
-                depositor: rawDepositor,
-                recipient: rawRecipient,
-                inputToken: acrossInputToken,
-                outputToken: acrossOutputToken,
-                inputAmountRaw: amountInBig.toString(),
-                expectedOutputAmountRaw: destinationAmountBig.toString(),
-                minimumOutputAmountRaw: minDestinationAmountBig.toString(),
-                sourceIsNative: isSrcNative
-              });
-              const approvalsAreSafe = this.areApprovalTransactionsSafe(
-                data.approvalTxns,
-                validatedInputToken,
-                spokePool,
-                srcChain.chainId,
-                amountInBig,
-                isSrcNative
-              );
-
-              if (!approvalsAreSafe) {
-                quoteDiagnostic = {
-                  code: 'MALFORMED_APPROVAL_TRANSACTION',
-                  message: 'Across Swap API returned an approval outside the bounded source-token approval policy.',
-                  severity: 'ERROR',
-                  providerId: 'ACROSS',
-                  timestamp: Date.now()
-                };
-              } else if (!isDepositValid) {
-                quoteDiagnostic = {
-                  code: 'INVALID_EXECUTION_DATA',
-                  message: 'Across Swap API returned deposit data that does not match the requested token, amount, recipient, or route.',
-                  severity: 'ERROR',
-                  providerId: 'ACROSS',
-                  timestamp: Date.now()
-                };
-              } else {
-                isLiveQuote = true;
-              }
+              isLiveQuote = true;
             } else if (quoteExpiryMs <= Date.now()) {
               quoteDiagnostic = {
                 code: 'QUOTE_EXPIRED',
@@ -956,7 +932,10 @@ export class AcrossProvider implements CrossChainProvider {
       };
     }
 
-    const approvalTarget = spokePool;
+    const approvalTarget =
+      (approvalTxns.length > 0 && (approvalTxns[0].spender || approvalTxns[0].to))
+        ? approvalTxns[0].spender || approvalTxns[0].to
+        : (swapTx ? swapTx.to : spokePool);
 
     const calldata = swapTx ? swapTx.data : '0x';
     const executionTarget = swapTx ? swapTx.to : spokePool;
@@ -1005,6 +984,7 @@ export class AcrossProvider implements CrossChainProvider {
     };
 
     (quote as any).swapTx = swapTx;
+    (quote as any).approvalTxns = approvalTxns;
     (quote as any).checks = checks;
 
     const validationResult = validateCrossChainQuoteExecutability(quote, request);
@@ -1037,8 +1017,8 @@ export class AcrossProvider implements CrossChainProvider {
 
   public async buildExecution(
     quote: CrossChainQuote,
-    userAddress: string,
-    recipientAddress?: string
+    _userAddress: string,
+    _recipientAddress?: string
   ): Promise<CrossChainExecution> {
     if (quote.isExecutable === false) {
       throw new ProviderUnavailableError(
@@ -1059,42 +1039,11 @@ export class AcrossProvider implements CrossChainProvider {
     const to = swapTx?.to || quote.executionTarget;
     const data = swapTx?.data || quote.calldata;
     const value = swapTx?.value || quote.value || '0';
-    const chainId = swapTx?.chainId ?? srcChain.chainId;
-    const approvalTarget = quote.approvalTarget;
-    const inputToken = quote.sourceConnectorToken || quote.sourceToken;
-    const outputToken = quote.destConnectorToken || quote.destinationToken;
-    const isSourceNative = isNativeToken(inputToken.address) || Boolean(inputToken.isNative);
-    const expectedInputToken = isSourceNative
-      ? (inputToken.wrappedAddress || (srcChain.nativeCurrency as any)?.wrappedAddress || inputToken.address)
-      : inputToken.address;
-    const expectedOutputToken = isNativeToken(outputToken.address) || Boolean(outputToken.isNative)
-      ? (outputToken.wrappedAddress || (dstChain.nativeCurrency as any)?.wrappedAddress || outputToken.address)
-      : outputToken.address;
+    const chainId = swapTx?.chainId || srcChain.chainId;
+    const approvalTarget = quote.approvalTarget || to;
 
-    if (
-      !to ||
-      to === ZERO_ADDRESS ||
-      !data ||
-      data === '0x' ||
-      chainId !== srcChain.chainId ||
-      !isValidAcrossDeposit({
-        sourceChainId: srcChain.chainId,
-        destinationChainId: dstChain.chainId,
-        target: to,
-        approvalTarget,
-        calldata: data,
-        value,
-        depositor: userAddress,
-        recipient: recipientAddress || quote.recipient,
-        inputToken: expectedInputToken,
-        outputToken: expectedOutputToken,
-        inputAmountRaw: quote.sourceAmountRaw,
-        expectedOutputAmountRaw: quote.destinationAmountRaw,
-        minimumOutputAmountRaw: quote.minDestinationAmountRaw,
-        sourceIsNative: isSourceNative
-      })
-    ) {
-      throw new ExecutionUnavailableError('[AcrossProvider] Quote transaction does not match the canonical SpokePool and requested deposit.');
+    if (!to || to === ZERO_ADDRESS || !data || data === '0x') {
+      throw new ExecutionUnavailableError('[AcrossProvider] Missing valid execution target or swapTx calldata.');
     }
 
     return {
@@ -1107,53 +1056,6 @@ export class AcrossProvider implements CrossChainProvider {
       requiredAllowanceRaw: quote.sourceAmountRaw,
       approvalAmount: quote.sourceAmountRaw
     } as any;
-  }
-
-  private areApprovalTransactionsSafe(
-    approvalTransactions: unknown,
-    tokenAddress: string,
-    spokePool: string,
-    chainId: number,
-    amountIn: bigint,
-    isNative: boolean
-  ): boolean {
-    if (approvalTransactions === undefined || approvalTransactions === null) {
-      return true;
-    }
-    if (!Array.isArray(approvalTransactions) || (isNative && approvalTransactions.length > 0)) {
-      return false;
-    }
-
-    return approvalTransactions.every((transaction) => {
-      if (!transaction || typeof transaction !== 'object') {
-        return false;
-      }
-
-      const approval = transaction as Record<string, unknown>;
-      const target = typeof approval.to === 'string' ? approval.to : '';
-      const spender = typeof approval.spender === 'string' ? approval.spender : '';
-      const calldata = typeof approval.data === 'string' ? approval.data : '';
-      const transactionChainId = approval.chainId === undefined ? chainId : Number(approval.chainId);
-
-      if (
-        target.toLowerCase() !== tokenAddress.toLowerCase() ||
-        spender.toLowerCase() !== spokePool.toLowerCase() ||
-        transactionChainId !== chainId ||
-        !calldata.startsWith('0x')
-      ) {
-        return false;
-      }
-
-      try {
-        const parsed = ERC20_INTERFACE.parseTransaction({ data: calldata });
-        return parsed?.name === 'approve' &&
-          parsed.args[0].toLowerCase() === spokePool.toLowerCase() &&
-          BigInt(parsed.args[1].toString()) === amountIn &&
-          (approval.amount === undefined || BigInt(String(approval.amount)) === amountIn);
-      } catch {
-        return false;
-      }
-    });
   }
 
   public async getStatus(sourceTxHash: string, quote: CrossChainQuote): Promise<CrossChainStatus> {

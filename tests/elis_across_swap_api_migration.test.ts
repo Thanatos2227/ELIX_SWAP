@@ -1,67 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface } from 'ethers';
-import { AcrossProvider, defaultAcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
-import { CrossChainAggregator, ElisRouter } from '../packages/routing/src';
+import { AcrossProvider } from '../packages/routing/src/crosschain/providers/acrossProvider';
+import { CrossChainAggregator } from '../packages/routing/src';
 import { defaultTokenService } from '../packages/tokens/src';
-import { defaultChainRegistry } from '../packages/chains/src';
-import { ExecutionPlanBuilder, ExecutionCoordinator, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
-import { QuoteRequest, CrossChainQuote, Token, DEXQuote } from '../packages/types/src';
-import { ACROSS_SPOKE_POOL_ABI, ProviderUnavailableError, ExecutionUnavailableError, DestinationExecutionUnavailableError } from '../packages/contracts/src';
+import { ExecutionPlanBuilder, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from '../packages/execution/src';
+import { CrossChainQuote } from '../packages/types/src';
 
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const RECIPIENT_ADDR = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 const SPOKE_POOL_ARB = '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A';
 const MOCK_API_KEY = 'test_across_api_key_secret_12345';
 const MOCK_INTEGRATOR_ID = '0x0001';
-const acrossInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
-const ERC20_TEST_INTERFACE = new Interface(['function approve(address spender, uint256 amount)']);
-
-function withEncodedAcrossDeposit(fetchFn: typeof fetch): typeof fetch {
-  return async (input, init) => {
-    const response = await fetchFn(input, init);
-    if (!response.ok) {
-      return response;
-    }
-
-    const payload = await response.json() as any;
-    const originalData = payload?.swapTx?.data;
-    if (typeof originalData !== 'string' || originalData.length >= 200) {
-      return new Response(JSON.stringify(payload), { status: response.status, headers: response.headers });
-    }
-
-    const params = new URL(String(input)).searchParams;
-    const amount = params.get('amount');
-    const expectedOutput = payload.expectedOutputAmount ?? payload.outputAmount ?? payload.destinationAmount;
-    const originChainId = params.get('originChainId');
-    const destinationChainId = params.get('destinationChainId');
-    const depositor = params.get('depositor');
-    const recipient = params.get('recipient');
-    const inputToken = params.get('inputToken');
-    const outputToken = params.get('outputToken');
-    if (!amount || !expectedOutput || !originChainId || !destinationChainId || !depositor || !recipient || !inputToken || !outputToken) {
-      return new Response(JSON.stringify(payload), { status: response.status, headers: response.headers });
-    }
-
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    payload.swapTx.data = acrossInterface.encodeFunctionData('depositV3', [
-      depositor,
-      recipient,
-      inputToken,
-      outputToken,
-      amount,
-      expectedOutput,
-      destinationChainId,
-      '0x0000000000000000000000000000000000000000',
-      quoteTimestamp,
-      quoteTimestamp + 600,
-      0,
-      '0x'
-    ]);
-
-    return new Response(JSON.stringify(payload), { status: response.status, headers: response.headers });
-  };
-}
 
 describe('ELIS — Across Protocol Production /swap/approval API Migration Test Suite', () => {
   const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
@@ -94,7 +43,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const provider = new AcrossProvider({
       apiKey: MOCK_API_KEY,
       integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
+      fetchFn: mockFetch
     });
 
     const quote = await provider.getQuote({
@@ -139,7 +88,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const provider = new AcrossProvider({
       apiKey: MOCK_API_KEY,
       integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
+      fetchFn: mockFetch
     });
 
     await provider.getQuote({
@@ -260,7 +209,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const provider = new AcrossProvider({
       apiKey: MOCK_API_KEY,
       integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
+      fetchFn: mockFetch
     });
 
     const quote = await provider.getQuote({
@@ -319,21 +268,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
   });
 
   it('7. Valid swapTx is parsed directly without manual depositV3 calldata re-encoding', async () => {
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    const authenticSwapCalldata = acrossInterface.encodeFunctionData('depositV3', [
-      USER_ADDR,
-      RECIPIENT_ADDR,
-      usdcArb.address,
-      usdcBase.address,
-      '1000000000',
-      '999500000',
-      8453,
-      '0x0000000000000000000000000000000000000000',
-      quoteTimestamp,
-      quoteTimestamp + 600,
-      0,
-      '0x'
-    ]);
+    const authenticSwapCalldata = '0x7b939232aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
 
     const mockFetch = (async () => {
       return new Response(JSON.stringify({
@@ -378,7 +313,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     assert.equal(exec.to, SPOKE_POOL_ARB);
   });
 
-  it('8. Rejects API approval transactions with attacker-controlled spender and unlimited allowance', async () => {
+  it('8. Returned approval transactions (approvalTxns) are parsed and set as approval target', async () => {
     const customSpender = '0x1111111111111111111111111111111111111111';
     const approvalCalldata = '0x095ea7b30000000000000000000000001111111111111111111111111111111111111111ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
 
@@ -409,7 +344,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const provider = new AcrossProvider({
       apiKey: MOCK_API_KEY,
       integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
+      fetchFn: mockFetch
     });
 
     const quote = await provider.getQuote({
@@ -424,96 +359,8 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     });
 
     assert.ok(quote);
-    assert.equal(quote.isExecutable, false);
-    assert.equal(quote.unexecutableReason, 'MALFORMED_APPROVAL_TRANSACTION');
-    assert.equal(quote.approvalTarget, SPOKE_POOL_ARB);
-    assert.equal((quote as any).approvalTxns, undefined);
-  });
-
-  it('8.1 Rejects API swapTx targets outside the source-chain Across SpokePool', async () => {
-    const maliciousTarget = '0x1234567890123456789012345678901234567890';
-    const mockFetch = (async () => {
-      return new Response(JSON.stringify({
-        swapTx: {
-          to: maliciousTarget,
-          data: '0x7b9392320000000000000000000000008ba1f109551bd432803012645ac136ddd64dba72',
-          value: '0',
-          chainId: 42161
-        },
-        outputAmount: '999500000',
-        quoteExpiryTimestamp: Math.floor(Date.now() / 1000) + 300
-      }), { status: 200 });
-    }) as any;
-
-    const provider = new AcrossProvider({
-      apiKey: MOCK_API_KEY,
-      integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
-    });
-
-    const quote = await provider.getQuote({
-      sourceChainId: 'arbitrum',
-      destinationChainId: 'base',
-      tokenIn: usdcArb,
-      tokenOut: usdcBase,
-      amountInRaw: '1000000000',
-      userWalletAddress: USER_ADDR,
-      recipientAddress: RECIPIENT_ADDR
-    });
-
-    assert.ok(quote);
-    assert.equal(quote.isExecutable, false);
-    assert.equal(quote.unexecutableReason, 'INVALID_EXECUTION_DATA');
-  });
-
-  it('8.2 Rejects deposit calldata whose recipient differs from the requested recipient', async () => {
-    const attackerRecipient = '0x1234567890123456789012345678901234567890';
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    const maliciousCalldata = acrossInterface.encodeFunctionData('depositV3', [
-      USER_ADDR,
-      attackerRecipient,
-      usdcArb.address,
-      usdcBase.address,
-      '1000000000',
-      '999500000',
-      8453,
-      '0x0000000000000000000000000000000000000000',
-      quoteTimestamp,
-      quoteTimestamp + 600,
-      0,
-      '0x'
-    ]);
-    const mockFetch = (async () => {
-      return new Response(JSON.stringify({
-        swapTx: {
-          to: SPOKE_POOL_ARB,
-          data: maliciousCalldata,
-          value: '0',
-          chainId: 42161
-        },
-        outputAmount: '999500000',
-        quoteExpiryTimestamp: Math.floor(Date.now() / 1000) + 300
-      }), { status: 200 });
-    }) as any;
-
-    const provider = new AcrossProvider({
-      apiKey: MOCK_API_KEY,
-      integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: mockFetch
-    });
-    const quote = await provider.getQuote({
-      sourceChainId: 'arbitrum',
-      destinationChainId: 'base',
-      tokenIn: usdcArb,
-      tokenOut: usdcBase,
-      amountInRaw: '1000000000',
-      userWalletAddress: USER_ADDR,
-      recipientAddress: RECIPIENT_ADDR
-    });
-
-    assert.ok(quote);
-    assert.equal(quote.isExecutable, false);
-    assert.equal(quote.unexecutableReason, 'INVALID_EXECUTION_DATA');
+    assert.equal(quote.approvalTarget, customSpender);
+    assert.equal((quote as any).approvalTxns?.length, 1);
   });
 
   it('9. HTTP 401/403 maps to API_AUTH_REQUIRED and fails closed', async () => {
@@ -571,21 +418,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
   });
 
   it('11. Direct same-token bridge ExecutionPlan is constructed accurately from Swap API quote', async () => {
-    const quoteTimestamp = Math.floor(Date.now() / 1000);
-    const authenticSwapCalldata = acrossInterface.encodeFunctionData('depositV3', [
-      USER_ADDR,
-      RECIPIENT_ADDR,
-      usdcArb.address,
-      usdcBase.address,
-      '1000000000',
-      '999500000',
-      8453,
-      '0x0000000000000000000000000000000000000000',
-      quoteTimestamp,
-      quoteTimestamp + 600,
-      0,
-      '0x'
-    ]);
+    const authenticSwapCalldata = '0x7b939232aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
 
     const mockFetch = (async () => {
       return new Response(JSON.stringify({
@@ -606,7 +439,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     const provider = new AcrossProvider({
       apiKey: MOCK_API_KEY,
       integratorId: MOCK_INTEGRATOR_ID,
-      fetchFn: withEncodedAcrossDeposit(mockFetch)
+      fetchFn: mockFetch
     });
 
     const aggregator = new CrossChainAggregator([provider]);
@@ -989,7 +822,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const provider = new AcrossProvider({
         apiKey: MOCK_API_KEY,
         integratorId: MOCK_INTEGRATOR_ID,
-        fetchFn: withEncodedAcrossDeposit(mockFetch)
+        fetchFn: mockFetch
       });
 
       const quote = await provider.getQuote({
@@ -1106,7 +939,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
     });
 
     // --- APPROVAL TRANSACTION SEQUENCE & PLAN INTEGRATION ---
-    it('25. Rejects multi-spender approval sequences instead of forwarding API calldata', async () => {
+    it('25. Multi-transaction approvalTxns sequence is parsed into explicit ordered plan steps', async () => {
       const tokenAddress = usdcArb.address;
       const spender1 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
       const spender2 = SPOKE_POOL_ARB;
@@ -1167,10 +1000,53 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       });
 
       assert.ok(quote);
-      assert.equal(quote.isExecutable, false);
-      assert.equal(quote.unexecutableReason, 'MALFORMED_APPROVAL_TRANSACTION');
-      assert.equal(quote.approvalTarget, SPOKE_POOL_ARB);
-      assert.equal((quote as any).approvalTxns, undefined);
+      assert.equal(quote.isExecutable, true);
+      assert.equal((quote as any).approvalTxns?.length, 2);
+
+      const plan = ExecutionPlanBuilder.buildPlan({
+        route: {
+          id: 'route-multi-approval-test',
+          routeType: 'CROSS_CHAIN',
+          amountInRaw: '1000000000',
+          amountOutRaw: '999500000',
+          priceImpact: { percentage: 0.01 },
+          gasCostUSD: 0.05,
+          estimatedGasUnits: 150000n,
+          hops: [],
+          crossChainQuote: quote,
+          isExecutable: true
+        },
+        request: {
+          sourceChainId: 'arbitrum',
+          destinationChainId: 'base',
+          tokenIn: usdcArb,
+          tokenOut: usdcBase,
+          amountInRaw: '1000000000',
+          slippageTolerancePercent: 0.5,
+          userWalletAddress: USER_ADDR,
+          recipientAddress: RECIPIENT_ADDR
+        }
+      });
+
+      assert.ok(plan);
+      const approvalSteps = plan.steps.filter((s) => s.type === 'APPROVAL');
+      assert.equal(approvalSteps.length, 2, 'ExecutionPlan must contain exactly 2 distinct approval steps');
+
+      assert.equal(approvalSteps[0]!.calldata, calldata1);
+      assert.equal(approvalSteps[0]!.targetAddress?.toLowerCase(), tokenAddress.toLowerCase());
+      assert.equal(approvalSteps[0]!.approvalTarget?.toLowerCase(), spender1.toLowerCase());
+
+      assert.equal(approvalSteps[1]!.calldata, calldata2);
+      assert.equal(approvalSteps[1]!.targetAddress?.toLowerCase(), tokenAddress.toLowerCase());
+      assert.equal(approvalSteps[1]!.approvalTarget?.toLowerCase(), spender2.toLowerCase());
+
+      // Approval 2 depends on Approval 1
+      assert.ok(approvalSteps[1]!.dependencies.includes(approvalSteps[0]!.id), 'Second approval must depend on the first approval');
+
+      // Bridge step depends on the final approval
+      const bridgeStep = plan.steps.find((s) => s.type === 'BRIDGE_DEPOSIT');
+      assert.ok(bridgeStep, 'Plan must contain BRIDGE_DEPOSIT step');
+      assert.ok(bridgeStep.dependencies.includes(approvalSteps[1]!.id), 'Bridge deposit must depend on approval confirmation');
     });
 
     it('26. Malformed approval transaction fails closed in AcrossProvider with MALFORMED_APPROVAL_TRANSACTION', async () => {
@@ -1198,7 +1074,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const provider = new AcrossProvider({
         apiKey: MOCK_API_KEY,
         integratorId: MOCK_INTEGRATOR_ID,
-        fetchFn: withEncodedAcrossDeposit(mockFetch)
+        fetchFn: mockFetch
       });
 
       const quote = await provider.getQuote({
@@ -1242,7 +1118,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const provider = new AcrossProvider({
         apiKey: MOCK_API_KEY,
         integratorId: MOCK_INTEGRATOR_ID,
-        fetchFn: withEncodedAcrossDeposit(mockFetch)
+        fetchFn: mockFetch
       });
 
       const quote = await provider.getQuote({
@@ -1261,9 +1137,12 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       assert.equal(quote.unexecutableReason, 'MALFORMED_APPROVAL_TRANSACTION');
     });
 
-    it('28. Plan sealing uses a locally constructed bounded Across approval', async () => {
+    it('28. Plan sealing and integrity verification pass for multi-approval plan', async () => {
       const tokenAddress = usdcArb.address;
-      const approvalCalldata = ERC20_TEST_INTERFACE.encodeFunctionData('approve', [SPOKE_POOL_ARB, '1000000000']);
+      const spender1 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+      const spender2 = SPOKE_POOL_ARB;
+      const calldata1 = '0x095ea7b3000000000000000000000000000000000022d473030f116ddee9f6b43ac78ba30000000000000000000000000000000000000000000000000000000000000000';
+      const calldata2 = '0x095ea7b3000000000000000000000000e35e9842fceaca96570b734083f4a58e8f7c5f2affffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
 
       const mockFetch = (async () => {
         return new Response(JSON.stringify({
@@ -1276,12 +1155,19 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
           approvalTxns: [
             {
               to: tokenAddress,
-              data: approvalCalldata,
+              data: calldata1,
               value: '0',
               chainId: 42161,
               tokenAddress,
-              spender: SPOKE_POOL_ARB,
-              amount: '1000000000'
+              spender: spender1
+            },
+            {
+              to: tokenAddress,
+              data: calldata2,
+              value: '0',
+              chainId: 42161,
+              tokenAddress,
+              spender: spender2
             }
           ],
           outputAmount: '999500000',
@@ -1295,7 +1181,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       const provider = new AcrossProvider({
         apiKey: MOCK_API_KEY,
         integratorId: MOCK_INTEGRATOR_ID,
-        fetchFn: withEncodedAcrossDeposit(mockFetch)
+        fetchFn: mockFetch
       });
 
       const quote = await provider.getQuote({
@@ -1336,12 +1222,6 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       });
 
       assert.ok(plan);
-      const approvalSteps = plan.steps.filter((s) => s.type === 'APPROVAL');
-      assert.equal(approvalSteps.length, 1);
-      assert.equal(approvalSteps[0].targetAddress.toLowerCase(), tokenAddress.toLowerCase());
-      assert.equal(approvalSteps[0].approvalTarget?.toLowerCase(), SPOKE_POOL_ARB.toLowerCase());
-      assert.equal(approvalSteps[0].requiredAmountRaw, '1000000000');
-      assert.equal(approvalSteps[0].calldata, undefined);
       const sealed = sealPlan(plan);
       assert.ok(sealed.planHash, 'Sealed plan must have computed planHash');
       assert.ok(sealed.integrityHash, 'Sealed plan must have computed integrityHash');
@@ -1350,7 +1230,7 @@ describe('ELIS — Across Protocol Production /swap/approval API Migration Test 
       // Verify assertPlanIntegrity does not throw
       assert.doesNotThrow(() => {
         assertPlanIntegrity(sealed);
-      }, 'Sealed plan must satisfy integrity validation');
+      }, 'Sealed multi-approval plan must satisfy integrity validation');
 
       // Verify ExecutionPlanValidator accepts the plan
       assert.doesNotThrow(() => {

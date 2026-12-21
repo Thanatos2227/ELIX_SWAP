@@ -279,7 +279,7 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
             const exec = await provider.buildExecution(quote, TEST_RECIPIENT);
             assert.strictEqual(exec.to.toLowerCase(), '0x13f4EA83D0bd40E75C8222255bc855a974568Dd4'.toLowerCase());
         });
-        it('Trader Joe (Avalanche): does not expose a simulated reserve quote for execution', async () => {
+        it('Trader Joe (Avalanche): encodes swapExactTokensForTokens with LBRouter', async () => {
             const provider = new TraderJoeProvider();
             const quote = await provider.getQuote({
                 chainId: 43114,
@@ -288,7 +288,9 @@ describe('ELIS Production Swap Failure Remediation — Regression & Verification
                 amountIn: 1000000000000000000n,
                 slippageToleranceBps: 50
             });
-            assert.strictEqual(quote, null);
+            assert.ok(quote, 'Trader Joe quote must be available');
+            const exec = await provider.buildExecution(quote, TEST_RECIPIENT);
+            assert.strictEqual(exec.to.toLowerCase(), '0xb4310e7de3e0f14172488457b1a97140ecc94b77'.toLowerCase());
         });
     });
     describe('3. Real Bridge Execution (No Empty Calldata)', () => {

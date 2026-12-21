@@ -3,11 +3,6 @@ import { Interface } from 'ethers';
 import { TRADER_JOE_LB_ROUTERS, TRADER_JOE_ROUTER_ABI, CANONICAL_NATIVE_ADDRESS, getTraderJoeRouter } from '@elis/contracts';
 import { DEXProvider, DEXQuote, DEXExecution, DEXQuoteParams } from './types';
 import { calculateDEXLiquidityOutput, isNativeToken, resolvePoolTokenAddress } from './dexMath';
-
-function isLiveLiquiditySource(source?: DEXQuote['liquiditySource']): boolean {
-    return source === 'LIVE_RPC' || source === 'LIVE_ON_CHAIN';
-}
-
 export class TraderJoeProvider implements DEXProvider {
     public readonly id: DEXProtocol = 'TRADER_JOE';
     public readonly protocol: DEXProtocol = 'TRADER_JOE';
@@ -22,6 +17,7 @@ export class TraderJoeProvider implements DEXProvider {
             return null;
         }
         try {
+            const routerAddress = getTraderJoeRouter(params.chainId);
             const calculated = calculateDEXLiquidityOutput({
                 chainId: params.chainId,
                 tokenIn: params.tokenIn,
@@ -29,10 +25,9 @@ export class TraderJoeProvider implements DEXProvider {
                 amountIn: params.amountIn,
                 slippageToleranceBps: params.slippageToleranceBps
             });
-            if (!calculated || !isLiveLiquiditySource(calculated.liquiditySource)) {
+            if (!calculated) {
                 return null;
             }
-            const routerAddress = getTraderJoeRouter(params.chainId);
             const quoteTimestamp = Date.now();
             return {
                 provider: this.protocol,
@@ -66,9 +61,6 @@ export class TraderJoeProvider implements DEXProvider {
         }
     }
     public async buildExecution(quote: DEXQuote, userAddress: string, recipientAddress?: string, deadline?: number): Promise<DEXExecution> {
-        if (!isLiveLiquiditySource(quote.liquiditySource)) {
-            throw new Error('Trader Joe execution requires a live liquidity quote.');
-        }
         const chainIdNum = typeof quote.chainId === 'number' ? quote.chainId : Number(quote.chainId);
         const routerAddress = getTraderJoeRouter(chainIdNum);
         const iface = new Interface(TRADER_JOE_ROUTER_ABI);

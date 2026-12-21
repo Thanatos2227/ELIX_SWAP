@@ -1278,9 +1278,9 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         explorer: { name: 'zkSync Explorer', baseUrl: 'https://explorer.zksync.io', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
         finality: { reorgSafetyBlocks: 10, instantFinality: false, typicalBlockTimeSec: 1, safeFinalityTimeSec: 60 },
         capabilities: {
-            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: false,
-            swap: true, smartRouting: false, simulation: false, portfolio: true, history: true,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
             supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
         },
@@ -1655,20 +1655,20 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         canonicalName: 'Celo',
         shortName: 'Celo',
         executionEnvironment: 'EVM',
-        category: 'OPTIMISTIC_ROLLUP',
+        category: 'LAYER_1',
         tier: 'TIER_2',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20', 'Fee Currencies', 'Permit2'],
         nativeCurrency: { name: 'Celo', symbol: 'CELO', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/11090/small/celo.png' },
         rpcEndpoints: [{ url: 'https://forno.celo.org', priority: 1, status: 'HEALTHY' }],
         explorer: { name: 'CeloScan', baseUrl: 'https://celoscan.io', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
-        finality: { reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 1, safeFinalityTimeSec: 20 },
+        finality: { reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 5, safeFinalityTimeSec: 5 },
         capabilities: {
             wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
-            swap: false, smartRouting: false, simulation: true, portfolio: true, history: true,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
+            supportsEIP1559: false, supportsPermit2: true, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'GROWING',
@@ -1689,17 +1689,19 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
             {
                 address: '0x765DE816845861e75A25fCA122bb6898B8B1282a',
                 chainId: 'celo',
-                name: 'Mento Dollar',
-                symbol: 'USDm',
+                name: 'Celo Dollar',
+                symbol: 'cUSD',
                 decimals: 18,
-                verificationTier: 'VERIFIED_CANONICAL'
+                verificationTier: 'VERIFIED_CANONICAL',
+                logoURI: 'https://assets.coingecko.com/coins/images/11090/small/InjXBNx9_400x400.jpg'
             },
             {
                 address: '0xD8763CBa276a3738E6DE85b4b3bF5FDed6D6cA73',
                 chainId: 'celo',
-                name: 'Mento Euro',
-                symbol: 'EURm',
+                name: 'Celo Euro',
+                symbol: 'cEUR',
                 decimals: 18,
+                logoURI: '/tokens/ceur.png',
                 verificationTier: 'VERIFIED_CANONICAL'
             },
             {
@@ -1709,7 +1711,7 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
                 symbol: 'USDC',
                 decimals: 6,
                 verificationTier: 'VERIFIED_CANONICAL',
-                logoURI: 'https://assets.coingecko.com/coins/images/6319/small/USD_Coin_icon.png'
+                logoURI: 'https://assets.coingecko.com/coins/images/15168/small/celo-euro.png'
             },
             {
                 address: '0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e',
@@ -1779,17 +1781,17 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         category: 'LAYER_1',
         tier: 'TIER_2',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20'],
+        supportedStandards: ['ERC-20', 'Permit2'],
         nativeCurrency: { name: 'Sonic', symbol: 'S', decimals: 18, logoURI: 'https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/sonic/info/logo.png' },
         rpcEndpoints: [{ url: 'https://rpc.soniclabs.com', priority: 1, status: 'HEALTHY' }],
         explorer: { name: 'SonicScan', baseUrl: 'https://sonicscan.org', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
         finality: { reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 0.5, safeFinalityTimeSec: 1 },
         capabilities: {
             wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
-            swap: false, smartRouting: false, simulation: false, portfolio: true, history: true,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: true
+            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: true
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'GROWING',
@@ -1996,8 +1998,8 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         finality: { reorgSafetyBlocks: 10, instantFinality: false, typicalBlockTimeSec: 1, safeFinalityTimeSec: 30 },
         capabilities: {
             wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
-            swap: false, smartRouting: false, simulation: false, portfolio: true, history: true,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
             supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
         },
@@ -2100,10 +2102,10 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         explorer: { name: 'SuiScan', baseUrl: 'https://suiscan.xyz', txPath: '/tx/', addressPath: '/account/', tokenPath: '/coin/' },
         finality: { reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 0.4, safeFinalityTimeSec: 0.8 },
         capabilities: {
-            wallet: false, tokenDiscovery: false, tokenRisk: false, priceData: true, liquidityDiscovery: false,
-            swap: false, smartRouting: false, simulation: false, portfolio: false, history: false,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
-            api: true, sdk: false,
+            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: false,
+            api: true, sdk: true,
             hasSubSecondBlocks: true
         },
         regulatoryScope: { jurisdictionGated: false },
@@ -2113,7 +2115,7 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         iconURI: 'https://assets.coingecko.com/coins/images/26375/small/sui-ocean-square.png',
         defaultTokens: [
             {
-                address: '0x2::sui::SUI',
+                address: '0x0000000000000000000000000000000000000002',
                 chainId: 'sui',
                 name: 'Sui',
                 symbol: 'SUI',
@@ -2121,6 +2123,15 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
                 verificationTier: 'VERIFIED_CANONICAL',
                 isNative: true,
                 logoURI: 'https://assets.coingecko.com/coins/images/26375/small/sui-ocean-square.png'
+            },
+            {
+                address: '0x5d4b302506645c37ff133b98c4b50a5aeC4f9e63',
+                chainId: 'sui',
+                name: 'USD Coin',
+                symbol: 'USDC',
+                decimals: 6,
+                verificationTier: 'VERIFIED_CANONICAL',
+                logoURI: 'https://assets.coingecko.com/coins/images/6319/small/USD_Coin_icon.png'
             }
         ]
     },
@@ -2165,48 +2176,39 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
     },
     near: {
         id: 'near',
+        chainId: 397,
         canonicalName: 'NEAR',
         shortName: 'NEAR',
         executionEnvironment: 'NEAR',
         category: 'LAYER_1',
         tier: 'TIER_2',
-        operationalStatus: 'PAUSED',
-        supportedStandards: ['NEP-141'],
+        operationalStatus: 'HEALTHY',
+        supportedStandards: ['NEP-141', 'NEP-171'],
         nativeCurrency: { name: 'NEAR Protocol', symbol: 'NEAR', decimals: 24, logoURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png' },
         rpcEndpoints: [{ url: 'https://rpc.mainnet.near.org', priority: 1, status: 'HEALTHY' }],
         explorer: { name: 'NearBlocks', baseUrl: 'https://nearblocks.io', txPath: '/txns/', addressPath: '/address/', tokenPath: '/token/' },
         finality: { reorgSafetyBlocks: 2, instantFinality: true, typicalBlockTimeSec: 1.2, safeFinalityTimeSec: 2.4 },
         capabilities: {
-            wallet: false, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: false,
-            swap: false, smartRouting: false, simulation: false, portfolio: false, history: false,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: false,
             api: true, sdk: true,
             hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'GROWING',
-        productionStatus: 'PLANNED',
+        productionStatus: 'ACTIVE',
         color: '#000000',
         iconURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png',
         defaultTokens: [
             {
-                address: 'near',
+                address: 'wrap.near',
                 chainId: 'near',
                 name: 'NEAR Protocol',
                 symbol: 'NEAR',
                 decimals: 24,
                 verificationTier: 'VERIFIED_CANONICAL',
                 isNative: true,
-                logoURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png'
-            },
-            {
-                address: 'wrap.near',
-                chainId: 'near',
-                name: 'Wrapped NEAR',
-                symbol: 'wNEAR',
-                decimals: 24,
-                verificationTier: 'VERIFIED_CANONICAL',
-                isNative: false,
                 logoURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png'
             }
         ]
@@ -2265,10 +2267,10 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         explorer: { name: 'Mintscan', baseUrl: 'https://www.mintscan.io/osmosis', txPath: '/tx/', addressPath: '/account/', tokenPath: '/assets/' },
         finality: { reorgSafetyBlocks: 1, instantFinality: true, typicalBlockTimeSec: 6, safeFinalityTimeSec: 6 },
         capabilities: {
-            wallet: false, tokenDiscovery: false, tokenRisk: false, priceData: true, liquidityDiscovery: false,
-            swap: false, smartRouting: false, simulation: false, portfolio: false, history: false,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
-            api: true, sdk: false,
+            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
+            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: true,
+            api: true, sdk: true,
             hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
@@ -2336,7 +2338,7 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         executionEnvironment: 'EVM',
         category: 'OPTIMISTIC_ROLLUP',
         tier: 'TIER_3',
-        operationalStatus: 'PAUSED',
+        operationalStatus: 'HEALTHY',
         supportedStandards: ['ERC-20', 'AnyTrust'],
         nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
         rpcEndpoints: [{ url: 'https://nova.arbitrum.io/rpc', priority: 1, status: 'HEALTHY' }],
@@ -2417,22 +2419,19 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         operationalStatus: 'HEALTHY',
         supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
-        rpcEndpoints: [
-            { url: 'https://mainnet.mode.network', priority: 1, status: 'HEALTHY' },
-            { url: 'https://mode.drpc.org', priority: 2, status: 'HEALTHY' }
-        ],
-        explorer: { name: 'Mode Explorer', baseUrl: 'https://explorer.mode.network', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
-        finality: { reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 40 },
+        rpcEndpoints: [{ url: 'https://mainnet.mode.network', priority: 1, status: 'HEALTHY' }],
+        explorer: { name: 'ModeScan', baseUrl: 'https://modescan.io', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
+        finality: { reorgSafetyBlocks: 10, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 60 },
         capabilities: {
-            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: false,
-            swap: false, smartRouting: false, simulation: false, portfolio: true, history: true,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
+            wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
+            swap: true, smartRouting: true, simulation: false, portfolio: true, history: true,
+            mevProtection: false, crossChain: true, elisLiquidity: false,
             api: true, sdk: true,
             supportsEIP1559: true, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EMERGING',
-        productionStatus: 'BETA',
+        productionStatus: 'ACTIVE',
         color: '#DFFE00',
         iconURI: '/networks/mode.png',
         defaultTokens: [
@@ -3410,32 +3409,6 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
     }
 };
 export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
-    near_testnet: {
-        id: 'near_testnet',
-        canonicalName: 'NEAR Protocol Testnet',
-        shortName: 'NEAR Testnet',
-        executionEnvironment: 'NEAR',
-        category: 'LAYER_1',
-        tier: 'TIER_2',
-        operationalStatus: 'PAUSED',
-        supportedStandards: ['NEP-141'],
-        nativeCurrency: { name: 'NEAR Protocol Testnet', symbol: 'NEAR', decimals: 24, logoURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png' },
-        rpcEndpoints: [{ url: 'https://rpc.testnet.near.org', priority: 1, status: 'HEALTHY' }],
-        explorer: { name: 'NearBlocks Testnet', baseUrl: 'https://testnet.nearblocks.io', txPath: '/txns/', addressPath: '/address/', tokenPath: '/token/' },
-        finality: { reorgSafetyBlocks: 2, instantFinality: true, typicalBlockTimeSec: 1.2, safeFinalityTimeSec: 2.4 },
-        capabilities: {
-            wallet: false, tokenDiscovery: true, tokenRisk: true, priceData: false, liquidityDiscovery: false,
-            swap: false, smartRouting: false, simulation: false, portfolio: false, history: false,
-            mevProtection: false, crossChain: false, elisLiquidity: false,
-            api: true, sdk: true,
-            hasSubSecondBlocks: false
-        },
-        regulatoryScope: { jurisdictionGated: false },
-        liquidityMaturity: 'EXPERIMENTAL',
-        productionStatus: 'PLANNED',
-        color: '#000000',
-        iconURI: 'https://assets.coingecko.com/coins/images/10365/small/near.png'
-    },
     sepolia: {
         id: 'sepolia',
         chainId: 11155111,
