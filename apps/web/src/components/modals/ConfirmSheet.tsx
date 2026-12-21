@@ -11,8 +11,8 @@ export const ConfirmSheet: React.FC = () => {
       <div className="w-full max-w-lg glass-panel rounded-2xl border border-slate-700/80 shadow-modal overflow-hidden">
         <div className="flex items-center justify-between p-5 border-b border-slate-800">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
-              <img src="/elix-logo.png" alt="ElixSwap Logo" className="w-full h-full object-contain"/>
+            <div className="w-8 h-8 rounded-lg gradient-brand flex items-center justify-center">
+              <Zap className="w-5 h-5 text-slate-950 fill-slate-950"/>
             </div>
             <div>
               <h3 className="font-display font-bold text-lg text-white">Review & Confirm Swap</h3>
@@ -33,10 +33,7 @@ export const ConfirmSheet: React.FC = () => {
             : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'}`}>
               {quote.request.sourceChainId !== quote.request.destinationChainId
             ? `⚡ ${quote.bestRoute.crossChainQuote?.provider || 'ACROSS'} Bridge Router`
-            : (quote.bestRoute?.dexQuote?.providerName || quote.dexQuote?.providerName || (executionMode === 'GASLESS_INTENT' ? (<span className="inline-flex items-center gap-1">
-                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
-                Gasless Dutch Auction (Permit2)
-              </span>) : '⚡ ElixSwap V3 Concentrated AMM'))}
+            : (quote.bestRoute?.dexQuote?.providerName || quote.dexQuote?.providerName || (executionMode === 'GASLESS_INTENT' ? '⚡ Gasless Dutch Auction (Permit2)' : '⚡ ElixSwap V3 Concentrated AMM'))}
             </span>
           </div>
 

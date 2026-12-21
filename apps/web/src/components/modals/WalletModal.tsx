@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useElisStore } from '../../stores/useElisStore';
 import { detectInstalledWallets, formatAddress } from '../../utils/walletDetector';
 import { WalletOption } from '@elis/types';
-import { X, ShieldCheck, ExternalLink, ChevronRight, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
+import { X, ShieldCheck, Zap, ExternalLink, ChevronRight, CheckCircle2, Loader2, AlertTriangle } from 'lucide-react';
 export const WalletModal: React.FC = () => {
     const { isWalletModalOpen, closeWalletModal, connectWalletWithType, isWalletConnecting, isWalletConnected, walletAddress, connectedWalletName, isWrongNetwork, chainId, sourceChain, walletError, disconnectWallet } = useElisStore();
     const [wallets, setWallets] = useState<WalletOption[]>([]);
@@ -28,8 +28,8 @@ export const WalletModal: React.FC = () => {
       <div className="w-full max-w-md glass-panel rounded-2xl border border-slate-700/80 shadow-modal overflow-hidden">
         <div className="flex items-center justify-between p-5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
-              <img src="/elix-logo.png" alt="ElixSwap Logo" className="w-full h-full object-contain"/>
+            <div className="w-8 h-8 rounded-lg gradient-brand flex items-center justify-center">
+              <Zap className="w-5 h-5 text-slate-950 fill-slate-950"/>
             </div>
             <div>
               <h3 className="font-display font-bold text-lg text-white">
