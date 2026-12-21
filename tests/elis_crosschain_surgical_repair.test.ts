@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
 import { AcrossProvider, DeBridgeProvider, StargateProvider, CrossChainAggregator, scaleTokenUnits } from '../packages/routing/src';
 import { EVMExecutionAdapter, CrossChainTracker } from '../packages/execution/src';
-import { ACROSS_V3_SPOKE_POOLS, ACROSS_SPOKE_POOL_ABI, STARGATE_V2_ROUTERS, DEBRIDGE_DLN_SOURCE_CONTRACTS, DEBRIDGE_DLN_SOURCE_ABI, SignerRequiredError } from '../packages/contracts/src';
+import { ACROSS_V3_SPOKE_POOLS, STARGATE_V2_ROUTERS, DEBRIDGE_DLN_SOURCE_CONTRACTS, DEBRIDGE_DLN_SOURCE_ABI, SignerRequiredError } from '../packages/contracts/src';
 import { DEFAULT_TOKENS } from '../packages/tokens/src';
 import { CrossChainQuote } from '../packages/types/src';
 test('Across Provider: Live Quote Parsing & Exact swapTx Execution', async () => {
