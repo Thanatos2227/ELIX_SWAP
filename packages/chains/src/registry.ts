@@ -1,5 +1,6 @@
 import { ChainConfig, ExecutionEnvironment, GasPreset, NetworkSupportTier, OperationalStatus, ChainCapabilities } from '@elis/types';
 import { ELIS_SUPPORTED_CHAINS, ELIS_TESTNET_CHAINS } from './chains.data';
+import { defaultAuthoritativeNetworkRegistry } from './authoritative/authoritativeNetworkRegistry';
 export interface NetworkGasProfile {
     swapGasUnits: number;
     avgGasPriceGwei: number;
@@ -96,14 +97,9 @@ export class ChainRegistry {
             if (key)
                 return this.chains.get(key);
         }
-        try {
-            const { defaultAuthoritativeNetworkRegistry } = require('./authoritative/authoritativeNetworkRegistry');
-            const resolved = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(keyOrId);
-            if (resolved && this.chains.has(resolved)) {
-                return this.chains.get(resolved);
-            }
-        }
-        catch {
+        const resolved = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(keyOrId);
+        if (resolved && this.chains.has(resolved)) {
+            return this.chains.get(resolved);
         }
         return undefined;
     }

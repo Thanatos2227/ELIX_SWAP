@@ -1,19 +1,6 @@
 import { RequestCategory, ErrorCategory } from '@elis/types';
-import {
-    MultiProviderRpcManager,
-    defaultMultiProviderRpcManager,
-    CURATED_TESTNET_NETWORK_INVENTORY,
-    validateTestnetRpcQuorumConfig
-} from '@elis/chains';
-import {
-    AllProvidersUnavailableError,
-    RpcTimeoutError,
-    RpcRateLimitError,
-    BroadcastUncertainError,
-    ChainIdMismatchError,
-    isManifestReadyForExecution,
-    TestnetDeploymentManifest
-} from '@elis/contracts';
+import { MultiProviderRpcManager, defaultMultiProviderRpcManager, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
+import { AllProvidersUnavailableError, RpcTimeoutError, RpcRateLimitError, BroadcastUncertainError, ChainIdMismatchError } from '@elis/contracts';
 export interface RpcClientOptions {
     manager?: MultiProviderRpcManager;
     defaultTimeoutMs?: number;
@@ -231,12 +218,7 @@ export class MultiProviderRpcClient {
                 metadata: { error: err?.message || String(err) }
             });
             if (category === 'RETRYABLE') {
-                try {
-                    const { defaultAuthoritativeRpcProviderRegistry } = require('@elis/chains');
-                    defaultAuthoritativeRpcProviderRegistry.recordFailover('BROADCAST_UNCERTAIN', selectedProvider.id);
-                }
-                catch {
-                }
+                defaultAuthoritativeRpcProviderRegistry.recordFailover('BROADCAST_UNCERTAIN', selectedProvider.id);
                 throw new BroadcastUncertainError(`Broadcast to provider ${selectedProvider.id} encountered network ambiguity (${err?.message || 'unknown error'}). Automatic failover is blocked to prevent double-spend.`, { chainId: String(chainId) });
             }
             throw err;
@@ -305,12 +287,7 @@ export class MultiProviderRpcClient {
                     throw err;
                 }
                 failoverCount++;
-                try {
-                    const { defaultAuthoritativeRpcProviderRegistry } = require('@elis/chains');
-                    defaultAuthoritativeRpcProviderRegistry.recordFailover(category === 'READ_ONLY' ? 'READ' : 'PREFLIGHT', endpoint.id);
-                }
-                catch {
-                }
+                defaultAuthoritativeRpcProviderRegistry.recordFailover(category === 'READ_ONLY' ? 'READ' : 'PREFLIGHT', endpoint.id);
                 if (attempt < eligible.length - 1 && attempt < this.maxRetries - 1) {
                     const backoff = this.calculateBackoff(attempt);
                     await new Promise((resolve) => setTimeout(resolve, backoff));

@@ -169,6 +169,9 @@ export class ExecutionCoordinator {
         if (!riskOut.isTradeable) {
             throw new SecurityPolicyViolationError(`Execution blocked: Token ${plan.tokenOut.symbol} failed security policy (${riskOut.overallRiskLevel} risk).`, riskOut.reasons);
         }
+        if (sourceChain.executionEnvironment === 'SOLANA') {
+            throw new ConfigurationError('Solana live execution is unsupported and blocked at ExecutionCoordinator.', 'SOLANA_EXECUTION_UNSUPPORTED');
+        }
         if (sourceChain.executionEnvironment === 'EVM' && !params.signer) {
             throw new SignerRequiredError('Wallet signer is required to sign and broadcast transaction on-chain.');
         }
@@ -348,58 +351,16 @@ export class ExecutionCoordinator {
                         break;
                     }
                     case 'SOURCE_SWAP': {
-                        if (sourceChain.executionEnvironment === 'SOLANA') {
-                            stateMachine.transitionTo('SIGNING', { id: step.id, status: 'ACTIVE' });
-                            let solTxSig = '';
-                            try {
-                                const expectedSolMint = step.outputTokenAddress || plan.tokenOut?.address;
-                                const solResult = await this.solanaAdapter.executeSwap({
-                                    quote: params.quote!,
-                                    userPublicKey: params.userAddress,
-                                    walletProvider: params.signer,
-                                    connection: params.provider || params.signer?.connection,
-                                    instructions: (step as any).instructions,
-                                    expectedOutputMint: expectedSolMint,
-                                    expectedOutputDecimals: (step as any).outputTokenDecimals ?? (plan.sourceChainId === plan.destinationChainId ? plan.tokenOut?.decimals : undefined),
-                                    minimumAmountOutRaw: step.minimumAmountOutRaw || '0',
-                                    minSlot: (step as any).minSlot,
-                                    commitment: 'confirmed',
-                                    onStatusChange: (status, signature) => {
-                                        if (signature) {
-                                            solTxSig = signature;
-                                            txHash = signature;
-                                        }
-                                        stateMachine.transitionTo(status, { id: step.id, status: 'ACTIVE', txHash: signature });
-                                    }
-                                });
-                                if (!solResult.isSuccess || !solResult.verified || !/^[1-9][0-9]*$/.test(solResult.actualAmountOutRaw) || solResult.actualAmountOutBig <= 0n) {
-                                    throw new SourceSwapFailedError('Solana source swap completed without verified positive output metadata.', solResult.txSignature || solTxSig || undefined);
-                                }
-                                if (lastSourceSwapOutput === undefined) {
-                                    lastSourceSwapOutput = solResult.actualAmountOutBig;
-                                }
-                                else if (step.minimumAmountOutRaw && lastSourceSwapOutput < BigInt(step.minimumAmountOutRaw)) {
-                                    throw new AmountMismatchError(step.minimumAmountOutRaw, lastSourceSwapOutput.toString(), `Actual Solana output ${lastSourceSwapOutput.toString()} was less than minimum acceptable amount ${step.minimumAmountOutRaw}`);
-                                }
-                                txHash = solResult.txSignature;
-                                step.txHash = txHash;
-                                step.status = 'SUCCESS';
-                                stepStateMap.set(step.id, step);
-                                this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash });
-                                stateMachine.transitionTo('CONFIRMING', { id: step.id, status: 'SUCCESS', txHash });
-                            }
-                            catch (solErr: any) {
-                                step.status = 'FAILED';
-                                step.error = solErr?.message;
-                                stepStateMap.set(step.id, step);
-                                stateMachine.transitionTo('FAILED', { id: step.id, status: 'ERROR', error: solErr?.message });
-                                if (solErr instanceof AmountMismatchError || solErr instanceof StatusConflictError || solErr instanceof SourceSwapUnavailableError || solErr instanceof SignerRequiredError || solErr instanceof ConfigurationError || solErr instanceof AuthorizationBoundaryBreachError) {
-                                    throw solErr;
-                                }
-                                throw new SourceSwapFailedError(solErr?.message || 'Solana source swap verification failed', solTxSig || undefined);
-                            }
+                        if (step.executionEnvironment === 'SOLANA') {
+                            await this.solanaAdapter.executeSwap({
+                                quote: params.quote!,
+                                userPublicKey: params.userAddress,
+                                walletProvider: params.signer,
+                                instructions: []
+                            });
+                            throw new ConfigurationError('Solana live execution is unsupported and blocked at ExecutionCoordinator.', 'SOLANA_EXECUTION_UNSUPPORTED');
                         }
-                        else {
+                        {
                             stateMachine.transitionTo('SIGNING', { id: step.id, status: 'ACTIVE' });
                             let swapTxHash = '';
                             const requiresVerifiedSourceOutput = Boolean(step.outputTokenAddress || planHasDependentBridgeStep);

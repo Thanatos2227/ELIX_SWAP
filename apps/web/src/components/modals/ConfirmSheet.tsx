@@ -3,20 +3,21 @@ import { useElisStore } from '../../stores/useElisStore';
 import { TokenLogo } from '../common/TokenLogo';
 import { X, ShieldCheck, Zap, ArrowDown, Lock, CheckCircle2, Loader2 } from 'lucide-react';
 export const ConfirmSheet: React.FC = () => {
-  const { isConfirmSheetOpen, closeConfirmSheet, quote, sourceChain, destChain, tokenIn, tokenOut, amountIn, slippageTolerancePercent, mevProtection, executionMode, executionStatus, executionSteps, isExecutingTrade, executeTrade } = useElisStore();
-  if (!isConfirmSheetOpen || !quote)
-    return null;
-  const isExecuting = isExecutingTrade || (executionStatus !== 'IDLE' && executionStatus !== 'COMPLETED' && executionStatus !== 'FAILED');
-  return (<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
-    <div className="w-full max-w-lg glass-panel rounded-2xl border border-slate-700/80 shadow-modal overflow-hidden">
-      <div className="flex items-center justify-between p-5 border-b border-slate-800">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg gradient-brand flex items-center justify-center">
-            <Zap className="w-5 h-5 text-slate-950 fill-slate-950" />
-          </div>
-          <div>
-            <h3 className="font-display font-bold text-lg text-white">Review & Confirm Swap</h3>
-            <p className="text-xs text-slate-400">Non-custodial pre-flight verification</p>
+    const { isConfirmSheetOpen, closeConfirmSheet, quote, sourceChain, destChain, tokenIn, tokenOut, amountIn, slippageTolerancePercent, mevProtection, executionMode, executionStatus, executionSteps, isExecutingTrade, executeTrade } = useElisStore();
+    if (!isConfirmSheetOpen || !quote)
+        return null;
+    const isExecuting = isExecutingTrade || (executionStatus !== 'IDLE' && executionStatus !== 'COMPLETED' && executionStatus !== 'FAILED');
+    return (<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
+      <div className="w-full max-w-lg glass-panel rounded-2xl border border-slate-700/80 shadow-modal overflow-hidden">
+        <div className="flex items-center justify-between p-5 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0">
+              <img src="/elix-logo.png" alt="ElixSwap Logo" className="w-full h-full object-contain"/>
+            </div>
+            <div>
+              <h3 className="font-display font-bold text-lg text-white">Review & Confirm Swap</h3>
+              <p className="text-xs text-slate-400">Non-custodial pre-flight verification</p>
+            </div>
           </div>
         </div>
 
@@ -31,11 +32,14 @@ export const ConfirmSheet: React.FC = () => {
           <span className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold border ${executionMode === 'GASLESS_INTENT'
             ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
             : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'}`}>
-            {quote.request.sourceChainId !== quote.request.destinationChainId
-              ? `⚡ ${quote.bestRoute.crossChainQuote?.provider || 'ACROSS'} Bridge Router`
-              : (quote.bestRoute?.dexQuote?.providerName || quote.dexQuote?.providerName || (executionMode === 'GASLESS_INTENT' ? '⚡ Gasless Dutch Auction (Permit2)' : '⚡ ElixSwap V3 Concentrated AMM'))}
-          </span>
-        </div>
+              {quote.request.sourceChainId !== quote.request.destinationChainId
+            ? `⚡ ${quote.bestRoute.crossChainQuote?.provider || 'ACROSS'} Bridge Router`
+            : (quote.bestRoute?.dexQuote?.providerName || quote.dexQuote?.providerName || (executionMode === 'GASLESS_INTENT' ? (<span className="inline-flex items-center gap-1">
+                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
+                Gasless Dutch Auction (Permit2)
+              </span>) : '⚡ ElixSwap V3 Concentrated AMM'))}
+            </span>
+          </div>
 
         <div className="bg-[#0B111E] rounded-xl p-4 border border-slate-800 space-y-3">
           <div className="flex items-center justify-between">

@@ -93,16 +93,30 @@ export const SwapCard: React.FC = () => {
       <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent" />
 
 
-      <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800/60">
-        <div className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
-          <button onClick={() => setOrderType('SWAP')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'SWAP' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
-            Swap
-          </button>
-          <button onClick={() => setOrderType('LIMIT')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'LIMIT' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
-            Limit
-          </button>
-          <button onClick={() => setOrderType('DCA')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'DCA' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
-            DCA
+        <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800/60">
+          <div className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
+            <button onClick={() => setOrderType('SWAP')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'SWAP' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
+              Swap
+            </button>
+            <button onClick={() => setOrderType('LIMIT')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'LIMIT' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
+              Limit
+            </button>
+            <button onClick={() => setOrderType('DCA')} className={`px-3 py-1 rounded-lg transition-all ${orderType === 'DCA' ? 'bg-cyan-500 text-slate-950 shadow-glow-cyan' : 'text-slate-400 hover:text-white'}`}>
+              DCA
+            </button>
+          </div>
+
+          <button onClick={() => setExecutionMode(executionMode === 'INSTANT_AMM' ? 'GASLESS_INTENT' : 'INSTANT_AMM')} className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-bold flex items-center gap-1.5 transition-all border ${executionMode === 'GASLESS_INTENT'
+            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shadow-glow-emerald'
+            : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'}`} title="Toggle between Gasless Intent (UniswapX RFQ) and Instant AMM">
+            <Sparkles className="w-3 h-3"/>
+            {executionMode === 'GASLESS_INTENT' ? (<span className="inline-flex items-center gap-1">
+                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
+                Gasless (UniswapX)
+              </span>) : (<span className="inline-flex items-center gap-1">
+                <img src="/elix-logo.png" alt="ElixSwap" className="w-3.5 h-3.5 object-contain shrink-0"/>
+                Instant AMM
+              </span>)}
           </button>
         </div>
 

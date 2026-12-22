@@ -75,6 +75,7 @@ export class AuthoritativeNetworkRegistry {
   private rpcMetadata: Map<string, AuthoritativeRpcMetadata[]> = new Map();
   private explorerMetadata: Map<string, AuthoritativeExplorerMetadata> = new Map();
   private networkFamilies: Map<string, NetworkFamily> = new Map();
+  private capabilityProfileLookup?: (canonicalId: string) => NetworkCapabilityProfile | undefined;
 
   constructor(customNetworks?: Record<string, AuthoritativeNetworkIdentity>, skipValidation = false) {
     const initial = customNetworks || ELIS_AUTHORITATIVE_NETWORKS;
@@ -373,20 +374,17 @@ export class AuthoritativeNetworkRegistry {
     return this.networks.get(canonicalId)?.isTestnet ?? false;
   }
 
+  public registerCapabilityProfileLookup(lookup: (canonicalId: string) => NetworkCapabilityProfile | undefined): void {
+    this.capabilityProfileLookup = lookup;
+  }
+
   /**
    * Links to Phase 2 Task 36 capability profile.
    */
   public getCapabilityProfile(networkId: string | number): NetworkCapabilityProfile | undefined {
     const canonicalId = this.resolveNetworkIdentity(networkId);
     if (!canonicalId) return undefined;
-    // Lazy access to defaultNetworkCapabilityRegistry to prevent circular module evaluation
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { defaultNetworkCapabilityRegistry } = require('../capabilities/networkCapabilityRegistry');
-      return defaultNetworkCapabilityRegistry.getNetworkCapability(canonicalId);
-    } catch {
-      return undefined;
-    }
+    return this.capabilityProfileLookup ? this.capabilityProfileLookup(canonicalId) : undefined;
   }
 
   /**
