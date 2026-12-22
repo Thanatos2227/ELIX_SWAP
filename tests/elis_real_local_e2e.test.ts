@@ -176,7 +176,8 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         const result = await executionAdapter.executeSwap({
             quote: fullQuote,
             userAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(result.isSuccess, true);
         assert.equal(ethCallSimulated, true, 'eth_call pre-flight simulation MUST be executed');
@@ -274,7 +275,8 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         const result = await customAdapter.executeSwap({
             quote: fullQuote,
             userAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(result.isSuccess, true);
     });
@@ -469,7 +471,8 @@ test('ELIS SWAP — Real Local End-to-End Swap & Negative Revert Test Suite', as
         await executionAdapter.executeSwap({
             quote: quoteResp,
             userAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         const expectedGasLimit = (rawGasEstimate * 120n) / 100n;
         assert.equal(actualGasLimitPassed, expectedGasLimit, 'Gas limit must match exactly 120% of eth_estimateGas');

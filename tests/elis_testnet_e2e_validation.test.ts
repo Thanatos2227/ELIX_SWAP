@@ -1,12 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Token, QuoteRequest, DestinationExecutionRequest, PersistentIntent } from '@elis/types';
-import { defaultChainRegistry } from '@elis/chains';
-import { AcrossProvider } from '@elis/routing';
+import {
+    defaultChainRegistry,
+    defaultAuthoritativeNetworkRegistry,
+    defaultNetworkCapabilityRegistry,
+    CURATED_TESTNET_NETWORK_INVENTORY
+} from '@elis/chains';
+import {
+    AcrossProvider,
+    DeBridgeProvider,
+    StargateProvider,
+    CrossChainProviderCapabilityMatrix
+} from '@elis/routing';
 import { ExecutionPlanBuilder, SolverEngine, DestinationExecutionEngine, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '../packages/execution/src';
-import { getAcrossSpokePool, DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError } from '../packages/contracts/src';
+import {
+    getAcrossSpokePool,
+    isAcrossSupported,
+    isDeBridgeSupported,
+    isStargateSupported,
+    isElisDeployed,
+    DestinationExecutionFailedError,
+    IntentExpiredError,
+    SolverLiquidityUnavailableError
+} from '../packages/contracts/src';
 const USER_TESTNET_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const usdcSepolia: Token = {
     symbol: 'USDC',
@@ -348,8 +368,21 @@ test('Test 10: Crash Safety & Process Restart Reconciliation on Testnet State', 
             updatedAt: Date.now()
         };
         await repo.createIntent(intent);
+        const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+        const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', USER_TESTNET_ADDR, 912161n]);
         const mockRpc = {
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 310446100 })
+            getTransactionReceipt: async () => ({
+                status: 1,
+                blockNumber: 310446100,
+                transactionHash: intent.destinationTxHash,
+                logs: [
+                    {
+                        address: usdcArbSepolia.address,
+                        topics: destTransferLog.topics,
+                        data: destTransferLog.data
+                    }
+                ]
+            })
         };
         const recoveryEngine = new CrossChainRecoveryEngine({
             repository: repo,
@@ -426,15 +459,47 @@ test('Test 13: Signer & Funded Key Safety Verification', async () => {
     }
 });
 test('Test 14: Testnet Capability Classification Matrix Verification', async () => {
-    const classifications: Record<string, 'CONFIGURED' | 'QUOTE_AVAILABLE' | 'EXECUTION_AVAILABLE' | 'LIVE_VERIFIED'> = {
-        'sepolia:arbitrum_sepolia:across': 'QUOTE_AVAILABLE',
-        'sepolia:base_sepolia:across': 'QUOTE_AVAILABLE',
-        'sepolia:optimism_sepolia:across': 'QUOTE_AVAILABLE',
-        'polygon_amoy:across': 'CONFIGURED',
-        'anvil_local:elis': 'EXECUTION_AVAILABLE'
-    };
-    assert.equal(classifications['sepolia:arbitrum_sepolia:across'], 'QUOTE_AVAILABLE');
-    assert.equal(classifications['sepolia:base_sepolia:across'], 'QUOTE_AVAILABLE');
-    assert.equal(classifications['polygon_amoy:across'], 'CONFIGURED');
-    assert.equal(classifications['anvil_local:elis'], 'EXECUTION_AVAILABLE');
+    const across = new AcrossProvider();
+    const debridge = new DeBridgeProvider();
+    const stargate = new StargateProvider();
+
+    for (const dst of ['arbitrum_sepolia', 'base_sepolia', 'optimism_sepolia'] as const) {
+        const cap = CrossChainProviderCapabilityMatrix.getCapability('ACROSS', 'sepolia', dst, 'USDC', 'USDC');
+        assert.equal(cap.quoteSupported, true, `Across sepolia -> ${dst} must support quotes`);
+        assert.ok(cap.capabilityLevel, `Across sepolia -> ${dst} must define capabilityLevel`);
+        assert.equal(CrossChainProviderCapabilityMatrix.meetsCapability(cap.capabilityLevel, 'QUOTE_AVAILABLE'), true);
+        assert.equal(across.isAvailable('sepolia', dst, usdcSepolia, usdcArbSepolia), true);
+    }
+
+    // Polygon Amoy (80002): must reflect actual runtime capability & registry metadata (no synthetic configured override)
+    const amoyAcrossCap = CrossChainProviderCapabilityMatrix.getCapability('ACROSS', 'polygon_amoy', 'sepolia', 'USDC', 'USDC');
+    assert.equal(amoyAcrossCap.capabilityLevel, 'UNSUPPORTED');
+    assert.equal(amoyAcrossCap.quoteSupported, false);
+    assert.equal(amoyAcrossCap.executionSupported, false);
+    assert.equal(CrossChainProviderCapabilityMatrix.canExecute('ACROSS', 'polygon_amoy', 'sepolia', 'USDC', 'USDC'), false);
+    assert.equal(isAcrossSupported(80002), false);
+    assert.equal(isDeBridgeSupported(80002), false);
+    assert.equal(isStargateSupported(80002), false);
+    assert.equal(across.isAvailable('polygon_amoy', 'sepolia', usdcSepolia, usdcSepolia), false);
+    assert.equal(debridge.isAvailable('polygon_amoy', 'sepolia', usdcSepolia, usdcSepolia), false);
+    assert.equal(stargate.isAvailable('polygon_amoy', 'sepolia', usdcSepolia, usdcSepolia), false);
+
+    assert.equal(defaultChainRegistry.supportsCapability('polygon_amoy', 'crossChain'), false);
+    const amoyAuth = defaultAuthoritativeNetworkRegistry.getNetwork('polygon_amoy');
+    assert.ok(amoyAuth);
+    assert.deepEqual(amoyAuth.bridgeRegistryReferences, []);
+    assert.deepEqual(amoyAuth.dexRegistryReferences, []);
+    assert.deepEqual(amoyAuth.tokenRegistryReferences, []);
+    assert.equal(amoyAuth.onboardingState, 'UNIT_TESTED');
+    assert.equal(amoyAuth.capabilityLevel, 'CONFIGURED');
+
+    const amoyCapProfile = defaultNetworkCapabilityRegistry.getNetworkCapability('polygon_amoy');
+    assert.ok(amoyCapProfile);
+    assert.deepEqual(amoyCapProfile.bridgeCorridors, []);
+    assert.equal(amoyCapProfile.overallCapabilityLevel, 'CONFIGURED');
+    assert.equal(defaultNetworkCapabilityRegistry.isExecutable('polygon_amoy', 'LIVE_EXECUTION').isExecutable, false);
+    assert.equal(CURATED_TESTNET_NETWORK_INVENTORY.polygon_amoy.supportedCapabilities.crossChain, false);
+    assert.equal(CURATED_TESTNET_NETWORK_INVENTORY.polygon_amoy.supportedCapabilities.acrossBridgeSpokePool, null);
+    assert.equal(CURATED_TESTNET_NETWORK_INVENTORY.polygon_amoy.eligibleForControlledTesting, false);
+    assert.equal(isElisDeployed(31337), true);
 });

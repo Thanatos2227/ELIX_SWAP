@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface, keccak256, toUtf8Bytes } from 'ethers';
 import {
     getElisDeployment,
     isElisDeployed,
     verifyElisBytecode,
-    ZERO_ADDRESS
+    ZERO_ADDRESS,
+    ReceiptRevertedError,
+    SourceSwapFailedError,
+    StatusConflictError
 } from '../packages/contracts/src';
+import { DexCanaryExecutionEngine, Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI } from '../packages/execution/src';
+import { defaultAuthoritativeDexRegistry } from '../packages/routing/src';
 import { ChainScope } from '../scripts/secure-runtime-loader';
 import {
     generateDeployerInitiationBatch,
@@ -98,27 +104,29 @@ test('ELIS Protocol — Phase 3 Task 62 Launch Ceremony & Controlled Canary Suit
 
     await t.test('Stage 6, 7 & 8: Safe Multisig Governance Handover Batches Generation', () => {
         const sampleConfig: ProtocolDeploymentConfig = {
-            chainId: 137,
-            safeMultisigAddress: '0xSafeMultisig1234567890123456789012345678',
-            deployerAddress: '0xDeployer12345678901234567890123456789012',
-            emergencyGuardianAddress: '0xGuardian12345678901234567890123456789012',
+            chainId: 11155111,
+            safeMultisigAddress: '0xa100000000000000000000000000000000000001',
+            deployerAddress: '0xa100000000000000000000000000000000000002',
+            emergencyGuardianAddress: '0xa100000000000000000000000000000000000003',
             contracts: {
-                elisTreasury: '0xTreasury12345678901234567890123456789012',
-                elisFeeController: '0xFeeController123456789012345678901234567890',
-                elisV1Factory: '0xV1Factory12345678901234567890123456789012',
-                elisV2Factory: '0xV2Factory12345678901234567890123456789012',
-                elisV3Factory: '0xV3Factory12345678901234567890123456789012',
-                elisUnifiedRouter: '0xUnifiedRouter123456789012345678901234567890',
-                elisCircuitBreaker: '0xCircuitBreaker1234567890123456789012345678',
-                elisCrossChainRouter: '0xCrossChainRouter123456789012345678901234'
+                elisTreasury: '0xa100000000000000000000000000000000000011',
+                elisFeeController: '0xa100000000000000000000000000000000000012',
+                elisV1Factory: '0xa100000000000000000000000000000000000013',
+                elisV2Factory: '0xa100000000000000000000000000000000000014',
+                elisV3Factory: '0xa100000000000000000000000000000000000015',
+                elisUnifiedRouter: '0xa100000000000000000000000000000000000016',
+                elisCircuitBreaker: '0xa100000000000000000000000000000000000017',
+                elisCrossChainRouter: '0xa100000000000000000000000000000000000018'
             }
         };
 
         const p1 = generateDeployerInitiationBatch(sampleConfig);
-        assert.equal(p1.transactions.length, 6, 'Phase 1 must contain 6 initiation transactions');
+        assert.equal(p1.chainId, '11155111');
+        assert.equal(p1.transactions.length, 2, 'Phase 1 must contain only the 2 ABI-confirmed transferGovernance transactions');
 
         const p2 = generateSafeMultisigAcceptanceBatch(sampleConfig);
-        assert.equal(p2.transactions.length, 4, 'Phase 2 must contain 4 acceptance & guardian update transactions');
+        assert.equal(p2.chainId, '11155111');
+        assert.equal(p2.transactions.length, 2, 'Phase 2 must contain only the 2 ABI-confirmed acceptGovernance transactions');
     });
 
     await t.test('Stage 9 & 10: Canary Pre-Flight Simulation & Human Authorization Gate', () => {
@@ -205,5 +213,439 @@ test('ELIS Protocol — Phase 3 Task 62 Launch Ceremony & Controlled Canary Suit
             assert.ok(d, `Deployment config for ${cid} must exist`);
             assert.equal(d.v3Router, null, `v3Router for ${cid} must be null`);
         }
+    });
+});
+
+test('ELIS — TASK 106: DexCanaryExecutionEngine Zero-Fabrication Regression Suite', async (t) => {
+    const userAddr = '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
+    const realDex = defaultAuthoritativeDexRegistry.getDex('polygon:quickswap-v3')!;
+    const routerAddr = realDex.routerAddress;
+    const polUsdcAddr = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
+    const expectedQuoteOut = 268500n;
+    const minQuoteOut = 260000n;
+    const nowTs = 1796710000000;
+    const transferIface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+
+    function buildTestCanaryEngine() {
+        const realAdapter = defaultAuthoritativeDexRegistry.getDexAdapter('polygon:quickswap-v3')!;
+        const wrappedAdapter = Object.create(realAdapter);
+        wrappedAdapter.getQuote = async ({ tokenIn, tokenOut }: any) => ({
+            dexId: 'polygon:quickswap-v3',
+            networkId: 'polygon',
+            chainId: 137,
+            tokenIn,
+            tokenOut,
+            amountIn: 1000000000000000000n,
+            expectedAmountOut: expectedQuoteOut,
+            minimumAmountOut: minQuoteOut,
+            poolAddress: '0x02294957e58b8b1e237700167576507941326776',
+            quoteTimestamp: nowTs - 1000,
+            expiration: nowTs + 60000
+        });
+        wrappedAdapter.buildSwapTransaction = async () => ({
+            router: routerAddr,
+            calldata: '0x1234567890abcdef',
+            value: '0',
+            gasLimit: '250000',
+            semanticHash: keccak256(toUtf8Bytes('canary-task106-semantic-hash'))
+        });
+        wrappedAdapter.simulateSwap = async () => ({
+            isSuccess: true,
+            semanticEquivalenceValid: true,
+            minimumOutputValid: true,
+            gasReserveValid: true,
+            preflightPassed: true
+        });
+        const fakeDexRegistry = Object.create(defaultAuthoritativeDexRegistry);
+        fakeDexRegistry.getDexAdapter = (_dexId: string) => wrappedAdapter;
+        return new DexCanaryExecutionEngine(fakeDexRegistry);
+    }
+
+    function encodeTransferLog(amount: bigint, recipient = userAddr, token = polUsdcAddr) {
+        const ev = transferIface.encodeEventLog(transferIface.getEvent('Transfer')!, [routerAddr, recipient, amount]);
+        return { address: token, topics: ev.topics as string[], data: ev.data };
+    }
+
+    function buildMockProvider(callHandler?: (tx: any) => Promise<string>) {
+        return {
+            getBalance: async () => Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI + 10n ** 17n,
+            call: callHandler || (async () => '0x'),
+            estimateGas: async () => 180000n,
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1000000000n })
+        } as any;
+    }
+
+    const fixtureNativeBal = Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI + 10n ** 17n;
+    const fixtureTokenBal = 5000000000000000000n;
+    const fixtureAllowance = 5000000000000000000n;
+
+    await t.test('1. PREFLIGHT_ONLY preserves estimate fields cleanly without claiming verified live settlement', async () => {
+        const engine = buildTestCanaryEngine();
+        const res = await engine.executeCanary({
+            networkId: 'polygon',
+            dexId: 'polygon:quickswap-v3',
+            tokenInSymbol: 'WMATIC',
+            tokenOutSymbol: 'USDC',
+            amountInRaw: 1000000000000000000n,
+            slippageBps: 50,
+            userAddress: userAddr,
+            recipientAddress: userAddr,
+            userNativeBalance: fixtureNativeBal,
+            userTokenBalance: fixtureTokenBal,
+            currentAllowance: fixtureAllowance,
+            currentTime: nowTs
+        }, 'PREFLIGHT_ONLY');
+        assert.equal(res.expectedAmountOutRaw, expectedQuoteOut);
+        assert.equal(res.actualAmountOutRaw, null);
+        assert.equal(res.actualOutputVerified, false);
+        assert.equal(res.balanceDeltaVerified, false);
+        assert.equal(res.settlementVerified, false);
+        assert.equal(res.liveExecutionVerified, false);
+    });
+
+    await t.test('2. LIVE_ONCHAIN succeeds with genuine Transfer log + paired output balanceOf delta', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const actualOut = 269123n; // differs from expectedQuoteOut (268500n)
+        let currentOutBal = 1000000n;
+        const mockProvider = buildMockProvider(async (tx: any) => {
+            if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231') && tx?.to?.toLowerCase() === polUsdcAddr.toLowerCase()) {
+                return '0x' + currentOutBal.toString(16).padStart(64, '0');
+            }
+            return '0x';
+        });
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => {
+                currentOutBal = 1000000n + actualOut;
+                return {
+                    hash: txHash,
+                    wait: async () => ({
+                        status: 1,
+                        transactionHash: txHash,
+                        blockNumber: 94484999,
+                        gasUsed: 162000n,
+                        effectiveGasPrice: 25000000000n,
+                        logs: [encodeTransferLog(actualOut)]
+                    })
+                };
+            }
+        };
+        const res = await engine.executeCanary({
+            networkId: 'polygon',
+            dexId: 'polygon:quickswap-v3',
+            tokenInSymbol: 'WMATIC',
+            tokenOutSymbol: 'USDC',
+            amountInRaw: 1000000000000000000n,
+            slippageBps: 50,
+            userAddress: userAddr,
+            recipientAddress: userAddr,
+            userTokenBalance: fixtureTokenBal,
+            currentAllowance: fixtureAllowance,
+            provider: mockProvider,
+            signer: mockSigner,
+            liveOnchainAuthorized: true,
+            currentTime: nowTs
+        }, 'LIVE_ONCHAIN');
+        assert.equal(res.success, true);
+        assert.equal(res.actualAmountOutRaw, actualOut);
+        assert.equal(res.balanceBefore, 1000000n);
+        assert.equal(res.balanceAfter, 1000000n + actualOut);
+        assert.equal(res.balanceDeltaVerified, true);
+        assert.equal(res.settlementVerified, true);
+        assert.equal(res.gasUsed, 162000n);
+    });
+
+    await t.test('3. LIVE_ONCHAIN fails closed when receipt is missing', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        const mockProvider = buildMockProvider();
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({ hash: txHash, wait: async () => null })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: mockProvider,
+                signer: mockSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof SourceSwapFailedError);
+    });
+
+    await t.test('4. LIVE_ONCHAIN rejects reverted receipt status 0', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+        const mockProvider = buildMockProvider();
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({ status: 0, transactionHash: txHash, blockNumber: 94485000, logs: [] })
+            })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: mockProvider,
+                signer: mockSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof ReceiptRevertedError);
+    });
+
+    await t.test('5. LIVE_ONCHAIN rejects mismatched receipt transactionHash', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+        const wrongHash = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+        const mockProvider = buildMockProvider();
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({
+                    status: 1,
+                    transactionHash: wrongHash,
+                    blockNumber: 94485001,
+                    logs: [encodeTransferLog(268500n)]
+                })
+            })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: mockProvider,
+                signer: mockSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof StatusConflictError);
+    });
+
+    await t.test('6. LIVE_ONCHAIN refuses fallback to quote.expectedAmountOut on empty logs & missing balance observations', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0x1111111111111111111111111111111111111111111111111111111111111111';
+        const mockProvider = buildMockProvider();
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({ status: 1, transactionHash: txHash, blockNumber: 94485002, logs: [] })
+            })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: mockProvider,
+                signer: mockSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof SourceSwapFailedError);
+    });
+
+    await t.test('7. LIVE_ONCHAIN rejects asymmetric balance failure (never fabricates delta from pre-existing balance)', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0x2222222222222222222222222222222222222222222222222222222222222222';
+        let balCall = 0;
+        const mockProvider = buildMockProvider(async (tx: any) => {
+            if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                balCall++;
+                if (balCall === 1) {
+                    throw new Error('Pre-swap balanceOf RPC error');
+                }
+                return '0x' + 999999999n.toString(16).padStart(64, '0');
+            }
+            return '0x';
+        });
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({ status: 1, transactionHash: txHash, blockNumber: 94485003, logs: [] })
+            })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: mockProvider,
+                signer: mockSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof SourceSwapFailedError);
+    });
+
+    await t.test('8. LIVE_ONCHAIN rejects zero Transfer output & contradictory Transfer vs balance delta', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0x3333333333333333333333333333333333333333333333333333333333333333';
+        const zeroProvider = buildMockProvider();
+        const zeroSigner: any = {
+            getAddress: async () => userAddr,
+            provider: zeroProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({
+                    status: 1,
+                    transactionHash: txHash,
+                    blockNumber: 94485004,
+                    logs: [encodeTransferLog(0n)]
+                })
+            })
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: zeroProvider,
+                signer: zeroSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof SourceSwapFailedError);
+
+        let bal = 1000000n;
+        const conflictProvider = buildMockProvider(async (tx: any) => {
+            if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                return '0x' + bal.toString(16).padStart(64, '0');
+            }
+            return '0x';
+        });
+        const conflictSigner: any = {
+            getAddress: async () => userAddr,
+            provider: conflictProvider,
+            sendTransaction: async () => {
+                bal = 1261000n; // delta 261000n != 269000n Transfer log
+                return {
+                    hash: txHash,
+                    wait: async () => ({
+                        status: 1,
+                        transactionHash: txHash,
+                        blockNumber: 94485005,
+                        logs: [encodeTransferLog(269000n)]
+                    })
+                };
+            }
+        };
+        await assert.rejects(async () => {
+            await engine.executeCanary({
+                networkId: 'polygon',
+                dexId: 'polygon:quickswap-v3',
+                tokenInSymbol: 'WMATIC',
+                tokenOutSymbol: 'USDC',
+                amountInRaw: 1000000000000000000n,
+                slippageBps: 50,
+                userAddress: userAddr,
+                recipientAddress: userAddr,
+                userTokenBalance: fixtureTokenBal,
+                currentAllowance: fixtureAllowance,
+                provider: conflictProvider,
+                signer: conflictSigner,
+                liveOnchainAuthorized: true,
+                currentTime: nowTs
+            }, 'LIVE_ONCHAIN');
+        }, (err: any) => err instanceof StatusConflictError);
+    });
+
+    await t.test('9. LIVE_ONCHAIN with Transfer logs but unavailable balanceOf does NOT synthesize balanceAfter', async () => {
+        const engine = buildTestCanaryEngine();
+        const txHash = '0x4444444444444444444444444444444444444444444444444444444444444444';
+        const mockProvider = buildMockProvider();
+        const mockSigner: any = {
+            getAddress: async () => userAddr,
+            provider: mockProvider,
+            sendTransaction: async () => ({
+                hash: txHash,
+                wait: async () => ({
+                    status: 1,
+                    transactionHash: txHash,
+                    blockNumber: 94485006,
+                    logs: [encodeTransferLog(271000n)]
+                })
+            })
+        };
+        const res = await engine.executeCanary({
+            networkId: 'polygon',
+            dexId: 'polygon:quickswap-v3',
+            tokenInSymbol: 'WMATIC',
+            tokenOutSymbol: 'USDC',
+            amountInRaw: 1000000000000000000n,
+            slippageBps: 50,
+            userAddress: userAddr,
+            recipientAddress: userAddr,
+            userTokenBalance: fixtureTokenBal,
+            currentAllowance: fixtureAllowance,
+            provider: mockProvider,
+            signer: mockSigner,
+            liveOnchainAuthorized: true,
+            currentTime: nowTs
+        }, 'LIVE_ONCHAIN');
+        assert.equal(res.actualAmountOutRaw, 271000n);
+        assert.equal(res.balanceBefore, null);
+        assert.equal(res.balanceAfter, null);
+        assert.equal(res.balanceDeltaVerified, false);
+        assert.equal(res.settlementVerified, true);
     });
 });

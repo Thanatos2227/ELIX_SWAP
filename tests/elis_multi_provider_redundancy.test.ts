@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import { MultiProviderRpcManager } from '@elis/chains';
 import { MultiProviderRpcClient, CrossChainStatusReconciler, CrossChainRecoveryEngine, InMemoryCrossChainStateRepository } from '@elis/execution';
 import { AllProvidersUnavailableError, ChainIdMismatchError, BroadcastUncertainError, RpcTimeoutError, RpcRateLimitError } from '@elis/contracts';
@@ -394,14 +395,28 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
     await t.test('21. Mined on-chain receipt takes precedence over pending bridge API response', async () => {
         const repo = new InMemoryCrossChainStateRepository();
         const client = new MultiProviderRpcClient();
+        const arbUsdc = '0xaf88d065e77c8cc2239327c5edb3a432268e5831';
+        const recipient = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+        const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+        const transferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', recipient, 99950000n]);
         client.getTransactionReceipt = async () => ({
             status: 1,
-            blockNumber: 123456
+            blockNumber: 123456,
+            logs: [{ address: arbUsdc, topics: transferLog.topics, data: transferLog.data }]
         });
         const reconciler = new CrossChainStatusReconciler({
             repository: repo,
             rpcClient: client
         });
+        const mockQuote = {
+            sourceChainId: 'ethereum',
+            destinationChainId: 'arbitrum',
+            sourceToken: { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+            destinationToken: { symbol: 'USDC', address: arbUsdc },
+            sourceAmountRaw: '100000000',
+            destinationAmountRaw: '99950000',
+            minDestinationAmountRaw: '99000000'
+        };
         await repo.createProviderOrder({
             orderId: 'order-mined-receipt',
             intentId: 'intent-mined-receipt',
@@ -410,8 +425,8 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             destinationChainId: 'arbitrum',
             sourceTxHash: '0x6666666666666666666666666666666666666666666666666666666666666666',
             destinationTxHash: '0x7777777777777777777777777777777777777777777777777777777777777777',
-            recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-            quoteJson: '',
+            recipient,
+            quoteJson: JSON.stringify(mockQuote),
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -423,8 +438,25 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
     await t.test('22. Duplicate reconciliation runs are completely idempotent', async () => {
         const repo = new InMemoryCrossChainStateRepository();
         const client = new MultiProviderRpcClient();
-        client.getTransactionReceipt = async () => ({ status: 1, blockNumber: 100 });
+        const arbUsdc = '0xaf88d065e77c8cc2239327c5edb3a432268e5831';
+        const recipient = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+        const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+        const transferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', recipient, 99950000n]);
+        client.getTransactionReceipt = async () => ({
+            status: 1,
+            blockNumber: 100,
+            logs: [{ address: arbUsdc, topics: transferLog.topics, data: transferLog.data }]
+        });
         const reconciler = new CrossChainStatusReconciler({ repository: repo, rpcClient: client });
+        const mockQuote = {
+            sourceChainId: 'ethereum',
+            destinationChainId: 'arbitrum',
+            sourceToken: { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+            destinationToken: { symbol: 'USDC', address: arbUsdc },
+            sourceAmountRaw: '100000000',
+            destinationAmountRaw: '99950000',
+            minDestinationAmountRaw: '99000000'
+        };
         await repo.createProviderOrder({
             orderId: 'order-idempotent',
             intentId: 'intent-idempotent',
@@ -433,8 +465,8 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             destinationChainId: 'arbitrum',
             sourceTxHash: '0x8888888888888888888888888888888888888888888888888888888888888888',
             destinationTxHash: '0x9999999999999999999999999999999999999999999999999999999999999999',
-            recipient: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-            quoteJson: '',
+            recipient,
+            quoteJson: JSON.stringify(mockQuote),
             status: 'FULFILLING',
             createdAt: Date.now(),
             updatedAt: Date.now()

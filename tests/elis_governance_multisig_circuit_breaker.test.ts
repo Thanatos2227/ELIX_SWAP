@@ -249,6 +249,7 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
         allowanceReadiness: 'SUFFICIENT',
         authorizedBy: 'OPERATOR_CEREMONY',
         validityMs: 60000,
+        simulationTimestamp: now,
       });
 
       // Valid Context Verification -> PASSES
@@ -262,6 +263,7 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
         sourceSpokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
         inputAmountRaw: '1000000',
         calldata: mockCalldata,
+        currentChainTimestamp: Math.floor(now / 1000),
       });
       assert.equal(verifyResult.authorized, true);
 
@@ -278,6 +280,7 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
             sourceSpokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
             inputAmountRaw: '1000000',
             calldata: mockCalldata + 'deadbeef',
+            currentChainTimestamp: Math.floor(now / 1000),
           }),
         /CALLDATA_HASH_MISMATCH/
       );
@@ -295,6 +298,7 @@ describe('ELIS — Governance Multisig & Emergency Circuit Breaker Drill Suite',
             sourceSpokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
             inputAmountRaw: '1000000',
             calldata: mockCalldata,
+            currentChainTimestamp: Math.floor(now / 1000),
           }),
         /RECIPIENT_MISMATCH/
       );

@@ -5,7 +5,7 @@ import { defaultChainRegistry, ELIS_SUPPORTED_CHAINS, defaultMultiProviderRpcMan
 import { DEFAULT_TOKENS, defaultTokenService, defaultMarketDataService, LiveMarketData, MarketStatus } from '@elis/tokens';
 import { defaultElisRouter, validateAndSanitizeAmount, parseTokenUnits, isNativeToken } from '@elis/routing';
 import { isElisDeployed } from '@elis/contracts';
-import { defaultExecutionCoordinator, ExecutionStateMachine, defaultCrossChainTracker, ActiveCrossChainOrder } from '@elis/execution';
+import { defaultExecutionCoordinator, ExecutionStateMachine, defaultCrossChainTracker, ActiveCrossChainOrder } from '@elis/execution/browser';
 import { defaultThemeManager } from '@elis/ui';
 import { connectToWalletProvider, checkAuthorizedAccounts, revokeWalletPermissions, verifyRevocation, formatAddress, isExplicitlyDisconnected, setExplicitlyDisconnected, getStoredWalletSession, setStoredWalletSession, clearStoredWalletSession } from '../utils/walletDetector';
 const THEME_STORAGE_KEY = 'elixswap-theme';

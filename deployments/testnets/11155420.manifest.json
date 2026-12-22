@@ -1,0 +1,153 @@
+{
+  "manifestVersion": "1.0.0",
+  "schemaVersion": "elis.deployment-manifest.v1",
+  "networkId": "optimism_sepolia",
+  "networkIdentityKey": "EVM:eip155:11155420",
+  "chainId": 11155420,
+  "environment": "TESTNET",
+  "provenance": "MANIFEST_DECLARATION_ONLY",
+  "compilerVersion": "0.8.24",
+  "sourceCommit": null,
+  "deploymentTimestamp": null,
+  "verificationStatus": "NOT_DEPLOYED",
+  "evidenceReferences": [],
+  "ownershipGovernance": {
+    "expectedGovernanceAddress": null,
+    "observedGovernanceOwner": null,
+    "pendingGovernanceAddress": null,
+    "emergencyPauseGuardian": null,
+    "ownershipVerified": false,
+    "ownershipEvidenceRef": null
+  },
+  "requiredDependencies": {
+    "weth": {
+      "dependencyName": "Wrapped Ether (Optimism Sepolia)",
+      "address": null,
+      "requiredForExecution": true,
+      "sourceConfigRef": "chains.data.ts:optimism_sepolia (missing WETH entry)",
+      "bytecodeVerified": false
+    },
+    "usdc": {
+      "dependencyName": "USD Coin (Optimism Sepolia)",
+      "address": "0x5fd84259d66Cd46123540766Be93DFE6D43130D7",
+      "requiredForExecution": true,
+      "sourceConfigRef": "chains.data.ts:optimism_sepolia.defaultTokens[USDC]",
+      "bytecodeVerified": false
+    },
+    "acrossV3SpokePool": {
+      "dependencyName": "Across V3 SpokePool (Optimism Sepolia)",
+      "address": "0x4e8E101924eDE233C13e2D8622DC8aED2872d505",
+      "requiredForExecution": true,
+      "sourceConfigRef": "protocols/across.ts:ACROSS_V3_SPOKE_POOLS[11155420]",
+      "bytecodeVerified": false
+    },
+    "permit2": {
+      "dependencyName": "Permit2 (Optimism Sepolia)",
+      "address": null,
+      "requiredForExecution": false,
+      "sourceConfigRef": "protocols/permit2.ts (Optimism Sepolia 11155420 optional/disabled; Deploy.s.sol defaults _permit2 to address(0))",
+      "bytecodeVerified": false
+    }
+  },
+  "contracts": {
+    "treasury": {
+      "contractName": "ElisTreasury",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "feeController": {
+      "contractName": "ElisFeeController",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v1Factory": {
+      "contractName": "ElisV1Factory",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v1Router": {
+      "contractName": "ElisV1Router",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v2Factory": {
+      "contractName": "ElisV2Factory",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v2Router": {
+      "contractName": "ElisV2Router",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v3Factory": {
+      "contractName": "ElisV3Factory",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v3Router": {
+      "contractName": "ElisV3Router",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "v3PositionManager": {
+      "contractName": "ElisV3PositionManager",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "unifiedRouter": {
+      "contractName": "ElisRouter",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    },
+    "crossChainRouter": {
+      "contractName": "ElisCrossChainRouter",
+      "address": null,
+      "deploymentTxHash": null,
+      "deploymentBlockNumber": null,
+      "runtimeBytecodeHash": null,
+      "verificationStatus": "NOT_DEPLOYED",
+      "evidenceReferences": []
+    }
+  }
+}

@@ -146,10 +146,13 @@ export class CompositeSettlementMonitoringEngine {
             this.emitTelemetry(record, 'SOURCE_SWAP_FAILED', 'FAILED', 'TIER_1_ONCHAIN_RECEIPT', params.txHash);
             return record;
         }
+        if (params.actualOutputRaw === undefined || params.actualOutputRaw <= 0n) {
+            throw new Error(`[CompositeMonitoring] Verified positive actualOutputRaw is required when recording confirmed source swap for ${params.intentId}.`);
+        }
         record.sourceSwapState = 'CONFIRMED';
         record.sourceTxHash = params.txHash;
         record.sourceBlockNumber = params.blockNumber;
-        record.actualSourceOutputRaw = params.actualOutputRaw ?? record.intent.inputAmountRaw;
+        record.actualSourceOutputRaw = params.actualOutputRaw;
         record.refreshedBridgeAmountRaw = record.actualSourceOutputRaw;
         record.overallState = 'SOURCE_CONFIRMED';
         record.updatedAt = now;

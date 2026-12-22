@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 
 import { defaultChainRegistry } from '../packages/chains/src/registry';
 import { DEFAULT_TOKENS, UNSUPPORTED_TOKEN_METADATA, defaultTokenService, defaultMarketDataService } from '../packages/tokens/src';
@@ -437,6 +438,17 @@ test('17. Full End-to-End Swap Execution Lifecycle (EVM & Solana)', async () => 
   });
 
   const user = '0x1234567890abcdef1234567890abcdef12345678';
+  const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+  const encodedTransfer = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, [
+    quote.bestRoute.execution?.to || '0xE592427A0AEce92De3Edee1F18E0157C05861564',
+    user,
+    BigInt(quote.amountOutRaw)
+  ]);
+  const receiptLogs = [{
+    address: tokenOut.address,
+    topics: encodedTransfer.topics,
+    data: encodedTransfer.data
+  }];
   const mockSigner = {
     getAddress: async () => user,
     sendTransaction: async (_tx: any) => ({
@@ -447,7 +459,7 @@ test('17. Full End-to-End Swap Execution Lifecycle (EVM & Solana)', async () => 
         blockNumber: 12345678,
         gasUsed: BigInt(150000),
         gasPrice: BigInt(30000000000),
-        logs: []
+        logs: receiptLogs
       })
     }),
     provider: {
@@ -461,7 +473,7 @@ test('17. Full End-to-End Swap Execution Lifecycle (EVM & Solana)', async () => 
         blockNumber: 12345678,
         gasUsed: BigInt(150000),
         gasPrice: BigInt(30000000000),
-        logs: []
+        logs: receiptLogs
       })
     }
   } as any;
@@ -470,7 +482,8 @@ test('17. Full End-to-End Swap Execution Lifecycle (EVM & Solana)', async () => 
     quote,
     userAddress: user,
     signer: mockSigner,
-    stateMachine
+    stateMachine,
+    maxGasCeiling: 1000000n
   });
 
   assert.ok(receipt);

@@ -775,28 +775,28 @@ describe('ELIS — PHASE 1 TASK 33: ECONOMIC SAFETY, SLIPPAGE & VALUE-PROTECTION
         });
     });
     describe('Part 15 — Quote Freshness & Staleness Lifecycle', () => {
-        test('Freshness 1: classifies quote < 90s as FRESH', () => {
+        test('Freshness 1: classifies quote < 45s as FRESH', () => {
             const now = 1000000;
             const quoteTime = now - 30000;
             const res = validateQuoteFreshnessEconomics(quoteTime, now);
             assert.equal(res.freshnessState, 'FRESH');
             assert.equal(res.ageMs, 30000);
         });
-        test('Freshness 2: classifies quote between 90s and 120s as EXPIRING_SOON', () => {
+        test('Freshness 2: classifies quote between 45s and 60s ceiling as EXPIRING_SOON', () => {
             const now = 1000000;
-            const quoteTime = now - 100000;
+            const quoteTime = now - 50000;
             const res = validateQuoteFreshnessEconomics(quoteTime, now);
             assert.equal(res.freshnessState, 'EXPIRING_SOON');
-            assert.equal(res.ageMs, 100000);
+            assert.equal(res.ageMs, 50000);
         });
-        test('Freshness 3: throws QuoteFreshnessExpiredError for quote > 120s', () => {
+        test('Freshness 3: throws QuoteFreshnessExpiredError for quote > 60s', () => {
             const now = 1000000;
-            const quoteTime = now - 120001;
+            const quoteTime = now - 60001;
             assert.throws(() => validateQuoteFreshnessEconomics(quoteTime, now), QuoteFreshnessExpiredError);
         });
-        test('Freshness 4: classifies zero or missing timestamp as UNKNOWN', () => {
-            const res = validateQuoteFreshnessEconomics(0);
-            assert.equal(res.freshnessState, 'UNKNOWN');
+        test('Freshness 4: throws QuoteFreshnessExpiredError for zero, missing, or future timestamp', () => {
+            assert.throws(() => validateQuoteFreshnessEconomics(0, 1000000), QuoteFreshnessExpiredError);
+            assert.throws(() => validateQuoteFreshnessEconomics(1000005, 1000000), QuoteFreshnessExpiredError);
         });
     });
     describe('Part 16 — Route Arbitration Economic Safety', () => {
@@ -1160,10 +1160,10 @@ describe('ELIS — PHASE 1 TASK 33: ECONOMIC SAFETY, SLIPPAGE & VALUE-PROTECTION
             }), EconomicSafetyBreachError);
         });
         test('Attack 11: Quote Expiration — rejects quote executed past expiration timestamp', () => {
-            assert.throws(() => validateQuoteFreshnessEconomics(1000, 200000, 120000), QuoteFreshnessExpiredError);
+            assert.throws(() => validateQuoteFreshnessEconomics(1000, 200000, 60000), QuoteFreshnessExpiredError);
         });
-        test('Attack 12: Quote Staleness — rejects quote older than 120 seconds', () => {
-            assert.throws(() => validateQuoteFreshnessEconomics(Date.now() - 130000), QuoteFreshnessExpiredError);
+        test('Attack 12: Quote Staleness — rejects quote older than 60 seconds', () => {
+            assert.throws(() => validateQuoteFreshnessEconomics(Date.now() - 61000), QuoteFreshnessExpiredError);
         });
         test('Attack 13: Actual Output Spoofing — rejects fabricated output with no receipt logs or balance delta', () => {
             assert.throws(() => extractActualSourceSwapOutput({

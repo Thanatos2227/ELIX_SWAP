@@ -1,7 +1,7 @@
 import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, Wallet, getAddress, parseEther } from 'ethers';
-import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
+import { defaultDexCanaryExecutionEngine, validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
+import { EXPECTED_OPERATOR_ADDRESS, validateIsolatedPolygonBroadcastUrl, assertIsolatedBroadcastWalletBinding, selectHealthyPolygonReadProvider } from './execute-controlled-polygon-crosschain';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
 const PROVIDER_OPERATION_TIMEOUT_MS = 60000;
 const processTimer = setTimeout(() => {
@@ -49,22 +49,84 @@ export interface Task43BExecutionReport {
     allGatesPassed: boolean;
     status: 'SUCCESS_READINESS_CONFIRMED' | 'BLOCKED_NO_LOCAL_SIGNER' | 'FAILED_PREFLIGHT';
 }
-async function getQuorumProvider(): Promise<JsonRpcProvider> {
-    for (const rpcUrl of POLYGON_HEALTHY_RPCS) {
-        try {
-            const fetchReq = new FetchRequest(rpcUrl);
-            fetchReq.timeout = PROVIDER_OPERATION_TIMEOUT_MS;
-            const p = new JsonRpcProvider(fetchReq, 137, { staticNetwork: true });
-            await p.getBlockNumber();
-            return p;
-        }
-        catch {
-            continue;
-        }
-    }
-    throw new Error('RPC Consensus Error: All healthy Polygon RPC providers failed to respond');
+export type OwnedOrRawWmaticProvider =
+    | PrepareWmaticProvider
+    | { provider: PrepareWmaticProvider; owned: boolean };
+export async function getQuorumProviderWithOwnership(probeOptions?: {
+    rpcUrls?: readonly string[];
+    sharedProvider?: PrepareWmaticProvider;
+    probeFactory?: (rpcUrl: string, timeoutMs: number) => PrepareWmaticProvider;
+}): Promise<{ provider: PrepareWmaticProvider; owned: boolean }> {
+    return selectHealthyPolygonReadProvider<PrepareWmaticProvider>({
+        rpcUrls: probeOptions?.rpcUrls ?? POLYGON_HEALTHY_RPCS,
+        timeoutMs: PROVIDER_OPERATION_TIMEOUT_MS,
+        sharedProvider: probeOptions?.sharedProvider,
+        probeFactory: probeOptions?.probeFactory
+    });
 }
-export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
+export async function getQuorumProvider(probeOptions?: {
+    rpcUrls?: readonly string[];
+    sharedProvider?: PrepareWmaticProvider;
+    probeFactory?: (rpcUrl: string, timeoutMs: number) => PrepareWmaticProvider;
+}): Promise<PrepareWmaticProvider> {
+    const res = await getQuorumProviderWithOwnership(probeOptions);
+    return res.provider;
+}
+export interface PrepareWmaticProvider {
+    getBalance(address: string): Promise<bigint>;
+    getTransactionCount(address: string): Promise<number>;
+    getBlockNumber(): Promise<number>;
+    getFeeData(): Promise<any>;
+    call(tx: any): Promise<string>;
+    estimateGas(tx: any): Promise<bigint>;
+    getNetwork(): Promise<{ chainId: bigint | number }>;
+    destroy?: () => void | Promise<void>;
+}
+export interface PrepareWmaticOptions {
+    env?: Record<string, string | undefined>;
+    readProvider?: PrepareWmaticProvider;
+    readProviderFactory?: () => Promise<OwnedOrRawWmaticProvider>;
+    broadcastProviderFactory?: (rpcUrl: string) => PrepareWmaticProvider;
+    canaryEngine?: Pick<typeof defaultDexCanaryExecutionEngine, 'executeCanary'>;
+}
+async function safeDestroyProvider(p: { destroy?: () => void | Promise<void> } | null | undefined): Promise<void> {
+    if (!p || typeof p.destroy !== 'function') {
+        return;
+    }
+    try {
+        await p.destroy();
+    }
+    catch {
+    }
+}
+export async function createVerifiedIsolatedPolygonBroadcastProvider(params: {
+    rpcUrl: string;
+    readProvider: PrepareWmaticProvider;
+    broadcastProviderFactory?: (rpcUrl: string) => PrepareWmaticProvider;
+}): Promise<PrepareWmaticProvider> {
+    const candidateBroadcastProvider = params.broadcastProviderFactory
+        ? params.broadcastProviderFactory(params.rpcUrl)
+        : (() => {
+            const bReq = new FetchRequest(params.rpcUrl);
+            bReq.timeout = PROVIDER_OPERATION_TIMEOUT_MS;
+            return new JsonRpcProvider(bReq, 137, { staticNetwork: true });
+        })();
+    if (candidateBroadcastProvider === params.readProvider) {
+        throw new Error('SHARED_READ_PROVIDER_FORBIDDEN_FOR_BROADCAST: Broadcast provider cannot reuse shared read provider');
+    }
+    try {
+        const bNet = await candidateBroadcastProvider.getNetwork();
+        if (BigInt(bNet.chainId) !== 137n) {
+            throw new Error(`CHAIN_ID_MISMATCH: Isolated broadcast provider reported chainId ${bNet.chainId.toString()}, expected 137`);
+        }
+        return candidateBroadcastProvider;
+    }
+    catch (err) {
+        await safeDestroyProvider(candidateBroadcastProvider);
+        throw err;
+    }
+}
+export async function runTask43BPreparation(options?: PrepareWmaticOptions): Promise<Task43BExecutionReport> {
     console.log('================================================================');
     console.log('ELIS — TASK 43B: PREPARATORY WMATIC FUNDING & APPROVAL RUNNER');
     console.log('================================================================');
@@ -74,9 +136,29 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
     console.log('USDC_CONTRACT:        ', USDC_ADDR);
     console.log('AUTHORIZED_WALLET:    ', EXPECTED_OPERATOR_ADDRESS);
     console.log('================================================================\n');
-    const provider = await getQuorumProvider();
-    const wmaticContract = new Contract(WMATIC_ADDR, WMATIC_ABI, provider);
-    const usdcContract = new Contract(USDC_ADDR, ERC20_ABI, provider);
+    const envObj = options?.env ?? process.env;
+    let ownedReadProvider: PrepareWmaticProvider | null = null;
+    let ownedBroadcastProvider: PrepareWmaticProvider | null = null;
+    try {
+    let provider: PrepareWmaticProvider;
+    if (options?.readProvider) {
+        provider = options.readProvider;
+    }
+    else {
+        const selectedRead = options?.readProviderFactory
+            ? await options.readProviderFactory()
+            : await getQuorumProviderWithOwnership();
+        if (selectedRead && typeof selectedRead === 'object' && 'provider' in selectedRead && 'owned' in selectedRead) {
+            provider = selectedRead.provider;
+            ownedReadProvider = selectedRead.owned ? selectedRead.provider : null;
+        }
+        else {
+            provider = selectedRead;
+            ownedReadProvider = selectedRead;
+        }
+    }
+    const wmaticContract = new Contract(WMATIC_ADDR, WMATIC_ABI, provider as any);
+    const usdcContract = new Contract(USDC_ADDR, ERC20_ABI, provider as any);
     console.log('[STAGE 1] Querying Live Baseline Polygon State...');
     const [polBalBefore, wmaticBalBefore, usdcBalBefore, allowanceBefore, currentNonce, blockNum] = await Promise.all([
         provider.getBalance(EXPECTED_OPERATOR_ADDRESS),
@@ -92,29 +174,45 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
     console.log(`  - WMATIC Balance:             ${wmaticBalBefore.toString()} wei (${formatUnits(wmaticBalBefore, 18)} WMATIC)`);
     console.log(`  - USDC Balance:               ${usdcBalBefore.toString()} raw (${formatUnits(usdcBalBefore, 6)} USDC)`);
     console.log(`  - Router Allowance:           ${allowanceBefore.toString()} wei (${formatUnits(allowanceBefore, 18)} WMATIC)\n`);
-    const rawKey = process.env.ELIS_MAINNET_PRIVATE_KEY ||
-        process.env.TESTNET_PRIVATE_KEY ||
-        process.env.ELIS_PRIVATE_KEY ||
-        process.env.PRIVATE_KEY;
-    const normalizedKey = normalizePrivateKey(rawKey);
-    let signerWallet: Wallet | null = null;
-    if (normalizedKey) {
+    const rawKey = envObj.ELIS_MAINNET_PRIVATE_KEY;
+    let broadcastProvider: PrepareWmaticProvider | null = null;
+    let isolatedSignerWallet: Wallet | null = null;
+    let signerAuthorized = false;
+    if (rawKey !== undefined && rawKey !== '') {
+        const { normalizedKey, derivedAddress } = validateAndNormalizeScopedPrivateKey(rawKey, {
+            scope: 'MAINNET',
+            context: 'prepare-wmatic'
+        });
+        let derivedWallet: Wallet;
         try {
-            const w = new Wallet(normalizedKey, provider);
-            if (w.address.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
-                signerWallet = w;
-                console.log(`[STAGE 2] Signer Verification: Authorized wallet match confirmed.`);
-            }
-            else {
-                console.error(`[STAGE 2] FAIL-CLOSED: Configured signer address does not match ${EXPECTED_OPERATOR_ADDRESS}`);
-                clearTimeout(processTimer);
-                process.exit(1);
-            }
+            derivedWallet = new Wallet(normalizedKey);
         }
         catch {
-            console.error(`[STAGE 2] FAIL-CLOSED: Signer wallet failed initialization`);
-            clearTimeout(processTimer);
-            process.exit(1);
+            throw new Error('SIGNER_INIT_FAILED: Signer wallet failed initialization');
+        }
+        if (derivedAddress.toLowerCase() !== EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
+            throw new Error(`SIGNER_ADDRESS_MISMATCH: Configured signer address does not match ${EXPECTED_OPERATOR_ADDRESS}`);
+        }
+        signerAuthorized = true;
+        console.log(`[STAGE 2] Signer Verification: Authorized wallet match confirmed (detached until broadcast isolation passes).`);
+        const bCheck = validateIsolatedPolygonBroadcastUrl({ env: envObj, sharedReadUrls: POLYGON_HEALTHY_RPCS });
+        if (bCheck.valid && bCheck.url) {
+            const verifiedBroadcastProvider = await createVerifiedIsolatedPolygonBroadcastProvider({
+                rpcUrl: bCheck.url,
+                readProvider: provider,
+                broadcastProviderFactory: options?.broadcastProviderFactory
+            });
+            ownedBroadcastProvider = verifiedBroadcastProvider;
+            broadcastProvider = verifiedBroadcastProvider;
+            isolatedSignerWallet = derivedWallet.connect(broadcastProvider as any);
+            assertIsolatedBroadcastWalletBinding({
+                wallet: isolatedSignerWallet,
+                readProvider: provider,
+                broadcastProvider
+            });
+        }
+        else {
+            console.log(`[STAGE 2] BROADCAST DISABLED (READ-ONLY PREFLIGHT ONLY): ${bCheck.reason}`);
         }
     }
     else {
@@ -156,13 +254,13 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
     let wrapTxHash: string | null = null;
     let wrapGasUsed: bigint | null = null;
     let wmaticBalAfter = wmaticBalBefore;
-    if (signerWallet && wrapEthCallPassed && wrapEthEstimateGasPassed && hasWrapBalance) {
-        console.log('\n[STAGE 3.1] Broadcasting Authorized POL -> WMATIC Wrap Transaction...');
+    if (isolatedSignerWallet && broadcastProvider && wrapEthCallPassed && wrapEthEstimateGasPassed && hasWrapBalance) {
+        console.log('\n[STAGE 3.1] Broadcasting Authorized POL -> WMATIC Wrap Transaction via Isolated Broadcast Provider...');
         const feeData = await provider.getFeeData();
         const maxFeePerGas = (feeData.maxFeePerGas || parseEther('0.0000003')) * 12n / 10n;
         const maxPriorityFeePerGas = feeData.maxPriorityFeePerGas || parseEther('0.00000003');
         try {
-            const wrapTx = await signerWallet.sendTransaction({
+            const wrapTx = await isolatedSignerWallet.sendTransaction({
                 to: WMATIC_ADDR,
                 data: wmaticContract.interface.encodeFunctionData('deposit'),
                 value: WRAP_AMOUNT,
@@ -184,9 +282,7 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
             }
         }
         catch (err: any) {
-            console.error(`[FATAL] Wrap broadcast or confirmation failed: ${err.message}`);
-            clearTimeout(processTimer);
-            process.exit(1);
+            throw new Error(`WRAP_BROADCAST_FAILED: Wrap broadcast or confirmation failed: ${err.message}`);
         }
     }
     else {
@@ -222,13 +318,13 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
     let approvalTxHash: string | null = null;
     let approvalGasUsed: bigint | null = null;
     let allowanceAfter = allowanceBefore;
-    if (signerWallet && approveEthCallPassed && approveEthEstimateGasPassed) {
-        console.log('\n[STAGE 4.1] Broadcasting Authorized WMATIC Approval Transaction...');
+    if (isolatedSignerWallet && broadcastProvider && approveEthCallPassed && approveEthEstimateGasPassed) {
+        console.log('\n[STAGE 4.1] Broadcasting Authorized WMATIC Approval Transaction via Isolated Broadcast Provider...');
         const feeData = await provider.getFeeData();
         const maxFeePerGas = (feeData.maxFeePerGas || parseEther('0.0000003')) * 12n / 10n;
         const maxPriorityFeePerGas = feeData.maxPriorityFeePerGas || parseEther('0.00000003');
         try {
-            const approveTx = await signerWallet.sendTransaction({
+            const approveTx = await isolatedSignerWallet.sendTransaction({
                 to: WMATIC_ADDR,
                 data: wmaticContract.interface.encodeFunctionData('approve', [QUICKSWAP_ROUTER, APPROVAL_AMOUNT]),
                 value: 0n,
@@ -250,9 +346,7 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
             }
         }
         catch (err: any) {
-            console.error(`[FATAL] Approval broadcast or confirmation failed: ${err.message}`);
-            clearTimeout(processTimer);
-            process.exit(1);
+            throw new Error(`APPROVAL_BROADCAST_FAILED: Approval broadcast or confirmation failed: ${err.message}`);
         }
     }
     else {
@@ -269,15 +363,16 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
         feeTierBps: 30,
         userAddress: EXPECTED_OPERATOR_ADDRESS,
         recipientAddress: EXPECTED_OPERATOR_ADDRESS,
-        signer: signerWallet,
-        provider,
+        signer: null,
+        provider: provider as any,
         userTokenBalance: wmaticBalAfter,
         userNativeBalance: polBalBefore,
         currentAllowance: allowanceAfter,
         gasReserveMin: MIN_GAS_RESERVE,
         liveOnchainAuthorized: false
     };
-    const preflightRes = await defaultDexCanaryExecutionEngine.executeCanary(canaryConfig, 'PREFLIGHT_ONLY');
+    const canaryEngine = options?.canaryEngine ?? defaultDexCanaryExecutionEngine;
+    const preflightRes = await canaryEngine.executeCanary(canaryConfig, 'PREFLIGHT_ONLY');
     console.log('\n================================================================');
     console.log('TASK 43B PREPARATORY READINESS GATE REPORT');
     console.log('================================================================');
@@ -291,10 +386,9 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
     console.log('ALL_25_GATES_PASSED:      ', preflightRes.preBroadcastGateReport.allGatesPassed);
     console.log('\n25-POINT GATE CHECKLIST:');
     console.log(JSON.stringify(preflightRes.preBroadcastGateReport.checklist, null, 2));
-    clearTimeout(processTimer);
-    const status = signerWallet && preflightRes.preBroadcastGateReport.allGatesPassed
+    const status = signerAuthorized && preflightRes.preBroadcastGateReport.allGatesPassed
         ? 'SUCCESS_READINESS_CONFIRMED'
-        : !signerWallet
+        : !signerAuthorized
             ? 'BLOCKED_NO_LOCAL_SIGNER'
             : 'FAILED_PREFLIGHT';
     return {
@@ -314,8 +408,24 @@ export async function runTask43BPreparation(): Promise<Task43BExecutionReport> {
         allGatesPassed: preflightRes.preBroadcastGateReport.allGatesPassed,
         status
     };
+    }
+    finally {
+        clearTimeout(processTimer);
+        const destroyedHandles = new Set<object>();
+        const destroyOwnedOnce = async (p: PrepareWmaticProvider | null | undefined) => {
+            if (!p || destroyedHandles.has(p)) {
+                return;
+            }
+            destroyedHandles.add(p);
+            await safeDestroyProvider(p);
+        };
+        await destroyOwnedOnce(ownedBroadcastProvider);
+        await destroyOwnedOnce(ownedReadProvider);
+    }
 }
-if (process.argv[1]?.includes('task43b-prepare-wmatic')) {
+if ((typeof require !== 'undefined' && require.main === module) ||
+    process.argv[1]?.includes('prepare-wmatic') ||
+    process.argv[1]?.includes('task43b-prepare-wmatic')) {
     runTask43BPreparation()
         .then((r) => {
         console.log('\nTASK 43B RESULT STATUS:', r.status);

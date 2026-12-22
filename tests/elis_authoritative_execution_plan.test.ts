@@ -1,5 +1,6 @@
 import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import { ExecutionPlan, QuoteRequest } from '@elis/types';
 import { DEFAULT_TOKENS } from '@elis/tokens';
 import { ExecutionPlanBuilder, ExecutionPlanValidator, ExecutionCoordinator, DestinationExecutionEngine, CrossChainTracker } from '../packages/execution/src';
@@ -456,7 +457,8 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
         const receipt = await coordinator.executeTrade({
             plan,
             userAddress: user,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(receipt.status, 'COMPLETED');
         assert.ok(receipt.txHash.startsWith('0x'));
@@ -556,7 +558,8 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
             plan,
             userAddress: user,
             signer: mockSigner,
-            skipDestinationWait: true
+            skipDestinationWait: true,
+            maxGasCeiling: 1000000n
         });
         assert.ok(receipt);
         assert.ok(receipt.txHash.startsWith('0x'));
@@ -862,7 +865,8 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
         const receipt = await coordinator.executeTrade({
             plan,
             userAddress: user,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(receipt.status, 'COMPLETED');
     });
@@ -991,9 +995,9 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
             ]
         };
         const coordinator = new ExecutionCoordinator();
-        await coordinator.executeTrade({ plan, userAddress: user, signer: mockSigner });
+        await coordinator.executeTrade({ plan, userAddress: user, signer: mockSigner, maxGasCeiling: 1000000n });
         assert.equal(broadcastCount, 1);
-        await coordinator.executeTrade({ plan, userAddress: user, signer: mockSigner });
+        await coordinator.executeTrade({ plan, userAddress: user, signer: mockSigner, maxGasCeiling: 1000000n });
         assert.equal(broadcastCount, 1, 'Idempotency must prevent second broadcast of identical planId + stepId');
     });
     test('20. Step with status=SUCCESS in plan is skipped and not re-executed', async () => {
@@ -1057,19 +1061,26 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
     test('21. Receipt query recovers confirmed transaction without submitting another', async () => {
         const existingTxHash = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
         const tracker = new CrossChainTracker();
+        const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+        const transferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, [routerContract, user, 2500000000n]);
         const verification = await tracker.verifyDestinationSettlement({
             destinationChainId: 'ethereum',
             destinationTxHash: existingTxHash,
             expectedRecipient: user,
+            expectedToken: usdcEth.address,
+            expectedMinAmountRaw: '2487500000',
             provider: {
                 getTransactionReceipt: async (h: string) => ({
                     status: 1,
                     hash: h,
-                    blockNumber: 55555
+                    blockNumber: 55555,
+                    logs: [{ address: usdcEth.address, topics: transferLog.topics, data: transferLog.data }]
                 })
             }
         });
         assert.equal(verification.isVerified, true);
+        assert.equal(verification.txConfirmed, true);
+        assert.equal(verification.actualDeliveredAmountRaw, '2500000000');
     });
     test('22. Solver Engine throws DestinationExecutionUnavailableError and never generates fake 0xd... hash', async () => {
         const destEngine = new DestinationExecutionEngine();

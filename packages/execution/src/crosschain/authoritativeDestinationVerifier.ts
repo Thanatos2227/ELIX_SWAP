@@ -45,6 +45,8 @@ export interface AuthoritativeDestinationVerificationParams {
     preBridgeBalanceRaw?: string | bigint;
     receipt?: {
         status: number | string;
+        transactionHash?: string;
+        hash?: string;
         blockNumber: number;
         blockHash?: string;
         gasUsed?: string | bigint;
@@ -188,9 +190,67 @@ export function verifyDestinationSettlement(
     let receiptGasUsed: string | undefined;
     let reorgDetected = false;
     let reorgReason: string | undefined;
+    let txHashMismatch = false;
+    let txHashMismatchReason: string | undefined;
     let confirmations: number | undefined;
     const requiredConfirmations = params.requiredConfirmations || 1;
     let isFinalized = false;
+
+    if (params.receipt || params.transaction) {
+        const TX_HEX64_REGEX = /^0x[0-9a-fA-F]{64}$/;
+        const TX_PREFIXED_REGEX = /^0x[^\s]+$/;
+        const expectedTxHash = typeof params.destinationTxHash === 'string' ? params.destinationTxHash.trim() : '';
+        const rawReceiptTxHash = params.receipt ? (params.receipt.transactionHash ?? params.receipt.hash) : undefined;
+        const rawTxLookupHash = params.transaction?.hash;
+        const hashCandidates: Array<{ label: string; value: string }> = [];
+        if (expectedTxHash.length > 0 && TX_PREFIXED_REGEX.test(expectedTxHash)) {
+            hashCandidates.push({ label: 'destinationTxHash', value: expectedTxHash });
+        } else if (expectedTxHash.length > 0) {
+            txHashMismatch = true;
+            txHashMismatchReason = `Destination destinationTxHash (${expectedTxHash}) is malformed.`;
+        }
+        if (rawReceiptTxHash !== undefined && rawReceiptTxHash !== null) {
+            const receiptTxHash = typeof rawReceiptTxHash === 'string' ? rawReceiptTxHash.trim() : '';
+            if (typeof rawReceiptTxHash !== 'string' || !TX_PREFIXED_REGEX.test(receiptTxHash)) {
+                if (expectedTxHash.length > 0 || (typeof rawTxLookupHash === 'string' && rawTxLookupHash.trim().length > 0)) {
+                    txHashMismatch = true;
+                    txHashMismatchReason = `Destination receipt transaction hash (${String(rawReceiptTxHash)}) is malformed.`;
+                }
+            }
+            else {
+                hashCandidates.push({ label: 'receipt.transactionHash', value: receiptTxHash });
+            }
+        }
+        if (rawTxLookupHash !== undefined && rawTxLookupHash !== null) {
+            const txLookupHash = typeof rawTxLookupHash === 'string' ? rawTxLookupHash.trim() : '';
+            if (typeof rawTxLookupHash !== 'string' || !TX_PREFIXED_REGEX.test(txLookupHash)) {
+                if (!txHashMismatch && (expectedTxHash.length > 0 || hashCandidates.length > 0)) {
+                    txHashMismatch = true;
+                    txHashMismatchReason = `Destination lookup transaction.hash (${String(rawTxLookupHash)}) is malformed.`;
+                }
+            }
+            else {
+                hashCandidates.push({ label: 'transaction.hash', value: txLookupHash });
+            }
+        }
+        if (!txHashMismatch && hashCandidates.length >= 2) {
+            const hasFullHex64 = hashCandidates.some((c) => TX_HEX64_REGEX.test(c.value));
+            const anchor = hashCandidates[0];
+            for (let i = 0; i < hashCandidates.length; i++) {
+                const cand = hashCandidates[i];
+                if (hasFullHex64 && !TX_HEX64_REGEX.test(cand.value)) {
+                    txHashMismatch = true;
+                    txHashMismatchReason = `Conflicting destination transaction identity: ${cand.label} (${cand.value}) is not a valid 64-byte hex hash.`;
+                    break;
+                }
+                if (i > 0 && anchor.value.toLowerCase() !== cand.value.toLowerCase()) {
+                    txHashMismatch = true;
+                    txHashMismatchReason = `Conflicting destination transaction identity: ${anchor.label} (${anchor.value}) does not match ${cand.label} (${cand.value}).`;
+                    break;
+                }
+            }
+        }
+    }
 
     if (params.receipt) {
         const rawStatus = params.receipt.status;
@@ -223,12 +283,12 @@ export function verifyDestinationSettlement(
         evidences.push({
             tier: 'TIER_1_ONCHAIN_RECEIPT',
             priority: 1,
-            verified: isSuccess && !reorgDetected,
-            status: reorgDetected ? 'MISMATCH' : (isSuccess ? 'CONFIRMED' : 'REVERTED'),
+            verified: isSuccess && !reorgDetected && !txHashMismatch,
+            status: reorgDetected || txHashMismatch ? 'MISMATCH' : (isSuccess ? 'CONFIRMED' : 'REVERTED'),
             txHash: params.destinationTxHash || params.transaction?.hash,
             blockNumber: receiptBlockNumber,
             blockHash: receiptBlockHash,
-            details: { gasUsed: receiptGasUsed, rawStatus, confirmations, requiredConfirmations, isFinalized, reorgDetected },
+            details: { gasUsed: receiptGasUsed, rawStatus, confirmations, requiredConfirmations, isFinalized, reorgDetected, txHashMismatch },
             timestamp: now
         });
     } else if (params.destinationTxHash) {
@@ -256,10 +316,12 @@ export function verifyDestinationSettlement(
             tokenMatched = true;
             const nativeVal = BigInt(params.transaction.value?.toString() || '0');
             actualDeliveredAmountRaw = nativeVal.toString();
-            if (nativeVal >= expectedMinAmount) {
+            if (nativeVal > 0n && nativeVal >= expectedMinAmount) {
                 transferFound = true;
             } else {
-                transferMismatchReason = `Native transfer value ${nativeVal.toString()} is below expected minimum ${expectedMinAmount.toString()}`;
+                transferMismatchReason = nativeVal <= 0n
+                    ? 'Native transfer value must be strictly positive.'
+                    : `Native transfer value ${nativeVal.toString()} is below expected minimum ${expectedMinAmount.toString()}`;
             }
         }
     } else if (params.receipt?.logs && Array.isArray(params.receipt.logs)) {
@@ -268,12 +330,12 @@ export function verifyDestinationSettlement(
         let totalRecipientAmount = 0n;
 
         for (const log of params.receipt.logs) {
-            if (log.address.toLowerCase() === expectedToken) {
+            if ((log.address || '').toLowerCase() === expectedToken) {
                 tokenMatched = true;
                 try {
                     const parsed = erc20Iface.parseLog({ topics: log.topics, data: log.data });
                     if (parsed && parsed.name === 'Transfer') {
-                        const transferTo = parsed.args.to.toLowerCase();
+                        const transferTo = (parsed.args.to || '').toLowerCase();
                         const transferVal = BigInt(parsed.args.value.toString());
                         if (transferTo === expectedRecipient) {
                             deliveredToExpectedRecipient = true;
@@ -288,10 +350,12 @@ export function verifyDestinationSettlement(
 
         if (deliveredToExpectedRecipient) {
             actualDeliveredAmountRaw = totalRecipientAmount.toString();
-            if (totalRecipientAmount >= expectedMinAmount) {
+            if (totalRecipientAmount > 0n && totalRecipientAmount >= expectedMinAmount) {
                 transferFound = true;
             } else {
-                transferMismatchReason = `Delivered amount ${totalRecipientAmount.toString()} below minimum expected ${expectedMinAmount.toString()}`;
+                transferMismatchReason = totalRecipientAmount <= 0n
+                    ? 'Delivered Transfer amount must be strictly positive.'
+                    : `Delivered amount ${totalRecipientAmount.toString()} below minimum expected ${expectedMinAmount.toString()}`;
             }
         }
 
@@ -313,13 +377,23 @@ export function verifyDestinationSettlement(
 
     // 6. Balance Delta Verification (Tier 4: Provenance-Guarded)
     let balanceDeltaConfirmed = false;
+    let transferBalanceConflict = false;
+    let transferBalanceConflictReason: string | undefined;
+    let totalBalanceDelta = 0n;
     if (params.currentBalanceRaw !== undefined && params.currentBalanceRaw !== null) {
         if (params.preBridgeBalanceRaw !== undefined && params.preBridgeBalanceRaw !== null) {
             const currentBal = BigInt(params.currentBalanceRaw.toString());
             const preBal = BigInt(params.preBridgeBalanceRaw.toString());
             const delta = currentBal - preBal;
-            balanceDeltaConfirmed = delta >= expectedMinAmount;
-            if (balanceDeltaConfirmed) {
+            totalBalanceDelta = delta;
+            balanceDeltaConfirmed = delta > 0n && delta >= expectedMinAmount;
+            const transferAmountBig = actualDeliveredAmountRaw ? BigInt(actualDeliveredAmountRaw) : 0n;
+            const hasObservedPositiveTransfer = !isNative && deliveredToExpectedRecipient && transferAmountBig > 0n;
+            if (hasObservedPositiveTransfer && (delta <= 0n || transferAmountBig !== delta)) {
+                transferBalanceConflict = true;
+                transferBalanceConflictReason = `Contradictory destination evidence: ERC-20 Transfer log delivered ${actualDeliveredAmountRaw}, while observed recipient balance delta was ${delta.toString()}.`;
+            }
+            if (!transferBalanceConflict && balanceDeltaConfirmed) {
                 tokenMatched = true;
                 deliveredToExpectedRecipient = true;
                 if (!transferFound) {
@@ -329,12 +403,13 @@ export function verifyDestinationSettlement(
             evidences.push({
                 tier: 'TIER_4_RECIPIENT_BALANCE_DELTA',
                 priority: 4,
-                verified: balanceDeltaConfirmed,
-                status: balanceDeltaConfirmed ? 'CONFIRMED' : 'MISMATCH',
+                verified: balanceDeltaConfirmed && !transferBalanceConflict,
+                status: transferBalanceConflict || !balanceDeltaConfirmed ? 'MISMATCH' : 'CONFIRMED',
                 details: {
                     preBridgeBalance: preBal.toString(),
                     currentBalance: currentBal.toString(),
-                    netDelta: delta.toString()
+                    netDelta: delta.toString(),
+                    transferBalanceConflict
                 },
                 timestamp: now
             });
@@ -407,6 +482,22 @@ export function verifyDestinationSettlement(
         });
     }
 
+    // Rule 1b: Destination Receipt Hash Mismatch
+    if (txHashMismatch) {
+        return finalizeResult({
+            settlementStatus: 'STATUS_CONFLICT',
+            primaryEvidenceTier: 'TIER_1_ONCHAIN_RECEIPT',
+            evidences,
+            deliveredToExpectedRecipient: false,
+            tokenMatched,
+            conflictReason: txHashMismatchReason,
+            blockNumber: receiptBlockNumber,
+            blockHash: receiptBlockHash,
+            gasUsed: receiptGasUsed,
+            timestamp: now
+        });
+    }
+
     // Rule 2: Destination Chain Mismatch
     if (txChainMismatch) {
         return finalizeResult({
@@ -446,6 +537,23 @@ export function verifyDestinationSettlement(
             deliveredToExpectedRecipient: false,
             tokenMatched,
             conflictReason: `${providerLabel} reported filled, but on-chain receipt in block ${receiptBlockNumber} was REVERTED.`,
+            blockNumber: receiptBlockNumber,
+            blockHash: receiptBlockHash,
+            gasUsed: receiptGasUsed,
+            timestamp: now
+        });
+    }
+
+    // Rule 4b: Conflicting ERC-20 Transfer Event vs Balance Delta
+    if (receiptConfirmed && transferBalanceConflict) {
+        return finalizeResult({
+            settlementStatus: 'STATUS_CONFLICT',
+            primaryEvidenceTier: 'TIER_3_ERC20_TRANSFER_EVENT',
+            evidences,
+            deliveredToExpectedRecipient: false,
+            tokenMatched: true,
+            actualDeliveredAmountRaw: totalBalanceDelta.toString(),
+            conflictReason: transferBalanceConflictReason,
             blockNumber: receiptBlockNumber,
             blockHash: receiptBlockHash,
             gasUsed: receiptGasUsed,

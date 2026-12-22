@@ -32,7 +32,7 @@ export class SimulationRevertError extends Error {
     }
 }
 export class SecurityPolicyViolationError extends Error {
-    public readonly code = 'SECURITY_POLICY_VIOLATION';
+    public readonly code: string = 'SECURITY_POLICY_VIOLATION';
     public readonly reasons: string[];
     constructor(message: string, reasons: string[] = []) {
         super(message);
@@ -1218,5 +1218,26 @@ export class LiveExecutionBlockedError extends Error {
         this.blockingReasons = reasons;
         this.reasons = reasons;
         Object.setPrototypeOf(this, LiveExecutionBlockedError.prototype);
+    }
+}
+export class TurnkeySigningNotAuthorizedError extends AuthorizationBoundaryBreachError {
+    public readonly code = 'TURNKEY_SIGNING_NOT_AUTHORIZED';
+    public readonly chainFamily: 'EVM' | 'SOLANA' | 'GENERAL';
+    public readonly denialReasons: readonly string[];
+    constructor(
+        reasons: readonly string[],
+        chainFamily: 'EVM' | 'SOLANA' | 'GENERAL' = 'GENERAL',
+        attemptedAction = 'TURNKEY_SIGN'
+    ) {
+        const sanitized = reasons.length > 0 ? reasons : ['TURNKEY_SIGNING_GATE_LOCKED'];
+        super(
+            'SIGNING_AUTHORIZATION',
+            attemptedAction,
+            `TURNKEY_SIGNING_NOT_AUTHORIZED (${chainFamily}): Signing is explicitly disabled until independent Turnkey policy and ElixSwap authorization verification complete [${sanitized.join('; ')}]`
+        );
+        this.name = 'TurnkeySigningNotAuthorizedError';
+        this.chainFamily = chainFamily;
+        this.denialReasons = [...sanitized];
+        Object.setPrototypeOf(this, TurnkeySigningNotAuthorizedError.prototype);
     }
 }

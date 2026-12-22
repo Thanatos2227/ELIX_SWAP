@@ -15,6 +15,8 @@
  */
 
 import { ethers, keccak256, getAddress } from 'ethers';
+import { AuthorizationBoundaryBreachError } from '@elis/contracts';
+import { resolveDefaultDurableReplayStore, SingleUseReplayStore } from './durableReplayStore';
 
 export type BroadcastLifecycleState =
   | 'NO_SIGNER_CONFIGURED'
@@ -61,9 +63,14 @@ export interface BroadcastAuthorization {
   gasReadiness: 'READY' | 'INSUFFICIENT_FUNDS' | 'NOT_CHECKED';
   balanceReadiness: 'SUFFICIENT' | 'INSUFFICIENT' | 'NOT_CHECKED';
   allowanceReadiness: 'SUFFICIENT' | 'INSUFFICIENT' | 'NOT_CHECKED';
+  simulationTimestamp: number;
   authorizedAt: number;
   validUntil: number;
   authorizedBy: string;
+  nonce?: number;
+  gasLimit?: string;
+  maxFeePerGas?: string;
+  maxPriorityFeePerGas?: string;
 }
 
 export interface BroadcastExecutionContext {
@@ -77,6 +84,11 @@ export interface BroadcastExecutionContext {
   inputAmountRaw: string;
   calldata: string;
   currentChainTimestamp?: number;
+  currentTimeMs?: number;
+  nonce?: number;
+  gasLimit?: bigint | string;
+  maxFeePerGas?: bigint | string;
+  maxPriorityFeePerGas?: bigint | string;
 }
 
 export class BroadcastAuthorizationError extends Error {
@@ -92,8 +104,9 @@ export class BroadcastAuthorizationError extends Error {
 }
 
 export class BroadcastAuthorizationGate {
-  public static readonly MAX_QUOTE_AGE_SEC = 1800; // 30 minutes max tolerance
-  public static readonly AUTHORIZATION_VALIDITY_MS = 60000; // 60 seconds TTL
+  public static readonly MAX_QUOTE_AGE_SEC = 60; // Approved Q5 maximum freshness ceiling (60s)
+  public static readonly MAX_SIMULATION_AGE_MS = 60000; // Approved Q5 maximum simulation freshness ceiling (60s)
+  public static readonly AUTHORIZATION_VALIDITY_MS = 60000; // 60 seconds max TTL
 
   /**
    * Deterministically compute the keccak256 hash of the transaction calldata.
@@ -215,9 +228,39 @@ export class BroadcastAuthorizationGate {
     allowanceReadiness: 'SUFFICIENT' | 'INSUFFICIENT' | 'NOT_CHECKED';
     authorizedBy: string;
     validityMs?: number;
+    simulationTimestamp: number;
+    nonce?: number;
+    gasLimit?: bigint | string;
+    maxFeePerGas?: bigint | string;
+    maxPriorityFeePerGas?: bigint | string;
   }): BroadcastAuthorization {
     const now = Date.now();
-    const validity = params.validityMs || this.AUTHORIZATION_VALIDITY_MS;
+    const validity = params.validityMs ?? this.AUTHORIZATION_VALIDITY_MS;
+    if (!Number.isFinite(validity) || validity <= 0 || validity > this.AUTHORIZATION_VALIDITY_MS) {
+      throw new BroadcastAuthorizationError(
+        'INVALID_AUTHORIZATION_TTL',
+        `Authorization validityMs (${validity}) must be within (0, ${this.AUTHORIZATION_VALIDITY_MS}] ms`
+      );
+    }
+    if (typeof params.simulationTimestamp !== 'number' || !Number.isFinite(params.simulationTimestamp) || params.simulationTimestamp <= 0) {
+      throw new BroadcastAuthorizationError(
+        'MISSING_SIMULATION_TIMESTAMP',
+        'Broadcast authorization issuance requires an explicit authoritative simulationTimestamp (synthetic Date.now fallback prohibited).'
+      );
+    }
+    if (params.simulationTimestamp > now) {
+      throw new BroadcastAuthorizationError(
+        'INVALID_FUTURE_SIMULATION_TIMESTAMP',
+        `Simulation timestamp (${params.simulationTimestamp}) is in the future (now: ${now}).`
+      );
+    }
+    if (now - params.simulationTimestamp > this.MAX_SIMULATION_AGE_MS) {
+      throw new BroadcastAuthorizationError(
+        'STALE_SIMULATION_TIMESTAMP',
+        `Simulation age (${now - params.simulationTimestamp}ms) exceeds max ${this.MAX_SIMULATION_AGE_MS}ms.`
+      );
+    }
+    const simulationTimestamp = params.simulationTimestamp;
 
     // Zero key validation (prevent any accidental key passing)
     if ((params.signerAddress as any).length === 66 && (params.signerAddress as any).startsWith('0x')) {
@@ -262,9 +305,14 @@ export class BroadcastAuthorizationGate {
       gasReadiness: params.gasReadiness,
       balanceReadiness: params.balanceReadiness,
       allowanceReadiness: params.allowanceReadiness,
+      simulationTimestamp,
       authorizedAt: now,
       validUntil: now + validity,
-      authorizedBy: params.authorizedBy
+      authorizedBy: params.authorizedBy,
+      nonce: params.nonce,
+      gasLimit: params.gasLimit !== undefined ? String(params.gasLimit) : undefined,
+      maxFeePerGas: params.maxFeePerGas !== undefined ? String(params.maxFeePerGas) : undefined,
+      maxPriorityFeePerGas: params.maxPriorityFeePerGas !== undefined ? String(params.maxPriorityFeePerGas) : undefined
     };
   }
 
@@ -274,31 +322,79 @@ export class BroadcastAuthorizationGate {
    */
   public static verifyAuthorization(
     auth: BroadcastAuthorization | null | undefined,
-    context: BroadcastExecutionContext
+    context: BroadcastExecutionContext,
+    replayStore?: SingleUseReplayStore
   ): { authorized: true; calldataHash: string; authorizedAt: number } {
     if (!auth) {
       throw new BroadcastAuthorizationError('NO_AUTHORIZATION_PROVIDED', 'Broadcast blocked: No BroadcastAuthorization provided.');
     }
 
-    const now = Date.now();
+    const store = replayStore ?? resolveDefaultDurableReplayStore({ scope: 'broadcast-authorizations' });
+    let alreadyConsumed = false;
+    try {
+      alreadyConsumed = store.hasConsumedBroadcastAuthorization(auth.authorizationId);
+    } catch (err: any) {
+      throw new BroadcastAuthorizationError(
+        'DURABLE_REPLAY_STORE_FAILURE',
+        `Failed checking durable authorization replay state (${err?.message || err}).`
+      );
+    }
+    if (alreadyConsumed) {
+      throw new BroadcastAuthorizationError(
+        'AUTHORIZATION_REPLAYED',
+        `BroadcastAuthorization "${auth.authorizationId}" has already been consumed.`
+      );
+    }
 
-    // 1. Check TTL Expiration
+    const now = context.currentTimeMs ?? Date.now();
+    if (!Number.isFinite(now) || now <= 0) {
+      throw new BroadcastAuthorizationError('INVALID_CURRENT_TIMESTAMP', `Invalid context currentTimeMs (${now}).`);
+    }
+
+    // 1. Check Authorization TTL & 60s Hard Ceiling
+    if (!Number.isFinite(auth.authorizedAt) || !Number.isFinite(auth.validUntil) || auth.authorizedAt > now) {
+      throw new BroadcastAuthorizationError('INVALID_FUTURE_AUTHORIZATION_TIMESTAMP', `Authorization issuedAt (${auth.authorizedAt}) is invalid or in the future (now: ${now}).`);
+    }
+    if (auth.validUntil - auth.authorizedAt > this.AUTHORIZATION_VALIDITY_MS) {
+      throw new BroadcastAuthorizationError('AUTHORIZATION_TTL_EXCEEDS_CEILING', `Authorization window (${auth.validUntil - auth.authorizedAt}ms) exceeds max ${this.AUTHORIZATION_VALIDITY_MS}ms.`);
+    }
     if (now > auth.validUntil) {
       throw new BroadcastAuthorizationError('AUTHORIZATION_EXPIRED', `Authorization expired at ${auth.validUntil} (current time: ${now}).`, { validUntil: auth.validUntil, now });
     }
 
-    // 2. Check Quote Expiry
+    // 2. Check Simulation Freshness (<= 60s, non-future)
+    if (typeof auth.simulationTimestamp !== 'number' || !Number.isFinite(auth.simulationTimestamp) || auth.simulationTimestamp <= 0) {
+      throw new BroadcastAuthorizationError('MISSING_SIMULATION_TIMESTAMP', 'Broadcast blocked: Missing authoritative simulationTimestamp.');
+    }
+    if (auth.simulationTimestamp > now) {
+      throw new BroadcastAuthorizationError('INVALID_FUTURE_SIMULATION_TIMESTAMP', `Simulation timestamp (${auth.simulationTimestamp}) is in the future (now: ${now}).`);
+    }
+    if (now - auth.simulationTimestamp > this.MAX_SIMULATION_AGE_MS) {
+      throw new BroadcastAuthorizationError('STALE_SIMULATION_TIMESTAMP', `Simulation age (${now - auth.simulationTimestamp}ms) exceeds max ${this.MAX_SIMULATION_AGE_MS}ms.`);
+    }
+
+    // 3. Check Quote Expiry
     if (now > auth.quoteExpiry) {
       throw new BroadcastAuthorizationError('QUOTE_EXPIRED', `Underlying route quote expired at ${auth.quoteExpiry} (current time: ${now}).`, { quoteExpiry: auth.quoteExpiry, now });
     }
 
-    // 3. Check Quote Timestamp Age vs On-Chain Time
-    const currentChainTs = context.currentChainTimestamp || Math.floor(now / 1000);
+    // 4. Check Quote Timestamp Age vs Observed On-Chain Time (<= 60s, zero future tolerance)
+    if (
+      typeof context.currentChainTimestamp !== 'number' ||
+      !Number.isFinite(context.currentChainTimestamp) ||
+      context.currentChainTimestamp <= 0
+    ) {
+      throw new BroadcastAuthorizationError(
+        'MISSING_CHAIN_TIMESTAMP',
+        'Broadcast blocked: Authoritative currentChainTimestamp observation is required.'
+      );
+    }
+    const currentChainTs = context.currentChainTimestamp;
     if (auth.quoteTimestamp > currentChainTs) {
       throw new BroadcastAuthorizationError('INVALID_FUTURE_QUOTE_TIMESTAMP', `Quote timestamp (${auth.quoteTimestamp}) is in the future relative to chain timestamp (${currentChainTs}).`, { quoteTimestamp: auth.quoteTimestamp, currentChainTs });
     }
     if (currentChainTs - auth.quoteTimestamp > this.MAX_QUOTE_AGE_SEC) {
-      throw new BroadcastAuthorizationError('STALE_QUOTE_TIMESTAMP', `Quote timestamp (${auth.quoteTimestamp}) is too old relative to chain timestamp (${currentChainTs}).`, { quoteTimestamp: auth.quoteTimestamp, currentChainTs });
+      throw new BroadcastAuthorizationError('STALE_QUOTE_TIMESTAMP', `Quote timestamp (${auth.quoteTimestamp}) is too old relative to chain timestamp (${currentChainTs}, max ${this.MAX_QUOTE_AGE_SEC}s).`, { quoteTimestamp: auth.quoteTimestamp, currentChainTs });
     }
 
     // 4. Verify Chain IDs
@@ -340,10 +436,22 @@ export class BroadcastAuthorizationGate {
       throw new BroadcastAuthorizationError('AMOUNT_MISMATCH', `Context amount (${context.inputAmountRaw}) does not match authorized (${auth.inputAmountRaw}).`);
     }
 
-    // 8. Calldata Integrity Hash Verification
+    // 8. Calldata Integrity Hash & Execution Parameter Verification
     const contextCalldataHash = this.computeCalldataHash(context.calldata);
     if (contextCalldataHash !== auth.calldataHash) {
       throw new BroadcastAuthorizationError('CALLDATA_HASH_MISMATCH', `Calldata has been modified post-authorization! (Expected: ${auth.calldataHash}, Actual: ${contextCalldataHash})`);
+    }
+    if (auth.nonce !== undefined && context.nonce !== undefined && auth.nonce !== context.nonce) {
+      throw new BroadcastAuthorizationError('NONCE_MISMATCH', `Context nonce (${context.nonce}) does not match authorized (${auth.nonce}).`);
+    }
+    if (auth.gasLimit !== undefined && context.gasLimit !== undefined && String(context.gasLimit) !== auth.gasLimit) {
+      throw new BroadcastAuthorizationError('GAS_LIMIT_MISMATCH', `Context gasLimit (${context.gasLimit}) does not match authorized (${auth.gasLimit}).`);
+    }
+    if (auth.maxFeePerGas !== undefined && context.maxFeePerGas !== undefined && String(context.maxFeePerGas) !== auth.maxFeePerGas) {
+      throw new BroadcastAuthorizationError('MAX_FEE_MISMATCH', `Context maxFeePerGas (${context.maxFeePerGas}) does not match authorized (${auth.maxFeePerGas}).`);
+    }
+    if (auth.maxPriorityFeePerGas !== undefined && context.maxPriorityFeePerGas !== undefined && String(context.maxPriorityFeePerGas) !== auth.maxPriorityFeePerGas) {
+      throw new BroadcastAuthorizationError('MAX_PRIORITY_FEE_MISMATCH', `Context maxPriorityFeePerGas (${context.maxPriorityFeePerGas}) does not match authorized (${auth.maxPriorityFeePerGas}).`);
     }
 
     return {
@@ -354,14 +462,58 @@ export class BroadcastAuthorizationGate {
   }
 
   /**
-   * Secure wrapper: intercept transaction broadcast and execute only after gate passes.
+   * Verifies and atomically consumes a single-use BroadcastAuthorization in
+   * durable SQLite storage before transaction signing or broadcast.
+   */
+  public static consumeAuthorization(
+    auth: BroadcastAuthorization | null | undefined,
+    context: BroadcastExecutionContext,
+    replayStore?: SingleUseReplayStore
+  ): { authorized: true; calldataHash: string; authorizedAt: number } {
+    const store = replayStore ?? resolveDefaultDurableReplayStore({ scope: 'broadcast-authorizations' });
+    const verified = this.verifyAuthorization(auth, context, store);
+    const now = context.currentTimeMs ?? Date.now();
+
+    try {
+      store.consumeBroadcastAuthorizationAtomic({
+        authorizationId: auth!.authorizationId,
+        sourceChainId: auth!.sourceChainId,
+        destinationChainId: auth!.destinationChainId,
+        signerAddress: auth!.signerAddress,
+        calldataHash: verified.calldataHash,
+        expiresAtMs: auth!.validUntil,
+        consumedAtMs: now
+      });
+    } catch (err: any) {
+      if (err instanceof BroadcastAuthorizationError) {
+        throw err;
+      }
+      if (err instanceof AuthorizationBoundaryBreachError && err.message.includes('AUTHORIZATION_REPLAYED')) {
+        throw new BroadcastAuthorizationError(
+          'AUTHORIZATION_REPLAYED',
+          `BroadcastAuthorization "${auth!.authorizationId}" has already been consumed.`
+        );
+      }
+      throw new BroadcastAuthorizationError(
+        'DURABLE_REPLAY_STORE_FAILURE',
+        `Durable authorization consumption failed (${err?.message || err}).`
+      );
+    }
+
+    return verified;
+  }
+
+  /**
+   * Secure wrapper: intercept transaction broadcast and execute only after gate passes
+   * with durable atomic single-use authorizationId replay lock.
    */
   public static async executeWithGate<T>(
     auth: BroadcastAuthorization | null | undefined,
     context: BroadcastExecutionContext,
-    broadcastFn: () => Promise<T>
+    broadcastFn: () => Promise<T>,
+    replayStore?: SingleUseReplayStore
   ): Promise<T> {
-    this.verifyAuthorization(auth, context);
+    this.consumeAuthorization(auth, context, replayStore);
     return await broadcastFn();
   }
 }

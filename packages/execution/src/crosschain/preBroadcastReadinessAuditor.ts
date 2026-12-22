@@ -25,6 +25,12 @@ import {
   SimulationExecutionStatus,
   SimulationClassification
 } from '../security/broadcastAuthorizationGate';
+import {
+  Q5_APPROVED_MAX_FRESHNESS_SECONDS,
+  Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI,
+  Q5_APPROVED_OPERATIONAL_GAS_RESERVE_WEI
+} from '../signer/q5PolicyConstants';
+import { validateAndNormalizeScopedPrivateKey } from '../signer/kmsExecutionIntegration';
 
 /**
  * Historical preview address reference.
@@ -144,7 +150,7 @@ export interface QuoteTimestampValidationResult {
 export function validateQuoteTimestamp(
   quoteTimestampSec: number | null,
   currentChainTimestampSec: number,
-  maxAgeSec: number = 1800
+  maxAgeSec: number = Q5_APPROVED_MAX_FRESHNESS_SECONDS
 ): QuoteTimestampValidationResult {
   if (quoteTimestampSec === null) {
     return {
@@ -155,6 +161,18 @@ export function validateQuoteTimestamp(
       status: 'QUOTE_UNAVAILABLE',
       valid: false,
       reason: 'No quote timestamp available. Live quote was not obtained. BLOCKED.'
+    };
+  }
+
+  if (!Number.isFinite(maxAgeSec) || maxAgeSec <= 0 || maxAgeSec > Q5_APPROVED_MAX_FRESHNESS_SECONDS) {
+    return {
+      quoteTimestampFromQuote: quoteTimestampSec,
+      currentChainTimestamp: currentChainTimestampSec,
+      calldataQuoteTimestamp: quoteTimestampSec,
+      diffSec: currentChainTimestampSec - quoteTimestampSec,
+      status: 'STALE',
+      valid: false,
+      reason: `Configured quote freshness ceiling (${maxAgeSec}s) exceeds approved Q5 max (${Q5_APPROVED_MAX_FRESHNESS_SECONDS}s). BLOCKED.`
     };
   }
 
@@ -575,7 +593,7 @@ export class PreBroadcastReadinessAuditor {
       authoritativeSource
     };
 
-    const rawKey = options?.testnetPrivateKey || process.env.ELIS_TESTNET_PRIVATE_KEY || process.env.TESTNET_PRIVATE_KEY;
+    const rawKey = options?.testnetPrivateKey ?? process.env.ELIS_TESTNET_PRIVATE_KEY ?? process.env.TESTNET_PRIVATE_KEY;
     let signerAddress: string | null = null;
     let signerConfigured = false;
     let sEthBal: bigint | null = null;
@@ -586,10 +604,17 @@ export class PreBroadcastReadinessAuditor {
     let gasEstimatedWei = '150000000000000'; // ~0.00015 ETH
     let gasPriceWei = '1000000000';
 
-    if (rawKey && rawKey.startsWith('0x') && rawKey.length === 66) {
+    if (rawKey !== undefined && rawKey !== '') {
+      const { normalizedKey, derivedAddress } = validateAndNormalizeScopedPrivateKey(rawKey, {
+        scope: 'TESTNET',
+        context: 'PreBroadcastReadinessAuditor'
+      });
       try {
-        const wallet = new ethers.Wallet(rawKey);
-        signerAddress = wallet.address;
+        const wallet = new ethers.Wallet(normalizedKey);
+        signerAddress = derivedAddress;
+        if (wallet.address.toLowerCase() !== derivedAddress.toLowerCase()) {
+          throw new Error('SIGNER_ADDRESS_MISMATCH');
+        }
         signerConfigured = true;
 
         if (srcProvider) {
@@ -626,11 +651,11 @@ export class PreBroadcastReadinessAuditor {
       }
     }
 
-    // Determine exact signer state
+    // Determine exact signer state using approved Q5 0.22 ETH minimum wallet floor (0.05 ETH principal + 0.17 ETH reserve)
     const requiredUsdcBig = BigInt(intendedAmountRaw);
-    const minRequiredNativeWei = ethers.parseEther('0.01');
+    const minRequiredNativeWei = Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI;
 
-    const hasNative = sEthBal !== null && sEthBal >= minRequiredNativeWei;
+    const hasNative = sEthBal !== null && sEthBal >= minRequiredNativeWei && sEthBal >= Q5_APPROVED_OPERATIONAL_GAS_RESERVE_WEI;
     const hasUsdc = sUsdcBal !== null && sUsdcBal >= requiredUsdcBig;
     const allowanceSufficient = sAllowance !== null && sAllowance >= requiredUsdcBig && requiredUsdcBig > 0n;
 
@@ -876,7 +901,7 @@ export class PreBroadcastReadinessAuditor {
     // 8. Build depositV3 Calldata & Pre-Flight eth_call Simulation
     let simulationCalldata = '0x';
     const calldataQuoteTimestamp = quoteTimestampSec || currentBlockTimestamp;
-    const fillDeadline = currentBlockTimestamp + 1800;
+    const fillDeadline = currentBlockTimestamp + Q5_APPROVED_MAX_FRESHNESS_SECONDS;
     const minOutputRaw = routeAndQuote.minDestinationAmountRaw || intendedAmountRaw;
 
     // Only construct transaction calldata when a real signer/depositor exists and live quote is available

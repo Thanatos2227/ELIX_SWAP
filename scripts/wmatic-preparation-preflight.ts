@@ -1,9 +1,9 @@
 import { JsonRpcProvider, FetchRequest, Contract, Interface, formatUnits, formatEther, Wallet, getAddress, parseEther, sha256, toUtf8Bytes } from 'ethers';
-import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
+import { defaultDexCanaryExecutionEngine, validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
 import { defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
-import { resolveSecureSignerKey } from './secure-runtime-loader';
+import { EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
 const PROVIDER_OPERATION_TIMEOUT_MS = 60000;
 const processTimer = setTimeout(() => {
@@ -95,12 +95,15 @@ export async function runTask43IPreparationPreflight() {
     catch {
     }
     console.log('[STAGE 2] Authoritative Signer Verification...');
-    const { rawKey, runtimeSource } = resolveSecureSignerKey();
-    const normalizedKey = normalizePrivateKey(rawKey);
-    if (!normalizedKey) {
+    const { rawKey, runtimeSource } = resolveScopedSignerKey('MAINNET', process.cwd());
+    if (!rawKey) {
         console.error('[FAIL-CLOSED] Signer unavailable in runtime');
         process.exit(1);
     }
+    const { normalizedKey } = validateAndNormalizeScopedPrivateKey(rawKey, {
+        scope: 'MAINNET',
+        context: 'wmatic-preparation-preflight'
+    });
     const derivedWallet = new Wallet(normalizedKey, provider);
     const derivedAddress = derivedWallet.address;
     const signerMatches = derivedAddress.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase();

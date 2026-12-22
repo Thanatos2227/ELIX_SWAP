@@ -1,6 +1,7 @@
 import { JsonRpcProvider, Wallet, formatEther } from 'ethers';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS, OLD_COMPROMISED_WALLET_ADDRESS, SignerInitErrorCode } from './execute-controlled-polygon-crosschain';
-import { resolveSecureSignerKey, SignerRuntimeSource } from './secure-runtime-loader';
+import { validateAndNormalizeScopedPrivateKey } from '@elis/execution';
+import { EXPECTED_OPERATOR_ADDRESS, OLD_COMPROMISED_WALLET_ADDRESS, SignerInitErrorCode } from './execute-controlled-polygon-crosschain';
+import { resolveScopedSignerKey, SignerRuntimeSource } from './secure-runtime-loader';
 export interface ProbeSignerResult {
     signerRuntimeSource: SignerRuntimeSource;
     signerConfigPresent: boolean;
@@ -23,9 +24,20 @@ export interface ProbeSignerResult {
 export async function runSafeSignerProbe(): Promise<ProbeSignerResult> {
     const polygonRpc = process.env.POLYGON_MAINNET_RPC_URL || 'https://polygon-bor-rpc.publicnode.com';
     const provider = new JsonRpcProvider(polygonRpc, 137);
-    const { rawKey, runtimeSource } = resolveSecureSignerKey();
+    const { rawKey, runtimeSource } = resolveScopedSignerKey('MAINNET', process.cwd());
     const hasRawKey = Boolean(rawKey && rawKey.trim());
-    const normalizedKey = normalizePrivateKey(rawKey);
+    let normalizedKey: string | null = null;
+    if (hasRawKey && rawKey) {
+        try {
+            normalizedKey = validateAndNormalizeScopedPrivateKey(rawKey, {
+                scope: 'MAINNET',
+                context: 'probe-signer'
+            }).normalizedKey;
+        }
+        catch {
+            normalizedKey = null;
+        }
+    }
     let environmentConfigured = hasRawKey;
     let privateKeyFormat: 'VALID' | 'INVALID' | 'UNSET' = 'UNSET';
     let walletInitialized = false;

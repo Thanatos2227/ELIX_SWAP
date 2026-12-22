@@ -1,21 +1,26 @@
 {
   "version": "1.0",
-  "chainId": "1",
-  "createdAt": 1789555048637,
+  "chainId": "11155111",
+  "createdAt": null,
+  "executionStatus": "UNCONFIGURED_TEMPLATE_NOT_EXECUTABLE",
   "meta": {
-    "name": "ELIS — Phase 2: 4-of-7 Safe Multisig Governance Acceptance Batch",
-    "description": "Batch transaction to be signed and executed by the 4-of-7 Safe Multisig signers to finalize protocol ownership.",
+    "name": "ELIS — Sepolia Phase 2: Governance Multisig Acceptance Batch",
+    "description": "Unsigned Sepolia (11155111) Safe Transaction Builder template executing only ABI-verified acceptGovernance() calls on ElisTreasury and ElisFeeController after authorized Sepolia deployment and bootstrap handoff initiation. Populate real Sepolia contract and multisig addresses via scripts/generate-safe-multisig-txs.ts before submitting to Safe.",
     "txBuilderVersion": "1.16.5",
-    "createdAt": 1789555048637,
-    "createdFromSafeAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-    "createdFromOwnerAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-    "checksum": ""
+    "createdAt": null,
+    "createdFromSafeAddress": "<EXTERNAL_SEPOLIA_GOVERNANCE_MULTISIG>",
+    "createdFromOwnerAddress": "<EXTERNAL_SEPOLIA_GOVERNANCE_MULTISIG>",
+    "checksum": "",
+    "executionStatus": "UNSIGNED_TEMPLATE",
+    "unsigned": true,
+    "requiresOwnerVerification": true
   },
   "transactions": [
     {
-      "to": "0x1111111111111111111111111111111111111111",
+      "to": "<SEPOLIA_ELIS_TREASURY_ADDRESS>",
       "value": "0",
-      "data": null,
+      "data": "0x238efcbc",
+      "selector": "0x238efcbc",
       "contractMethod": {
         "name": "acceptGovernance",
         "payable": false,
@@ -24,44 +29,16 @@
       "contractInputsValues": {}
     },
     {
-      "to": "0x2222222222222222222222222222222222222222",
+      "to": "<SEPOLIA_ELIS_FEE_CONTROLLER_ADDRESS>",
       "value": "0",
-      "data": null,
+      "data": "0x238efcbc",
+      "selector": "0x238efcbc",
       "contractMethod": {
         "name": "acceptGovernance",
         "payable": false,
         "inputs": []
       },
       "contractInputsValues": {}
-    },
-    {
-      "to": "0x6666666666666666666666666666666666666666",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "acceptGovernance",
-        "payable": false,
-        "inputs": []
-      },
-      "contractInputsValues": {}
-    },
-    {
-      "to": "0x7777777777777777777777777777777777777777",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "updateGuardian",
-        "payable": false,
-        "inputs": [
-          {
-            "name": "newGuardian",
-            "type": "address"
-          }
-        ]
-      },
-      "contractInputsValues": {
-        "newGuardian": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
-      }
     }
   ]
 }

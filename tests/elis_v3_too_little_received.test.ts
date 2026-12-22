@@ -305,7 +305,8 @@ test('ELIS SWAP — V3TooLittleReceived (0x39d35496) Root-Cause Repair Test Suit
             quote: freshQuoteResponse,
             userAddress,
             signer: freshSigner,
-            provider: freshSigner.provider
+            provider: freshSigner.provider,
+            maxGasCeiling: 1000000n
         });
         assert.equal(res.isSuccess, true);
         assert.equal(freshTxSent, true, 'Fresh quote must execute successfully without 0x39d35496 revert');

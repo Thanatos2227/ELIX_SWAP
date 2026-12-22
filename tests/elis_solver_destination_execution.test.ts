@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import { Token, DestinationExecutionRequest, PersistentIntent } from '@elis/types';
 import { SolverEngine, DestinationExecutionEngine, InMemoryCrossChainStateRepository, CrossChainRecoveryEngine } from '../packages/execution/src';
 import { DestinationExecutionFailedError, IntentExpiredError, SolverLiquidityUnavailableError } from '../packages/contracts/src';
@@ -414,8 +415,21 @@ test('Test 15: Process restart during destination execution -> Recovery resumes 
         updatedAt: Date.now()
     };
     await repo.createIntent(intent);
+    const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+    const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', USER_ADDR, 333000000000000000n]);
     const mockRpc = {
-        getTransactionReceipt: async () => ({ status: 1, blockNumber: 12345 })
+        getTransactionReceipt: async () => ({
+            status: 1,
+            blockNumber: 12345,
+            transactionHash: intent.destinationTxHash,
+            logs: [
+                {
+                    address: wethArb.address,
+                    topics: destTransferLog.topics,
+                    data: destTransferLog.data
+                }
+            ]
+        })
     };
     const recoveryEngine = new CrossChainRecoveryEngine({
         repository: repo,

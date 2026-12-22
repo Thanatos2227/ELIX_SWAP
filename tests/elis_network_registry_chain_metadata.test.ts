@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { AuthoritativeNetworkIdentity, AuthoritativeNetworkRegistry, defaultAuthoritativeNetworkRegistry, buildNetworkIdentityKey, parseNetworkIdentityKey, NetworkRegistryValidationEngine, ELIS_AUTHORITATIVE_NETWORKS, defaultChainRegistry } from '../packages/chains/src';
+import { AuthoritativeNetworkIdentity, AuthoritativeNetworkRegistry, defaultAuthoritativeNetworkRegistry, buildNetworkIdentityKey, parseNetworkIdentityKey, NetworkRegistryValidationEngine, ELIS_AUTHORITATIVE_NETWORKS, ELIS_TESTNET_CHAINS, defaultChainRegistry, defaultNetworkCapabilityRegistry, AuthoritativeRpcProviderRegistry, MultiProviderRpcManager, enforceCuratedTestnetExecutionPolicy } from '../packages/chains/src';
 import { performance } from 'node:perf_hooks';
 function createPrng(seed = 0x7a5c37) {
     let s = seed >>> 0;
@@ -403,7 +403,7 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
         });
         it('10.8 getOnboardingState returns accurate onboarding lifecycle state', () => {
             assert.strictEqual(defaultAuthoritativeNetworkRegistry.getOnboardingState('ethereum'), 'LIVE_VERIFIED');
-            assert.strictEqual(defaultAuthoritativeNetworkRegistry.getOnboardingState('polygon_amoy'), 'EXECUTION_ENABLED');
+            assert.strictEqual(defaultAuthoritativeNetworkRegistry.getOnboardingState('polygon_amoy'), 'UNIT_TESTED');
             assert.strictEqual(defaultAuthoritativeNetworkRegistry.getOnboardingState('solana'), 'QUOTE_ENABLED');
             assert.strictEqual(defaultAuthoritativeNetworkRegistry.getOnboardingState('bitcoin'), 'DISCOVERED');
         });
@@ -527,13 +527,21 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
                 assert.strictEqual(net.completenessStatus, 'COMPLETE', `Network ${id} must be COMPLETE`);
             }
         });
-        it('13.3 Testnet networks have completenessStatus=COMPLETE and status=TESTNET_ONLY', () => {
-            const testnets = ['polygon_amoy', 'arbitrum_sepolia', 'optimism_sepolia', 'base_sepolia', 'sepolia'];
-            for (const id of testnets) {
+        it('13.3 Testnet networks accurately reflect completenessStatus, capabilities, and status=TESTNET_ONLY', () => {
+            const sepoliaTestnets = ['arbitrum_sepolia', 'optimism_sepolia', 'base_sepolia', 'sepolia'];
+            for (const id of sepoliaTestnets) {
                 const net = ELIS_AUTHORITATIVE_NETWORKS[id];
                 assert.strictEqual(net.completenessStatus, 'COMPLETE');
                 assert.strictEqual(net.status, 'TESTNET_ONLY');
             }
+            const amoy = ELIS_AUTHORITATIVE_NETWORKS.polygon_amoy;
+            assert.strictEqual(amoy.status, 'TESTNET_ONLY');
+            assert.strictEqual(amoy.completenessStatus, 'PARTIAL');
+            assert.strictEqual(amoy.capabilityLevel, 'CONFIGURED');
+            assert.strictEqual(amoy.onboardingState, 'UNIT_TESTED');
+            assert.deepStrictEqual(amoy.dexRegistryReferences, []);
+            assert.deepStrictEqual(amoy.bridgeRegistryReferences, []);
+            assert.deepStrictEqual(amoy.tokenRegistryReferences, []);
         });
         it('13.4 Unsupported networks are marked completenessStatus=PARTIAL or UNKNOWN', () => {
             const unsupported = ['bitcoin', 'cardano', 'icp', 'dogecoin', 'litecoin', 'monero', 'filecoin', 'klaytn', 'oasis_emerald', 'ronin', 'telos', 'robinhood'];
@@ -974,6 +982,65 @@ describe('ELIS — PHASE 2 TASK 37: AUTHORITATIVE NETWORK REGISTRY & CHAIN METAD
             }
             assert.ok(blockedTokens > 0, 'Must have blocked invalid tokens');
             assert.ok(blockedBridges > 0, 'Must have blocked invalid bridges');
+        });
+    });
+    describe('Suite 24: Task 155 — Polygon Amoy Cross-Registry & Capability Consistency', () => {
+        it('24.1 Polygon Amoy RPC, explorer, finality, and category align across chains.data, networkRegistry, and networkProfiles', () => {
+            const legacy = ELIS_TESTNET_CHAINS.polygon_amoy;
+            const auth = defaultAuthoritativeNetworkRegistry.getNetwork('polygon_amoy')!;
+            const cap = defaultNetworkCapabilityRegistry.getNetworkCapability('polygon_amoy')!;
+            assert.ok(legacy && auth && cap);
+
+            // RPC parity and non-broadcastable single public fallback
+            assert.strictEqual(auth.rpcEndpoints.length, 1);
+            assert.strictEqual(legacy.rpcEndpoints.length, 1);
+            assert.strictEqual(legacy.rpcEndpoints[0].url, auth.rpcEndpoints[0].url);
+            assert.strictEqual(auth.rpcEndpoints[0].url, 'https://rpc-amoy.polygon.technology');
+            assert.strictEqual(auth.rpcEndpoints[0].broadcastCapability, false);
+
+            // Explorer, finality, and category alignment
+            assert.strictEqual(legacy.category, 'LAYER_1');
+            assert.strictEqual(legacy.explorer.name, auth.explorer.explorerName);
+            assert.strictEqual(legacy.explorer.baseUrl, auth.explorer.baseUrl);
+            assert.strictEqual(legacy.finality.reorgSafetyBlocks, 128);
+            assert.strictEqual(legacy.finality.safeFinalityTimeSec, 256);
+            assert.strictEqual(auth.finality.finalityDepthBlocks, 128);
+            assert.strictEqual(cap.finality.reorgSafetyBlocks, 128);
+            assert.strictEqual(cap.finality.safeFinalityTimeSec, 256);
+
+            // Readiness & completeness honesty (not execution-ready, no missing DEX/token refs)
+            assert.strictEqual(auth.completenessStatus, 'PARTIAL');
+            assert.strictEqual(auth.onboardingState, 'UNIT_TESTED');
+            assert.strictEqual(auth.capabilityLevel, 'CONFIGURED');
+            assert.strictEqual(cap.onboardingState, 'UNIT_TESTED');
+            assert.strictEqual(cap.overallCapabilityLevel, 'CONFIGURED');
+            assert.strictEqual(cap.sameChainSwapCapability, 'UNSUPPORTED');
+            assert.strictEqual(cap.crossChainSourceCapability, 'UNSUPPORTED');
+            assert.strictEqual(cap.crossChainDestCapability, 'UNSUPPORTED');
+            assert.deepStrictEqual(auth.dexRegistryReferences, []);
+            assert.deepStrictEqual(auth.bridgeRegistryReferences, []);
+            assert.deepStrictEqual(auth.tokenRegistryReferences, []);
+            assert.strictEqual(defaultChainRegistry.supportsCapability('polygon_amoy', 'crossChain'), false);
+        });
+        it('24.2 Polygon Amoy remains non-broadcastable and blocked from LIVE_TESTNET execution', () => {
+            const provReg = new AuthoritativeRpcProviderRegistry();
+            assert.strictEqual(provReg.getBestProvider('polygon_amoy', 'BROADCAST'), undefined);
+
+            const rpcMgr = new MultiProviderRpcManager();
+            assert.strictEqual(rpcMgr.selectEligibleEndpoints('polygon_amoy', { forBroadcast: true }).length, 0);
+
+            const execCheck = defaultNetworkCapabilityRegistry.isExecutable('polygon_amoy', 'LIVE_EXECUTION');
+            assert.strictEqual(execCheck.isExecutable, false);
+
+            const policy = enforceCuratedTestnetExecutionPolicy({
+                networkId: 'polygon_amoy',
+                expectedChainId: 80002,
+                executionMode: 'LIVE_TESTNET',
+                env: {}
+            });
+            assert.strictEqual(policy.allowed, false);
+            assert.strictEqual(policy.broadcastEligible, false);
+            assert.strictEqual(policy.manifestReady, false);
         });
     });
 });

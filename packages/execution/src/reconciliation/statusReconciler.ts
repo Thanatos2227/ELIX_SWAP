@@ -3,6 +3,9 @@ import { defaultChainRegistry } from '@elis/chains';
 import { defaultCrossChainAggregator, CrossChainAggregator } from '@elis/routing';
 import { CrossChainStateRepository } from '../persistence/repository';
 import { MultiProviderRpcClient, defaultMultiProviderRpcClient } from '../providers/multiProviderRpcClient';
+import { verifyDestinationSettlement } from '../crosschain/authoritativeDestinationVerifier';
+
+const EXACT_POSITIVE_INT_REGEX = /^[1-9][0-9]*$/;
 export interface ReconcilerOptions {
     repository: CrossChainStateRepository;
     rpcClient?: MultiProviderRpcClient;
@@ -37,6 +40,34 @@ export class CrossChainStatusReconciler {
             };
         }
         const prevStatus = order.status;
+        const settlementId = order.intentId || orderId;
+        const existingSettlement = typeof this.repository.getSettlement === 'function'
+            ? await this.repository.getSettlement(settlementId).catch(() => null)
+            : null;
+        if (prevStatus === 'SETTLED' &&
+            existingSettlement?.verified &&
+            existingSettlement.destinationTxHash &&
+            EXACT_POSITIVE_INT_REGEX.test(existingSettlement.actualAmountRaw || '')) {
+            return {
+                entityId: orderId,
+                entityType: 'ORDER',
+                status: 'SETTLED',
+                previousStatus: prevStatus,
+                sourceTxHash: order.sourceTxHash,
+                destinationTxHash: existingSettlement.destinationTxHash,
+                evidences: [{
+                        evidenceId: `ev-local-${Date.now()}`,
+                        source: 'LOCAL_CACHE',
+                        priority: 5,
+                        timestamp: order.updatedAt,
+                        status: order.status,
+                        txHash: existingSettlement.destinationTxHash,
+                        data: { orderId, verifiedSettlementPreserved: true }
+                    }],
+                actionTaken: 'ALREADY_SETTLED_PRESERVED',
+                timestamp: Date.now()
+            };
+        }
         const evidences: ReconciliationEvidence[] = [];
         evidences.push({
             evidenceId: `ev-local-${Date.now()}`,
@@ -138,27 +169,120 @@ export class CrossChainStatusReconciler {
             };
         }
         if (receiptEvidence?.status === 'CONFIRMED') {
-            await this.repository.updateProviderOrder(orderId, {
-                status: 'SETTLED',
-                destinationTxHash: destTxHash
+            const expectedToken = quote?.destinationToken?.address?.trim() || '';
+            const expectedMinRaw = (quote?.minDestinationAmountRaw ?? quote?.destinationAmountRaw ?? '').toString().trim();
+            if (!expectedToken || !EXACT_POSITIVE_INT_REGEX.test(expectedMinRaw)) {
+                return {
+                    entityId: orderId,
+                    entityType: 'ORDER',
+                    status: prevStatus === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
+                    previousStatus: prevStatus,
+                    sourceTxHash: order.sourceTxHash,
+                    destinationTxHash: destTxHash,
+                    evidences,
+                    actionTaken: 'DESTINATION_METADATA_MISSING_UNVERIFIED',
+                    timestamp: Date.now()
+                };
+            }
+            const destVerification = verifyDestinationSettlement({
+                destinationChainId: order.destinationChainId,
+                destinationTxHash: destTxHash!,
+                expectedRecipient: order.recipient,
+                expectedToken,
+                expectedMinAmountRaw: expectedMinRaw,
+                receipt: receiptEvidence.data,
+                intentId: settlementId
             });
-            await this.repository.updateIntent(order.intentId || orderId, {
-                status: 'SETTLED',
-                destinationTxHash: destTxHash
-            }).catch(() => { });
-            if (quote) {
-                await this.repository.recordSettlement({
-                    intentId: order.intentId || orderId,
-                    destinationTxHash: destTxHash!,
-                    destinationChainId: order.destinationChainId,
-                    tokenAddress: quote.destinationToken.address,
-                    tokenSymbol: quote.destinationToken.symbol,
-                    recipient: order.recipient,
-                    expectedAmountRaw: quote.destinationAmountRaw,
-                    actualAmountRaw: quote.destinationAmountRaw,
-                    verified: true,
-                    verifiedAt: Date.now()
-                }).catch(() => { });
+            if (destVerification.settlementStatus === 'STATUS_CONFLICT' || destVerification.settlementStatus === 'REORG_DETECTED') {
+                return {
+                    entityId: orderId,
+                    entityType: 'ORDER',
+                    status: 'STATUS_CONFLICT',
+                    previousStatus: prevStatus,
+                    sourceTxHash: order.sourceTxHash,
+                    destinationTxHash: destTxHash,
+                    evidences,
+                    conflict: {
+                        reason: destVerification.conflictReason || 'Destination receipt settlement verification conflict.',
+                        conflictingEvidences: [receiptEvidence]
+                    },
+                    actionTaken: 'FLAGGED_STATUS_CONFLICT',
+                    timestamp: Date.now()
+                };
+            }
+            if (destVerification.settlementStatus !== 'DESTINATION_SETTLED' ||
+                !destVerification.deliveredToExpectedRecipient ||
+                !destVerification.tokenMatched ||
+                !EXACT_POSITIVE_INT_REGEX.test(destVerification.actualDeliveredAmountRaw || '')) {
+                return {
+                    entityId: orderId,
+                    entityType: 'ORDER',
+                    status: prevStatus === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
+                    previousStatus: prevStatus,
+                    sourceTxHash: order.sourceTxHash,
+                    destinationTxHash: destTxHash,
+                    evidences,
+                    actionTaken: 'DESTINATION_EVIDENCE_UNVERIFIED',
+                    timestamp: Date.now()
+                };
+            }
+            const usesRepoTx = typeof this.repository.runInTransaction === 'function';
+            const runRepoTx = usesRepoTx
+                ? this.repository.runInTransaction!.bind(this.repository)
+                : async <T>(fn: () => Promise<T>) => fn();
+            let orderMarkedSettled = false;
+            try {
+                await runRepoTx(async () => {
+                    const parentIntent = typeof (this.repository as any).getIntent === 'function'
+                        ? await (this.repository as any).getIntent(settlementId)
+                        : null;
+                    const latestSettlement = typeof this.repository.getSettlement === 'function'
+                        ? await this.repository.getSettlement(settlementId)
+                        : existingSettlement;
+                    if (!latestSettlement?.verified) {
+                        await this.repository.recordSettlement({
+                            intentId: settlementId,
+                            destinationTxHash: destTxHash!,
+                            destinationChainId: order.destinationChainId,
+                            tokenAddress: quote!.destinationToken.address,
+                            tokenSymbol: quote!.destinationToken.symbol,
+                            recipient: order.recipient,
+                            expectedAmountRaw: quote!.destinationAmountRaw,
+                            actualAmountRaw: destVerification.actualDeliveredAmountRaw!,
+                            verified: true,
+                            verifiedAt: Date.now()
+                        });
+                    }
+                    await this.repository.updateProviderOrder(orderId, {
+                        status: 'SETTLED',
+                        destinationTxHash: destTxHash
+                    });
+                    orderMarkedSettled = true;
+                    if (parentIntent && parentIntent.status !== 'SETTLED') {
+                        await this.repository.updateIntent(settlementId, {
+                            status: 'SETTLED',
+                            destinationTxHash: destTxHash
+                        });
+                    }
+                });
+            } catch {
+                if (!usesRepoTx && orderMarkedSettled && prevStatus !== 'SETTLED') {
+                    await this.repository.updateProviderOrder(orderId, {
+                        status: prevStatus,
+                        destinationTxHash: order.destinationTxHash
+                    }).catch(() => { });
+                }
+                return {
+                    entityId: orderId,
+                    entityType: 'ORDER',
+                    status: prevStatus === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
+                    previousStatus: prevStatus,
+                    sourceTxHash: order.sourceTxHash,
+                    destinationTxHash: destTxHash,
+                    evidences,
+                    actionTaken: 'SETTLEMENT_PERSISTENCE_FAILED',
+                    timestamp: Date.now()
+                };
             }
             return {
                 entityId: orderId,
@@ -224,6 +348,19 @@ export class CrossChainStatusReconciler {
                 timestamp: Date.now()
             };
         }
+        if (prevStatus === 'SETTLED') {
+            return {
+                entityId: orderId,
+                entityType: 'ORDER',
+                status: 'SETTLED',
+                previousStatus: prevStatus,
+                sourceTxHash: order.sourceTxHash,
+                destinationTxHash: destTxHash,
+                evidences,
+                actionTaken: 'ALREADY_SETTLED_PRESERVED',
+                timestamp: Date.now()
+            };
+        }
         return {
             entityId: orderId,
             entityType: 'ORDER',
@@ -249,6 +386,25 @@ export class CrossChainStatusReconciler {
                 timestamp: Date.now()
             };
         }
+        const existingSettlement = typeof this.repository.getSettlement === 'function'
+            ? await this.repository.getSettlement(intentId).catch(() => null)
+            : null;
+        if (intent.status === 'SETTLED' &&
+            existingSettlement?.verified &&
+            existingSettlement.destinationTxHash &&
+            EXACT_POSITIVE_INT_REGEX.test(existingSettlement.actualAmountRaw || '')) {
+            return {
+                entityId: intentId,
+                entityType: 'INTENT',
+                status: 'SETTLED',
+                previousStatus: intent.status,
+                sourceTxHash: intent.sourceTxHash,
+                destinationTxHash: existingSettlement.destinationTxHash,
+                evidences: [],
+                actionTaken: 'ALREADY_SETTLED_PRESERVED',
+                timestamp: Date.now()
+            };
+        }
         const order = await this.repository.getProviderOrder(intentId);
         if (order) {
             const orderResult = await this.reconcileOrder(order.orderId);
@@ -266,36 +422,121 @@ export class CrossChainStatusReconciler {
                     if (receipt) {
                         const isMinedSuccess = receipt.status === 1 || receipt.status === '0x1';
                         if (isMinedSuccess) {
-                            await this.repository.updateIntent(intentId, { status: 'SETTLED' });
-                            await this.repository.recordSettlement({
-                                intentId,
-                                destinationTxHash: intent.destinationTxHash,
+                            const receiptEvidence: ReconciliationEvidence = {
+                                evidenceId: `ev-receipt-${Date.now()}`,
+                                source: 'ON_CHAIN_RECEIPT',
+                                priority: 1,
+                                timestamp: Date.now(),
+                                chainId: destChain.id,
+                                txHash: intent.destinationTxHash,
+                                status: 'CONFIRMED',
+                                data: receipt
+                            };
+                            const expectedToken = (intent.destinationTokenAddress || '').trim();
+                            const expectedMinRaw = (intent.minAmountOutRaw || '').toString().trim();
+                            if (!expectedToken || !EXACT_POSITIVE_INT_REGEX.test(expectedMinRaw)) {
+                                return {
+                                    entityId: intentId,
+                                    entityType: 'INTENT',
+                                    status: intent.status === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
+                                    previousStatus: intent.status,
+                                    sourceTxHash: intent.sourceTxHash,
+                                    destinationTxHash: intent.destinationTxHash,
+                                    evidences: [receiptEvidence],
+                                    actionTaken: 'DESTINATION_METADATA_MISSING_UNVERIFIED',
+                                    timestamp: Date.now()
+                                };
+                            }
+                            const destVerification = verifyDestinationSettlement({
                                 destinationChainId: intent.destinationChainId,
-                                tokenAddress: intent.destinationTokenAddress,
-                                tokenSymbol: intent.destinationTokenSymbol,
-                                recipient: intent.userAddress,
-                                expectedAmountRaw: intent.expectedAmountOutRaw,
-                                actualAmountRaw: intent.expectedAmountOutRaw,
-                                verified: true,
-                                verifiedAt: Date.now()
-                            }).catch(() => { });
+                                destinationTxHash: intent.destinationTxHash,
+                                expectedRecipient: intent.userAddress,
+                                expectedToken,
+                                expectedMinAmountRaw: expectedMinRaw,
+                                receipt,
+                                intentId
+                            });
+                            if (destVerification.settlementStatus === 'STATUS_CONFLICT' || destVerification.settlementStatus === 'REORG_DETECTED') {
+                                return {
+                                    entityId: intentId,
+                                    entityType: 'INTENT',
+                                    status: 'STATUS_CONFLICT',
+                                    previousStatus: intent.status,
+                                    sourceTxHash: intent.sourceTxHash,
+                                    destinationTxHash: intent.destinationTxHash,
+                                    evidences: [receiptEvidence],
+                                    conflict: {
+                                        reason: destVerification.conflictReason || 'Destination receipt settlement verification conflict.',
+                                        conflictingEvidences: [receiptEvidence]
+                                    },
+                                    actionTaken: 'FLAGGED_STATUS_CONFLICT',
+                                    timestamp: Date.now()
+                                };
+                            }
+                            if (destVerification.settlementStatus === 'DESTINATION_SETTLED' &&
+                                destVerification.deliveredToExpectedRecipient &&
+                                destVerification.tokenMatched &&
+                                EXACT_POSITIVE_INT_REGEX.test(destVerification.actualDeliveredAmountRaw || '')) {
+                                const runRepoTx = typeof this.repository.runInTransaction === 'function'
+                                    ? this.repository.runInTransaction.bind(this.repository)
+                                    : async <T>(fn: () => Promise<T>) => fn();
+                                try {
+                                    await runRepoTx(async () => {
+                                        const latestSettlement = typeof this.repository.getSettlement === 'function'
+                                            ? await this.repository.getSettlement(intentId)
+                                            : existingSettlement;
+                                        if (!latestSettlement?.verified) {
+                                            await this.repository.recordSettlement({
+                                                intentId,
+                                                destinationTxHash: intent.destinationTxHash!,
+                                                destinationChainId: intent.destinationChainId,
+                                                tokenAddress: intent.destinationTokenAddress,
+                                                tokenSymbol: intent.destinationTokenSymbol,
+                                                recipient: intent.userAddress,
+                                                expectedAmountRaw: intent.expectedAmountOutRaw,
+                                                actualAmountRaw: destVerification.actualDeliveredAmountRaw!,
+                                                verified: true,
+                                                verifiedAt: Date.now()
+                                            });
+                                        }
+                                        if (intent.status !== 'SETTLED') {
+                                            await this.repository.updateIntent(intentId, { status: 'SETTLED' });
+                                        }
+                                    });
+                                } catch {
+                                    return {
+                                        entityId: intentId,
+                                        entityType: 'INTENT',
+                                        status: intent.status === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
+                                        previousStatus: intent.status,
+                                        sourceTxHash: intent.sourceTxHash,
+                                        destinationTxHash: intent.destinationTxHash,
+                                        evidences: [receiptEvidence],
+                                        actionTaken: 'SETTLEMENT_PERSISTENCE_FAILED',
+                                        timestamp: Date.now()
+                                    };
+                                }
+                                return {
+                                    entityId: intentId,
+                                    entityType: 'INTENT',
+                                    status: 'SETTLED',
+                                    previousStatus: intent.status,
+                                    sourceTxHash: intent.sourceTxHash,
+                                    destinationTxHash: intent.destinationTxHash,
+                                    evidences: [receiptEvidence],
+                                    actionTaken: 'RECONCILED_INTENT_RECEIPT_SETTLED',
+                                    timestamp: Date.now()
+                                };
+                            }
                             return {
                                 entityId: intentId,
                                 entityType: 'INTENT',
-                                status: 'SETTLED',
+                                status: intent.status === 'SETTLED' ? 'SETTLED' : 'STATUS_UNKNOWN',
                                 previousStatus: intent.status,
                                 sourceTxHash: intent.sourceTxHash,
                                 destinationTxHash: intent.destinationTxHash,
-                                evidences: [{
-                                        evidenceId: `ev-receipt-${Date.now()}`,
-                                        source: 'ON_CHAIN_RECEIPT',
-                                        priority: 1,
-                                        timestamp: Date.now(),
-                                        chainId: destChain.id,
-                                        txHash: intent.destinationTxHash,
-                                        status: 'CONFIRMED'
-                                    }],
-                                actionTaken: 'RECONCILED_INTENT_RECEIPT_SETTLED',
+                                evidences: [receiptEvidence],
+                                actionTaken: 'DESTINATION_EVIDENCE_UNVERIFIED',
                                 timestamp: Date.now()
                             };
                         }
@@ -303,6 +544,19 @@ export class CrossChainStatusReconciler {
                 }
             }
             catch { }
+        }
+        if (intent.status === 'SETTLED') {
+            return {
+                entityId: intentId,
+                entityType: 'INTENT',
+                status: 'SETTLED',
+                previousStatus: intent.status,
+                sourceTxHash: intent.sourceTxHash,
+                destinationTxHash: intent.destinationTxHash,
+                evidences: [],
+                actionTaken: 'ALREADY_SETTLED_PRESERVED',
+                timestamp: Date.now()
+            };
         }
         return {
             entityId: intentId,

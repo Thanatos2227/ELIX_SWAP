@@ -15,3 +15,4 @@ export * from './rpc/rpcDisagreementEngine';
 export * from './rpc/networkRpcAdapter';
 export * from './rpc/authoritativeRpcProviderRegistry';
 export * from './rpc/rpcHealthValidator';
+export * from './rpc/testnetQuorumPolicy';

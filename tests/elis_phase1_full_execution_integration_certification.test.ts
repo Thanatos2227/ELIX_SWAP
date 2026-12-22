@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { ExecutionIntegrationPipeline, defaultExecutionIntegrationPipeline } from '../packages/execution/src/crosschain/executionIntegrationPipeline';
+import { ExecutionIntegrationPipeline, defaultExecutionIntegrationPipeline, isValidDestinationTxHash } from '../packages/execution/src/crosschain/executionIntegrationPipeline';
 import { ExecutionPlanValidator, assertPlanIntegrity, sealPlan, computeExecutionPlanHash } from '../packages/execution/src/executionPlanBuilder';
 import { ACROSS_V3_INTERFACE } from '../packages/execution/src';
 import { validateExecutionPlanAuthorization } from '../packages/execution/src/security/executionAuthorizationValidator';
@@ -246,6 +246,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 },
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
                 }
@@ -806,6 +807,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 },
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '100000000')]
                 }
@@ -1257,6 +1259,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99500000')]
                 }
@@ -1281,6 +1284,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [
                         makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, UNRELATED_WALLET, '10000000'),
@@ -1733,6 +1737,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan: ethBasePlan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 500,
                     logs: [makeTransferLog(BASE_USDC, RELAYER_WALLET, USER_WALLET, '99800000')]
                 }
@@ -1780,6 +1785,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99500000')]
                 }
@@ -1867,6 +1873,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 },
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '100050000')]
                 }
@@ -2040,6 +2047,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan: sameChainPlan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(POL_USDC, UNISWAP_V3_ROUTER_POL, USER_WALLET, '100000000')]
                 }
@@ -2829,6 +2837,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan,
                 destReceipt: {
                     status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
                     blockNumber: 1000,
                     logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
                 }
@@ -2858,6 +2867,337 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
             }
             const elapsed = performance.now() - start;
             assert.ok(elapsed < 250, `1,000x retrieval latency: ${elapsed.toFixed(3)}ms`);
+        });
+    });
+
+    describe('Suite 27: Task 124 ExecutionIntegrationPipeline Evidence Hardening (L4-B)', () => {
+        it('27.1 L4-B: Propagates real providerFillTx to Stage 17 persistence when receipt omits transactionHash', async () => {
+            const repo = new InMemoryCrossChainStateRepository();
+            const pipeline = new ExecutionIntegrationPipeline(repo);
+            const plan = makeCanonicalPlan();
+            const res = await pipeline.executePipeline({
+                intent: {
+                    intentId: 'intent-124-provider-fill',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: ARB_CHAIN_ID,
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: '100000000'
+                },
+                plan,
+                providerStatus: 'FILLED',
+                providerFillTx: CANONICAL_TX_HASH,
+                destReceipt: {
+                    status: 1,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                }
+            });
+            assert.strictEqual(res.success, true);
+            assert.strictEqual(res.settlementStatus, 'DESTINATION_SETTLED');
+            const settled = await repo.getSettlement('intent-124-provider-fill');
+            assert.ok(settled);
+            assert.strictEqual(settled.destinationTxHash, CANONICAL_TX_HASH);
+        });
+
+        it('27.2 L4-B: Fails closed at STAGE_17_SETTLEMENT on missing, synthetic 0x, all-zero, or malformed destinationTxHash', async () => {
+            const invalidInputs: Array<{ label: string; destReceipt?: any; providerFillTx?: string | null; providerStatus?: string | null }> = [
+                {
+                    label: 'missing-all-hashes',
+                    destReceipt: {
+                        status: 1,
+                        blockNumber: 1000,
+                        logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                    }
+                },
+                {
+                    label: 'synthetic-0x-providerFillTx',
+                    providerStatus: 'FILLED',
+                    providerFillTx: '0x',
+                    destReceipt: {
+                        status: 1,
+                        blockNumber: 1000,
+                        logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                    }
+                },
+                {
+                    label: 'all-zero-providerFillTx',
+                    providerStatus: 'FILLED',
+                    providerFillTx: '0x' + '0'.repeat(64),
+                    destReceipt: {
+                        status: 1,
+                        blockNumber: 1000,
+                        logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                    }
+                },
+                {
+                    label: 'malformed-whitespace-hash',
+                    destReceipt: {
+                        status: 1,
+                        blockNumber: 1000,
+                        transactionHash: '   ',
+                        logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                    }
+                }
+            ];
+
+            for (const tc of invalidInputs) {
+                const repo = new InMemoryCrossChainStateRepository();
+                const pipeline = new ExecutionIntegrationPipeline(repo);
+                const plan = makeCanonicalPlan();
+                const intentId = `intent-124-${tc.label}`;
+                const res = await pipeline.executePipeline({
+                    intent: {
+                        intentId,
+                        userAddress: USER_WALLET,
+                        recipientAddress: USER_WALLET,
+                        sourceChainId: POL_CHAIN_ID,
+                        destinationChainId: ARB_CHAIN_ID,
+                        tokenInAddress: POL_USDC,
+                        tokenOutAddress: ARB_USDC,
+                        amountInRaw: '100000000'
+                    },
+                    plan,
+                    destReceipt: tc.destReceipt,
+                    providerFillTx: tc.providerFillTx,
+                    providerStatus: tc.providerStatus
+                });
+                assert.strictEqual(res.success, false, `${tc.label}: must not succeed`);
+                assert.ok(
+                    res.settlementStatus === 'DESTINATION_STATUS_UNCERTAIN' || res.settlementStatus === 'STATUS_CONFLICT',
+                    `${tc.label}: unexpected status ${res.settlementStatus}`
+                );
+                const stage17 = res.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT');
+                assert.notStrictEqual(stage17?.status, 'PASS', `${tc.label}: STAGE_17_SETTLEMENT must not PASS`);
+                if (res.settlementStatus === 'DESTINATION_STATUS_UNCERTAIN') {
+                    assert.strictEqual(stage17?.status, 'FAIL', `${tc.label}: STAGE_17_SETTLEMENT must FAIL`);
+                }
+                assert.strictEqual(await repo.getSettlement(intentId), null, `${tc.label}: settlement must not be persisted`);
+            }
+        });
+
+        it('27.3 L4-B: Honors params.repository override and rolls back Stage 17 settlement inside runRepoTx on DB failure', async () => {
+            const defaultRepo = new InMemoryCrossChainStateRepository();
+            const overrideRepo = new InMemoryCrossChainStateRepository();
+            const pipeline = new ExecutionIntegrationPipeline(defaultRepo);
+            const plan = makeCanonicalPlan();
+            await overrideRepo.createIntent({
+                intentId: 'intent-124-param-repo',
+                userAddress: USER_WALLET,
+                sourceChainId: String(POL_CHAIN_ID),
+                destinationChainId: String(ARB_CHAIN_ID),
+                sourceTokenAddress: POL_USDC,
+                sourceTokenSymbol: 'USDC',
+                destinationTokenAddress: ARB_USDC,
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: '100000000',
+                expectedAmountOutRaw: '99800000',
+                minAmountOutRaw: '99500000',
+                provider: 'ACROSS',
+                routeId: 'route-124',
+                nonce: '124100',
+                deadline: Date.now() + 600000,
+                status: 'FULFILLING',
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+            overrideRepo.updateIntent = async () => {
+                throw new Error('Injected Stage 17 updateIntent failure');
+            };
+            const res = await pipeline.executePipeline({
+                intent: {
+                    intentId: 'intent-124-param-repo',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: ARB_CHAIN_ID,
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: '100000000'
+                },
+                plan,
+                repository: overrideRepo,
+                destReceipt: {
+                    status: 1,
+                    blockNumber: 1000,
+                    transactionHash: CANONICAL_TX_HASH,
+                    logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                }
+            });
+            assert.strictEqual(res.success, false);
+            assert.strictEqual(await defaultRepo.getSettlement('intent-124-param-repo'), null);
+            assert.strictEqual(await overrideRepo.getSettlement('intent-124-param-repo'), null);
+        });
+    });
+
+    describe('Suite 28: Task 126 Strict Destination Hash Validation & Custom Repo Fail-Closed (M-NEW-1 & INFO-3)', () => {
+        const SOLANA_VALID_SIG = '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW';
+        const SOLANA_SHORT_ADDRESS = '11111111111111111111111111111111';
+
+        it('28.1 M-NEW-1: Rejects arbitrary 0x non-hex placeholders (0xdest_e2e_tx, 0xfake, 0xplaceholder, 0xforged_fill_tx_hash) and short/cross-env hashes', async () => {
+            assert.strictEqual(isValidDestinationTxHash(CANONICAL_TX_HASH, 'EVM'), true);
+            assert.strictEqual(isValidDestinationTxHash(SOLANA_VALID_SIG, 'SOLANA'), true);
+            assert.strictEqual(isValidDestinationTxHash(SOLANA_VALID_SIG, 'SVM'), true);
+
+            const rejectedCases: Array<[string, any]> = [
+                ['0xdest_e2e_tx', 'EVM'],
+                ['0xfake', 'EVM'],
+                ['0xplaceholder', 'EVM'],
+                ['0xforged_fill_tx_hash', 'EVM'],
+                ['0x' + '0'.repeat(64), 'EVM'],
+                ['0x1234', 'EVM'],
+                [SOLANA_SHORT_ADDRESS, 'SOLANA'],
+                [SOLANA_SHORT_ADDRESS, 'EVM'],
+                [CANONICAL_TX_HASH, 'SOLANA'],
+                [CANONICAL_TX_HASH, 'SVM'],
+                [SOLANA_VALID_SIG, 'EVM'],
+                ['1'.repeat(64), 'SOLANA'],
+                [CANONICAL_TX_HASH, 'BITCOIN'],
+                [CANONICAL_TX_HASH, ''],
+                [CANONICAL_TX_HASH, undefined],
+                [' ' + CANONICAL_TX_HASH, 'EVM']
+            ];
+            for (const [candidate, env] of rejectedCases) {
+                assert.strictEqual(
+                    isValidDestinationTxHash(candidate, env),
+                    false,
+                    `Expected rejection for "${candidate}" under env "${String(env)}"`
+                );
+            }
+
+            // End-to-end pipeline must reject non-hex 0x markers even in LIVE_EXECUTION and even if receipt matches placeholder
+            const placeholderMarkers = ['0xdest_e2e_tx', '0xfake', '0xplaceholder', '0xforged_fill_tx_hash'];
+            for (const marker of placeholderMarkers) {
+                const repo = new InMemoryCrossChainStateRepository();
+                const pipeline = new ExecutionIntegrationPipeline(repo);
+                const plan = makeCanonicalPlan();
+                const intentId = `intent-126-marker-${marker}`;
+                const res = await pipeline.executePipeline({
+                    intent: {
+                        intentId,
+                        userAddress: USER_WALLET,
+                        recipientAddress: USER_WALLET,
+                        sourceChainId: POL_CHAIN_ID,
+                        destinationChainId: ARB_CHAIN_ID,
+                        tokenInAddress: POL_USDC,
+                        tokenOutAddress: ARB_USDC,
+                        amountInRaw: '100000000',
+                        executionMode: 'LIVE_EXECUTION'
+                    },
+                    plan,
+                    destReceipt: {
+                        status: 1,
+                        transactionHash: marker,
+                        blockNumber: 1000,
+                        logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                    }
+                });
+                assert.strictEqual(res.success, false, `Placeholder ${marker} must be rejected in executePipeline`);
+                assert.strictEqual(await repo.getSettlement(intentId), null, `Placeholder ${marker} must not persist`);
+            }
+
+            // Unsupported execution environment (e.g. bitcoin destination) fails closed before settlement persistence
+            const btcRepo = new InMemoryCrossChainStateRepository();
+            const btcPipeline = new ExecutionIntegrationPipeline(btcRepo);
+            const btcPlan = makeCanonicalPlan({
+                destinationChainId: 'bitcoin',
+                tokenOut: makeToken(ARB_USDC, 'USDC', 'bitcoin')
+            });
+            const btcRes = await btcPipeline.executePipeline({
+                intent: {
+                    intentId: 'intent-126-unsupported-env',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: 'bitcoin',
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: '100000000'
+                },
+                plan: btcPlan,
+                destReceipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                }
+            });
+            assert.strictEqual(btcRes.success, false);
+            assert.strictEqual(await btcRepo.getSettlement('intent-126-unsupported-env'), null);
+        });
+
+        it('28.2 INFO-3: Custom repository without runInTransaction fails closed before mutating multi-record settlement, while single-record settlement still works', async () => {
+            const mutations: string[] = [];
+            const customMultiRepo: any = {
+                getSettlement: async () => null,
+                recordSettlement: async (s: any) => {
+                    mutations.push(`recordSettlement:${s.intentId}`);
+                },
+                getIntent: async (intentId: string) => ({
+                    intentId,
+                    status: 'FULFILLING'
+                }),
+                updateIntent: async (intentId: string) => {
+                    mutations.push(`updateIntent:${intentId}`);
+                }
+            };
+            const pipeline = new ExecutionIntegrationPipeline(customMultiRepo);
+            const plan = makeCanonicalPlan();
+            const multiRes = await pipeline.executePipeline({
+                intent: {
+                    intentId: 'intent-126-custom-multi',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: ARB_CHAIN_ID,
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: '100000000'
+                },
+                plan,
+                destReceipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                }
+            });
+            assert.strictEqual(multiRes.success, false);
+            assert.deepStrictEqual(mutations, []);
+
+            // Single-record custom repository (only recordSettlement, no intent update needed) continues to succeed
+            const singleMutations: string[] = [];
+            const customSingleRepo: any = {
+                getSettlement: async () => null,
+                recordSettlement: async (s: any) => {
+                    singleMutations.push(`recordSettlement:${s.intentId}`);
+                },
+                getIntent: async () => null
+            };
+            const singlePipeline = new ExecutionIntegrationPipeline(customSingleRepo);
+            const singleRes = await singlePipeline.executePipeline({
+                intent: {
+                    intentId: 'intent-126-custom-single',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: ARB_CHAIN_ID,
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: '100000000'
+                },
+                plan,
+                destReceipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, ACROSS_SPOKE_POOL_ARB, USER_WALLET, '99800000')]
+                }
+            });
+            assert.strictEqual(singleRes.success, true);
+            assert.deepStrictEqual(singleMutations, ['recordSettlement:intent-126-custom-single']);
         });
     });
 });

@@ -1,4 +1,4 @@
-import { ExecutionPlan, PersistentSettlement, Token } from '@elis/types';
+import { ExecutionEnvironment, ExecutionPlan, PersistentSettlement, Token } from '@elis/types';
 import { AuthorizationBoundaryBreachError, SemanticEquivalenceBreachError, EconomicSafetyBreachError, MinimumOutputBreachError, ConfigurationError } from '@elis/contracts';
 import { defaultChainRegistry } from '@elis/chains';
 import { ExecutionPlanBuilder, assertPlanIntegrity, computeExecutionPlanHash } from '../executionPlanBuilder';
@@ -7,7 +7,7 @@ import { validateTransactionPlanEquivalence } from '../semantics/semanticEquival
 import { validateMinimumOutput, validateSourceSwapEconomics, validateBridgeEconomics } from '../economic/economicSafetyValidator';
 import { extractActualSourceSwapOutput } from './sourceSwapOutputExtractor';
 import { verifyDestinationSettlement, DestinationSettlementStatus, DestinationEvidenceTier } from './authoritativeDestinationVerifier';
-import { CrossChainStateRepository, defaultInMemoryRepository } from '../persistence/repository';
+import { CrossChainStateRepository, defaultInMemoryRepository, TERMINAL_SETTLEMENT_STATES } from '../persistence/repository';
 export type PipelineStage = 'STAGE_01_USER_INTENT' | 'STAGE_02_ROUTE_DISCOVERY' | 'STAGE_03_ROUTE_ARBITRATION' | 'STAGE_04_EXECUTION_PLAN_GENERATION' | 'STAGE_05_PLAN_INTEGRITY_SEALING' | 'STAGE_06_SECURITY_AUTHORIZATION' | 'STAGE_07_TRANSACTION_SEMANTICS' | 'STAGE_08_ECONOMIC_SAFETY' | 'STAGE_09_SOURCE_EXECUTION' | 'STAGE_10_SOURCE_OUTPUT_EXTRACTION' | 'STAGE_11_BRIDGE_QUOTE_REFRESH' | 'STAGE_12_BRIDGE_EXECUTION' | 'STAGE_13_BRIDGE_RELAY' | 'STAGE_14_DESTINATION_EXECUTION' | 'STAGE_15_DESTINATION_EVIDENCE' | 'STAGE_16_FINALITY_CONFIRMATION' | 'STAGE_17_SETTLEMENT';
 export interface PipelineStageResult {
     stage: PipelineStage;
@@ -61,6 +61,61 @@ export interface PipelineExecutionResult {
     actualDestinationOutputRaw?: string;
     primaryEvidenceTier?: DestinationEvidenceTier | 'NONE';
     error?: string;
+}
+const EVM_TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_EVM_TX_HASH_REGEX = /^0x0{64}$/;
+const SOLANA_TX_HASH_REGEX = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+
+/**
+ * Validates destination transaction hashes strictly according to the chain's
+ * authoritative execution environment (EVM 32-byte hex or Solana 64-88 Base58 signature).
+ * Never accepts arbitrary 0x-prefixed placeholders or cross-environment hashes.
+ */
+export function isValidDestinationTxHash(
+    txHash: string,
+    executionEnvironment?: ExecutionEnvironment | string | null
+): boolean {
+    if (typeof txHash !== 'string') return false;
+    const trimmed = txHash.trim();
+    if (!trimmed || trimmed !== txHash || /\s/.test(trimmed)) return false;
+
+    const env = typeof executionEnvironment === 'string' ? executionEnvironment.trim().toUpperCase() : '';
+    if (env === 'EVM') {
+        return EVM_TX_HASH_REGEX.test(trimmed) && !ZERO_EVM_TX_HASH_REGEX.test(trimmed);
+    }
+    if (env === 'SOLANA' || env === 'SVM') {
+        return SOLANA_TX_HASH_REGEX.test(trimmed) && !/^1+$/.test(trimmed);
+    }
+    return false;
+}
+
+/**
+ * Canonicalizes a validated destination transaction hash for Stage 17 equality comparison:
+ * - Rejects any hash failing strict environment-bound validation first (never validates placeholders).
+ * - Normalizes EVM hex casing to lowercase while preserving Base58 Solana/SVM signature case sensitivity.
+ */
+export function canonicalizeStage17DestinationTxHash(
+    txHash: string | null | undefined,
+    executionEnvironment?: ExecutionEnvironment | string | null
+): string | null {
+    if (typeof txHash !== 'string' || !isValidDestinationTxHash(txHash, executionEnvironment)) {
+        return null;
+    }
+    const env = typeof executionEnvironment === 'string' ? executionEnvironment.trim().toUpperCase() : '';
+    return env === 'EVM' ? txHash.toLowerCase() : txHash;
+}
+
+/**
+ * Compares two destination transaction hashes under Stage 17 persistence idempotency semantics.
+ */
+export function areEquivalentStage17DestinationTxHashes(
+    existingHash: string | null | undefined,
+    incomingHash: string | null | undefined,
+    executionEnvironment?: ExecutionEnvironment | string | null
+): boolean {
+    const canonicalExisting = canonicalizeStage17DestinationTxHash(existingHash, executionEnvironment);
+    const canonicalIncoming = canonicalizeStage17DestinationTxHash(incomingHash, executionEnvironment);
+    return canonicalExisting !== null && canonicalIncoming !== null && canonicalExisting === canonicalIncoming;
 }
 function createPipelineToken(address: string, symbol: string, chainId: string): Token {
     return {
@@ -289,7 +344,7 @@ export class ExecutionIntegrationPipeline {
             sStart = Date.now();
             const destVerification = verifyDestinationSettlement({
                 destinationChainId: plan.destinationChainId,
-                destinationTxHash: params.destTransaction?.hash || params.destReceipt?.transactionHash || params.providerFillTx,
+                destinationTxHash: params.destTransaction?.hash || params.destReceipt?.transactionHash || params.destReceipt?.hash || params.providerFillTx,
                 expectedRecipient: params.intent.recipientAddress,
                 expectedToken: plan.tokenOut.address,
                 expectedMinAmountRaw: plan.minimumAmountOutRaw,
@@ -352,26 +407,143 @@ export class ExecutionIntegrationPipeline {
                     finalityPending: true
                 });
             }
+            currentStage = 'STAGE_17_SETTLEMENT';
             sStart = Date.now();
             if (settlementStatus === 'DESTINATION_SETTLED') {
-                if (this.repository) {
-                    const settlementRecord: PersistentSettlement = {
-                        intentId: params.intent.intentId,
-                        destinationChainId: String(plan.destinationChainId),
-                        destinationTxHash: params.destReceipt?.transactionHash || params.destTransaction?.hash || '0x',
-                        tokenAddress: plan.tokenOut.address,
-                        tokenSymbol: plan.tokenOut.symbol,
-                        recipient: params.intent.recipientAddress,
-                        expectedAmountRaw: plan.expectedAmountOutRaw,
-                        actualAmountRaw: actualDestinationOutputRaw || plan.minimumAmountOutRaw,
-                        verified: true,
-                        verifiedAt: Date.now()
-                    };
-                    await this.repository.recordSettlement(settlementRecord);
+                const rawDestTxHash = params.destReceipt?.transactionHash ??
+                    params.destReceipt?.hash ??
+                    params.destTransaction?.hash ??
+                    params.providerFillTx;
+                const destExecutionEnv = destChain?.executionEnvironment;
+                if (!actualDestinationOutputRaw || !/^[1-9][0-9]*$/.test(actualDestinationOutputRaw)) {
+                    settlementStatus = 'DESTINATION_STATUS_UNCERTAIN';
+                    discrepancies.push('Destination marked settled without positive verified actualDestinationOutputRaw.');
+                    recordStage('STAGE_17_SETTLEMENT', 'FAIL', sStart, {
+                        status: 'DESTINATION_STATUS_UNCERTAIN'
+                    }, 'Refusing to persist settlement without verified delivered amount');
                 }
-                recordStage('STAGE_17_SETTLEMENT', 'PASS', sStart, {
-                    status: 'SETTLED'
-                });
+                else if (!destChain || !destExecutionEnv) {
+                    settlementStatus = 'DESTINATION_STATUS_UNCERTAIN';
+                    discrepancies.push(`Destination chain "${String(plan.destinationChainId)}" missing authoritative executionEnvironment for settlement persistence.`);
+                    recordStage('STAGE_17_SETTLEMENT', 'FAIL', sStart, {
+                        status: 'DESTINATION_STATUS_UNCERTAIN'
+                    }, 'Refusing to persist settlement for unknown or unsupported destination executionEnvironment');
+                }
+                else if (typeof rawDestTxHash !== 'string' || !isValidDestinationTxHash(rawDestTxHash, destExecutionEnv)) {
+                    settlementStatus = 'DESTINATION_STATUS_UNCERTAIN';
+                    discrepancies.push(`Destination marked settled without valid non-synthetic ${destExecutionEnv} destination transaction hash.`);
+                    recordStage('STAGE_17_SETTLEMENT', 'FAIL', sStart, {
+                        status: 'DESTINATION_STATUS_UNCERTAIN'
+                    }, `Refusing to persist settlement without valid ${destExecutionEnv} destination transaction hash`);
+                }
+                else {
+                    const resolvedDestTxHash = rawDestTxHash;
+                    const activeRepo = params.repository || this.repository;
+                    if (activeRepo) {
+                        const settledPlan = plan!;
+                        const settledOutputRaw = actualDestinationOutputRaw!;
+                        const hasRunInTx = typeof activeRepo.runInTransaction === 'function';
+                        const failStage17Persistence = (mode: 'aborted' | 'failed', errMsg: string): PipelineExecutionResult => {
+                            settlementStatus = 'FAILED';
+                            discrepancies.push(`Stage 17 settlement persistence ${mode}: ${errMsg}`);
+                            recordStage('STAGE_17_SETTLEMENT', 'FAIL', sStart, {
+                                status: 'FAILED'
+                            }, errMsg);
+                            const totalDurationMs = Math.max(0.01, Date.now() - startTime);
+                            return {
+                                success: false,
+                                intentId: params.intent.intentId,
+                                planId: settledPlan.planId,
+                                planHash,
+                                settlementStatus,
+                                stages,
+                                stageLatenciesMs,
+                                totalDurationMs,
+                                discrepancies,
+                                actualSourceOutputRaw,
+                                actualDestinationOutputRaw,
+                                primaryEvidenceTier,
+                                error: errMsg
+                            };
+                        };
+                        const readStage17PersistenceState = async () => {
+                            const existingIntent = typeof activeRepo.getIntent === 'function'
+                                ? await activeRepo.getIntent(params.intent.intentId)
+                                : null;
+                            if (existingIntent && TERMINAL_SETTLEMENT_STATES.has(existingIntent.status) && existingIntent.status !== 'SETTLED') {
+                                return {
+                                    error: `Cannot persist Stage 17 settlement: intent ${params.intent.intentId} is already in terminal status ${existingIntent.status}.`
+                                };
+                            }
+                            if (!hasRunInTx && existingIntent && existingIntent.status !== 'SETTLED') {
+                                return {
+                                    error: 'Custom repository lacks runInTransaction required for atomic multi-record settlement persistence (recordSettlement + updateIntent).'
+                                };
+                            }
+                            const existingSettlement = typeof activeRepo.getSettlement === 'function'
+                                ? await activeRepo.getSettlement(params.intent.intentId)
+                                : null;
+                            if (existingSettlement?.verified) {
+                                if (
+                                    !areEquivalentStage17DestinationTxHashes(existingSettlement.destinationTxHash, resolvedDestTxHash, destExecutionEnv) ||
+                                    existingSettlement.actualAmountRaw !== settledOutputRaw
+                                ) {
+                                    return {
+                                        error: `Cannot overwrite verified terminal settlement for intent ${params.intent.intentId} with conflicting settlement evidence.`
+                                    };
+                                }
+                                return { existingIntent, skipSettlementWrite: true };
+                            }
+                            return { existingIntent, skipSettlementWrite: false };
+                        };
+                        // Custom repositories omitting optional runInTransaction cannot guarantee multi-record atomicity;
+                        // read once before any mutation so at most one write executes without post-write re-reads.
+                        const runRepoTx = hasRunInTx
+                            ? activeRepo.runInTransaction!.bind(activeRepo)
+                            : async <T>(fn: () => Promise<T>) => fn();
+                        try {
+                            const preCheck = !hasRunInTx ? await readStage17PersistenceState() : null;
+                            if (preCheck?.error) {
+                                return failStage17Persistence('aborted', preCheck.error);
+                            }
+                            await runRepoTx(async () => {
+                                if (!isValidDestinationTxHash(resolvedDestTxHash, destExecutionEnv)) {
+                                    throw new Error(`Destination transaction hash failed inside transaction check for ${destExecutionEnv}.`);
+                                }
+                                const state = hasRunInTx ? await readStage17PersistenceState() : preCheck!;
+                                if (state.error) {
+                                    throw new Error(state.error);
+                                }
+                                if (!state.skipSettlementWrite) {
+                                    const settlementRecord: PersistentSettlement = {
+                                        intentId: params.intent.intentId,
+                                        destinationChainId: String(settledPlan.destinationChainId),
+                                        destinationTxHash: resolvedDestTxHash,
+                                        tokenAddress: settledPlan.tokenOut.address,
+                                        tokenSymbol: settledPlan.tokenOut.symbol,
+                                        recipient: params.intent.recipientAddress,
+                                        expectedAmountRaw: settledPlan.expectedAmountOutRaw,
+                                        actualAmountRaw: settledOutputRaw,
+                                        verified: true,
+                                        verifiedAt: Date.now()
+                                    };
+                                    await activeRepo.recordSettlement(settlementRecord);
+                                }
+                                if (hasRunInTx && state.existingIntent && state.existingIntent.status !== 'SETTLED' && typeof activeRepo.updateIntent === 'function') {
+                                    await activeRepo.updateIntent(params.intent.intentId, {
+                                        destinationTxHash: resolvedDestTxHash,
+                                        status: 'SETTLED'
+                                    });
+                                }
+                            });
+                        } catch (persistErr: any) {
+                            return failStage17Persistence('failed', persistErr?.message || String(persistErr));
+                        }
+                    }
+                    recordStage('STAGE_17_SETTLEMENT', 'PASS', sStart, {
+                        status: 'SETTLED'
+                    });
+                }
             } else {
                 recordStage('STAGE_17_SETTLEMENT', 'SKIPPED', sStart, {
                     status: settlementStatus
