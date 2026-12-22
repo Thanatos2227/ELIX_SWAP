@@ -1,12 +1,19 @@
 import React from 'react';
 import { useElisStore } from '../../stores/useElisStore';
 import { TokenLogo } from '../common/TokenLogo';
-import { X, ShieldCheck, Zap, ArrowDown, Lock, CheckCircle2, Loader2 } from 'lucide-react';
+import { X, ShieldCheck, Zap, ArrowDown, Lock, CheckCircle2, Loader2, ShieldAlert } from 'lucide-react';
 export const ConfirmSheet: React.FC = () => {
-    const { isConfirmSheetOpen, closeConfirmSheet, quote, sourceChain, destChain, tokenIn, tokenOut, amountIn, slippageTolerancePercent, mevProtection, executionMode, executionStatus, executionSteps, isExecutingTrade, executeTrade } = useElisStore();
+    const { isConfirmSheetOpen, closeConfirmSheet, quote, sourceChain, destChain, tokenIn, tokenOut, amountIn, slippageTolerancePercent, mevProtection, executionMode, executionStatus, executionSteps, isExecutingTrade, executionError, executeTrade } = useElisStore();
     if (!isConfirmSheetOpen || !quote)
         return null;
-    const isExecuting = isExecutingTrade || (executionStatus !== 'IDLE' && executionStatus !== 'COMPLETED' && executionStatus !== 'FAILED');
+    const isTerminalStatus = executionStatus === 'IDLE' ||
+        executionStatus === 'COMPLETED' ||
+        executionStatus === 'SETTLED' ||
+        executionStatus === 'FAILED' ||
+        executionStatus === 'REVERTED' ||
+        executionStatus === 'CANCELLED' ||
+        executionStatus === 'REFUNDED';
+    const isExecuting = isExecutingTrade || !isTerminalStatus;
     return (<div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
       <div className="w-full max-w-lg glass-panel rounded-2xl border border-slate-700/80 shadow-modal overflow-hidden">
         <div className="flex items-center justify-between p-5 border-b border-slate-800">
@@ -127,13 +134,16 @@ export const ConfirmSheet: React.FC = () => {
                   {step.title}
                 </span>
               </div>
-              {step.txHash && (<span className="font-mono text-[10px] text-cyan-400">
-                {step.txHash.slice(0, 8)}...{step.txHash.slice(-6)}
-              </span>)}
-            </div>))}
-          </div>
-        </div>)}
-      </div>
+            </div>)}
+
+          {executionError && (<div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-mono">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-red-400 mt-0.5"/>
+              <div className="space-y-0.5">
+                <p className="font-bold text-red-200">Transaction Error</p>
+                <p className="leading-relaxed break-words">{executionError}</p>
+              </div>
+            </div>)}
+        </div>
 
       <div className="p-5 border-t border-slate-800 bg-[#0B111E]/50">
         <button onClick={executeTrade} disabled={isExecuting} className="w-full py-3.5 rounded-xl gradient-brand text-slate-950 font-display font-extrabold text-base tracking-wide shadow-glow-cyan hover:opacity-95 disabled:opacity-50 transition-all flex items-center justify-center gap-2">

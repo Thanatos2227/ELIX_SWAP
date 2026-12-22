@@ -194,11 +194,27 @@ export class UniswapV3DexAdapter extends EvmDexAdapter {
         const impact = Number((amountIn * 10000n) / (state.liquidity + amountIn));
         return Math.max(0.01, impact / 100);
     }
-    protected async encodeSwapCalldata(quote: AuthoritativeDexQuote, recipient: string, _deadline?: number): Promise<string> {
+    protected async encodeSwapCalldata(quote: AuthoritativeDexQuote, recipient: string, deadline?: number): Promise<string> {
         const iface = new Interface(UNISWAP_V3_ROUTER_ABI);
         const feePips = (quote.feeTierBps || 30) * 100;
         const inAddr = getTokenAddress(quote.tokenIn);
         const outAddr = getTokenAddress(quote.tokenOut);
+        const isSwapRouter01 = this.identity.routerAddress.toLowerCase() === '0xe592427a0aece92de3edee1f18e0157c05861564';
+        if (isSwapRouter01) {
+            const swapDeadline = deadline ?? Math.floor(Date.now() / 1000) + 1200;
+            return iface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))', [
+                [
+                    inAddr,
+                    outAddr,
+                    feePips,
+                    recipient,
+                    swapDeadline,
+                    quote.amountIn,
+                    quote.minimumAmountOut,
+                    0
+                ]
+            ]);
+        }
         return iface.encodeFunctionData('exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))', [
             [
                 inAddr,

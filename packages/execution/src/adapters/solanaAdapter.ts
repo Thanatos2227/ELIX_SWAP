@@ -60,9 +60,15 @@ export class SolanaExecutionAdapter {
         if (!userPublicKey || !SOLANA_ADDRESS_REGEX.test(userPublicKey.trim())) {
             throw new SignerRequiredError('Valid Solana Base58 public key / wallet connection is required.');
         }
-        if (!Array.isArray(params.instructions) || params.instructions.length === 0) {
+        const quoteInstructions = (params.quote as any)?.executableTransaction?.instructions || (params.quote?.bestRoute?.execution as any)?.instructions;
+        const swapInstructions = params.instructions !== undefined ? params.instructions : quoteInstructions;
+        if (params.instructions !== undefined && (!Array.isArray(params.instructions) || params.instructions.length === 0)) {
             params.onStatusChange?.('FAILED');
             throw new ConfigurationError('Solana swap execution rejected: transaction instructions are empty or missing.', 'SOLANA_EMPTY_INSTRUCTIONS');
+        }
+        if (!Array.isArray(swapInstructions) || swapInstructions.length === 0) {
+            params.onStatusChange?.('FAILED');
+            throw new ConfigurationError('Solana direct DEX instruction construction is not available; refusing to sign empty transaction.', 'SOLANA_EXECUTION_UNAVAILABLE');
         }
         if (!walletProvider || typeof walletProvider.signAndSendTransaction !== 'function') {
             throw new ConfigurationError('Connected Solana wallet does not support automated transaction signing. Please sign through wallet extension.', 'SOLANA_SIGNER_UNAVAILABLE');

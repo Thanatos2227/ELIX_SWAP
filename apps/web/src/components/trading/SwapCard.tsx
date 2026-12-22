@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useElisStore, resolveTokenLivePrice, resolveTokenBalance } from '../../stores/useElisStore';
 import { TokenLogo } from '../common/TokenLogo';
 import { ArrowDownUp, RefreshCw, ShieldAlert, ShieldCheck, ChevronDown, Sparkles, ArrowRight, Wallet } from 'lucide-react';
-import { validateAndSanitizeAmount, truncateToThreeDecimals, MAX_SWAP_AMOUNT_NUM } from '../../utils/amountValidation';
+import { validateTokenAmountInput, formatRawUnitsForInput, compareHumanAmountsWithDecimals, MAX_SWAP_AMOUNT_NUM, MAX_SWAP_AMOUNT_STR } from '../../utils/amountValidation';
+import { parseTokenUnits } from '@elis/routing';
 const formatRateValue = (rate: number): string => {
   if (!rate || isNaN(rate) || rate <= 0)
     return '0.00';
@@ -15,82 +16,85 @@ const formatRateValue = (rate: number): string => {
   return rate.toExponential(4);
 };
 export const SwapCard: React.FC = () => {
-  const { sourceChain, destChain, tokenIn, tokenOut, amountIn, setAmountIn, switchTokens, openTokenPicker, openChainPicker, quote, quoteError, isQuoteLoading, fetchQuote, fetchMarketData, openConfirmSheet, isWalletConnected, walletBalances, isBalanceLoading, openWalletModal, chainId, switchNetwork, marketData, lastMarketUpdate, executionMode, setExecutionMode, orderType, setOrderType, limitPrice, setLimitPrice, slippageTolerancePercent, slippagePreset, isExecutingTrade } = useElisStore();
-  const [refreshTimer, setRefreshTimer] = useState<number>(10);
-  useEffect(() => {
-    fetchMarketData();
-    fetchQuote();
-  }, []);
-  useEffect(() => {
-    setRefreshTimer(10);
-  }, [tokenIn.address, tokenIn.chainId, tokenOut.address, tokenOut.chainId, sourceChain.id, destChain.id]);
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setRefreshTimer((prev) => {
-        if (prev <= 1) {
-          fetchQuote();
-          return 10;
+    const { sourceChain, destChain, tokenIn, tokenOut, amountIn, setAmountIn, switchTokens, openTokenPicker, openChainPicker, quote, quoteError, isQuoteLoading, fetchQuote, fetchMarketData, openConfirmSheet, isConfirmSheetOpen, isWalletConnected, walletBalances, isBalanceLoading, openWalletModal, chainId, switchNetwork, marketData, lastMarketUpdate, executionMode, setExecutionMode, orderType, setOrderType, limitPrice, setLimitPrice, slippageTolerancePercent, slippagePreset, isExecutingTrade } = useElisStore();
+    const [refreshTimer, setRefreshTimer] = useState<number>(10);
+    useEffect(() => {
+        fetchMarketData();
+        fetchQuote();
+    }, []);
+    useEffect(() => {
+        setRefreshTimer(10);
+    }, [tokenIn.address, tokenIn.chainId, tokenOut.address, tokenOut.chainId, sourceChain.id, destChain.id]);
+    useEffect(() => {
+        const interval = setInterval(() => {
+            if (isConfirmSheetOpen || isExecutingTrade) {
+                return;
+            }
+            setRefreshTimer((prev) => {
+                if (prev <= 1) {
+                    fetchQuote();
+                    return 10;
+                }
+                return prev - 1;
+            });
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [fetchQuote, isConfirmSheetOpen, isExecutingTrade]);
+    const isCrossChain = sourceChain.id !== destChain.id;
+    const isSwapSupported = sourceChain.capabilities.swap && destChain.capabilities.swap;
+    const tokenInDecimals = tokenIn.decimals !== undefined ? tokenIn.decimals : 18;
+    const numAmountIn = parseFloat(amountIn) || 0;
+    const currentValidation = validateTokenAmountInput(amountIn, tokenInDecimals);
+    const isAmountValid = currentValidation.isValid && currentValidation.isPositive && currentValidation.numericValue <= MAX_SWAP_AMOUNT_NUM;
+    const hasInputError = !currentValidation.isValid || currentValidation.numericValue > MAX_SWAP_AMOUNT_NUM;
+    const inputErrorMessage = !currentValidation.isValid
+        ? currentValidation.error
+        : currentValidation.numericValue > MAX_SWAP_AMOUNT_NUM
+            ? `Amount exceeds maximum allowed limit of ${MAX_SWAP_AMOUNT_STR}`
+            : null;
+    const liveInUSD: number = resolveTokenLivePrice(tokenIn, marketData) || tokenIn.priceUSD || 0;
+    const liveOutUSD: number = resolveTokenLivePrice(tokenOut, marketData) || tokenOut.priceUSD || 0;
+    const tradeValueUSD = isAmountValid && liveInUSD > 0 ? numAmountIn * liveInUSD : 0;
+    const receiveValueUSD = isAmountValid && quote && liveOutUSD > 0
+        ? parseFloat(quote.amountOutFormatted.replace(/,/g, '')) * liveOutUSD
+        : 0;
+    const marketRate = quote?.referencePrice || (liveInUSD > 0 && liveOutUSD > 0 ? liveInUSD / liveOutUSD : undefined);
+    const isNetworkMismatch = isWalletConnected && chainId !== null && sourceChain.chainId !== undefined && chainId !== sourceChain.chainId;
+    const tokenInBalanceStr = isWalletConnected
+        ? resolveTokenBalance(sourceChain.id, tokenIn, walletBalances)
+        : '0.00';
+    const tokenInBalanceRaw = BigInt(parseTokenUnits(tokenInBalanceStr, tokenInDecimals));
+    const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && tokenInBalanceRaw > 0n && isAmountValid && compareHumanAmountsWithDecimals(currentValidation.sanitized, tokenInBalanceStr, tokenInDecimals) > 0;
+    const handlePercentage = (pct: number) => {
+        if (tokenInBalanceRaw <= 0n) {
+            setAmountIn('0.0');
+            return;
         }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [fetchQuote]);
-  const isCrossChain = sourceChain.id !== destChain.id;
-  const isSwapSupported = sourceChain.capabilities.swap && destChain.capabilities.swap;
-  const numAmountIn = parseFloat(amountIn) || 0;
-  const currentValidation = validateAndSanitizeAmount(amountIn);
-  const isAmountValid = currentValidation.isValid && currentValidation.numericValue > 0 && currentValidation.numericValue <= MAX_SWAP_AMOUNT_NUM;
-  const hasInputError = !currentValidation.isValid || currentValidation.numericValue > MAX_SWAP_AMOUNT_NUM;
-  const inputErrorMessage = !currentValidation.isValid
-    ? currentValidation.error
-    : currentValidation.numericValue > MAX_SWAP_AMOUNT_NUM
-      ? 'Amount exceeds maximum allowed limit of 9,999,999.999'
-      : null;
-  const liveInUSD: number = resolveTokenLivePrice(tokenIn, marketData) || tokenIn.priceUSD || 0;
-  const liveOutUSD: number = resolveTokenLivePrice(tokenOut, marketData) || tokenOut.priceUSD || 0;
-  const tradeValueUSD = isAmountValid && liveInUSD > 0 ? numAmountIn * liveInUSD : 0;
-  const receiveValueUSD = isAmountValid && quote && liveOutUSD > 0
-    ? parseFloat(quote.amountOutFormatted.replace(/,/g, '')) * liveOutUSD
-    : 0;
-  const marketRate = quote?.referencePrice || (liveInUSD > 0 && liveOutUSD > 0 ? liveInUSD / liveOutUSD : undefined);
-  const isNetworkMismatch = isWalletConnected && chainId !== null && sourceChain.chainId !== undefined && chainId !== sourceChain.chainId;
-  const tokenInBalanceStr = isWalletConnected
-    ? resolveTokenBalance(sourceChain.id, tokenIn, walletBalances)
-    : '0.00';
-  const tokenInBalanceNum = parseFloat(tokenInBalanceStr) || 0;
-  const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && tokenInBalanceNum > 0 && numAmountIn > tokenInBalanceNum;
-  const handlePercentage = (pct: number) => {
-    if (tokenInBalanceNum <= 0) {
-      setAmountIn('0.0');
-      return;
-    }
-    let target = tokenInBalanceNum * pct;
-    if (pct === 1 && tokenIn.isNative) {
-      const gasReserve = sourceChain.id === 'polygon' ? 0.02 : 0.003;
-      target = Math.max(0, tokenInBalanceNum - gasReserve);
-    }
-    if (target > MAX_SWAP_AMOUNT_NUM) {
-      target = MAX_SWAP_AMOUNT_NUM;
-    }
-    const val = truncateToThreeDecimals(target);
-    setAmountIn(val);
-  };
-  const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const raw = e.target.value;
-    const validation = validateAndSanitizeAmount(raw);
-    if (!validation.isValid) {
-      e.target.value = amountIn;
-      return;
-    }
-    if (validation.isTruncated || validation.sanitized !== raw) {
-      e.target.value = validation.sanitized;
-    }
-    setAmountIn(validation.sanitized);
-  };
-  return (<div className="w-full max-w-lg mx-auto">
-    <div className="glass-panel rounded-2xl p-5 sm:p-6 shadow-2xl relative overflow-hidden border border-slate-800/80">
-      <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent" />
+        const pctBps = BigInt(Math.round(pct * 10000));
+        let targetRaw = (tokenInBalanceRaw * pctBps) / 10000n;
+        if (pct === 1 && tokenIn.isNative) {
+            const reserveStr = sourceChain.id === 'polygon' ? '0.02' : '0.003';
+            const reserveRaw = BigInt(parseTokenUnits(reserveStr, tokenInDecimals));
+            targetRaw = targetRaw > reserveRaw ? targetRaw - reserveRaw : 0n;
+        }
+        const val = formatRawUnitsForInput(targetRaw, tokenInDecimals);
+        setAmountIn(val);
+    };
+    const handleAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const raw = e.target.value;
+        const validation = validateTokenAmountInput(raw, tokenInDecimals);
+        if (!validation.isValid) {
+            e.target.value = amountIn;
+            return;
+        }
+        if (validation.sanitized !== raw) {
+            e.target.value = validation.sanitized;
+        }
+        setAmountIn(validation.sanitized);
+    };
+    return (<div className="w-full max-w-lg mx-auto">
+      <div className="glass-panel rounded-2xl p-5 sm:p-6 shadow-2xl relative overflow-hidden border border-slate-800/80">
+        <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-cyan-400 to-transparent"/>
 
 
         <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800/60">
@@ -368,36 +372,36 @@ export const SwapCard: React.FC = () => {
         </div>
       </div>)}
 
-      {!isSwapSupported ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        Swaps Coming Soon for {sourceChain.shortName}
-      </button>) : !isWalletConnected ? (<button onClick={openWalletModal} className="w-full py-4 rounded-xl gradient-brand text-slate-950 font-display font-extrabold text-base tracking-wide shadow-glow-cyan hover:opacity-95 transition-all flex items-center justify-center gap-2">
-        <Wallet className="w-5 h-5" />
-        Connect Wallet to Trade
-      </button>) : isNetworkMismatch ? (<button onClick={() => switchNetwork(sourceChain.chainId!)} className="w-full py-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-base tracking-wide shadow-lg transition-all flex items-center justify-center gap-2">
-        <ShieldAlert className="w-5 h-5" />
-        Switch Network to {sourceChain.shortName}
-      </button>) : hasInputError ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-amber-500/40 text-amber-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        <ShieldAlert className="w-5 h-5 text-amber-400" />
-        {inputErrorMessage || 'Invalid Amount'}
-      </button>) : !amountIn || !isAmountValid || numAmountIn <= 0 ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        Enter an Amount
-      </button>) : isInsufficientBalance ? (<button disabled className="w-full py-4 rounded-xl bg-red-500/20 border border-red-500/30 text-red-300 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        Insufficient {tokenIn.symbol} Balance
-      </button>) : isQuoteLoading ? (<button disabled className="w-full py-4 rounded-xl bg-slate-800 text-cyan-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
-        Fetching Best Route...
-      </button>) : isExecutingTrade ? (<button disabled className="w-full py-4 rounded-xl bg-slate-800 text-cyan-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
-        Executing Transaction...
-      </button>) : quote && isAmountValid && quote.validation?.isValid !== false ? (<button onClick={openConfirmSheet} className="w-full py-4 rounded-xl gradient-brand text-slate-950 font-display font-extrabold text-base tracking-wide shadow-glow-cyan hover:opacity-95 transition-all flex items-center justify-center gap-2">
-        <Sparkles className="w-5 h-5 fill-slate-950" />
-        Review & Swap
-      </button>) : quote && isAmountValid && quote.validation?.isValid === false ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-amber-500/40 text-amber-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        <ShieldAlert className="w-5 h-5 text-amber-400" />
-        {quote.validation?.errors?.[0] || 'Execution Validation Failed'}
-      </button>) : (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
-        {quoteError || 'Route Unavailable for Pair'}
-      </button>)}
-    </div>
-  </div>);
+        {!isSwapSupported ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            Swaps Coming Soon for {sourceChain.shortName}
+          </button>) : !isWalletConnected ? (<button onClick={openWalletModal} className="w-full py-4 rounded-xl gradient-brand text-slate-950 font-display font-extrabold text-base tracking-wide shadow-glow-cyan hover:opacity-95 transition-all flex items-center justify-center gap-2">
+            <Wallet className="w-5 h-5"/>
+            Connect Wallet to Trade
+          </button>) : isNetworkMismatch ? (<button onClick={() => switchNetwork(sourceChain.chainId!)} className="w-full py-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-extrabold text-base tracking-wide shadow-lg transition-all flex items-center justify-center gap-2">
+            <ShieldAlert className="w-5 h-5"/>
+            Switch Network to {sourceChain.shortName}
+          </button>) : hasInputError ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-amber-500/40 text-amber-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            <ShieldAlert className="w-5 h-5 text-amber-400"/>
+            {inputErrorMessage || 'Invalid Amount'}
+          </button>) : !amountIn || !isAmountValid || !currentValidation.isPositive ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            Enter an Amount
+          </button>) : isInsufficientBalance ? (<button disabled className="w-full py-4 rounded-xl bg-red-500/20 border border-red-500/30 text-red-300 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            Insufficient {tokenIn.symbol} Balance
+          </button>) : isQuoteLoading ? (<button disabled className="w-full py-4 rounded-xl bg-slate-800 text-cyan-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            <RefreshCw className="w-5 h-5 animate-spin text-cyan-400"/>
+            Fetching Best Route...
+          </button>) : isExecutingTrade ? (<button disabled className="w-full py-4 rounded-xl bg-slate-800 text-cyan-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            <RefreshCw className="w-5 h-5 animate-spin text-cyan-400"/>
+            Executing Transaction...
+          </button>) : quote && isAmountValid && quote.validation?.isValid !== false ? (<button onClick={openConfirmSheet} className="w-full py-4 rounded-xl gradient-brand text-slate-950 font-display font-extrabold text-base tracking-wide shadow-glow-cyan hover:opacity-95 transition-all flex items-center justify-center gap-2">
+            <Sparkles className="w-5 h-5 fill-slate-950"/>
+            Review & Swap
+          </button>) : quote && isAmountValid && quote.validation?.isValid === false ? (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-amber-500/40 text-amber-400 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            <ShieldAlert className="w-5 h-5 text-amber-400"/>
+            {quote.validation?.errors?.[0] || 'Execution Validation Failed'}
+          </button>) : (<button disabled className="w-full py-4 rounded-xl bg-slate-900/80 border border-slate-800 text-slate-500 font-display font-bold text-base cursor-not-allowed flex items-center justify-center gap-2">
+            {quoteError || 'Route Unavailable for Pair'}
+          </button>)}
+      </div>
+    </div>);
 };

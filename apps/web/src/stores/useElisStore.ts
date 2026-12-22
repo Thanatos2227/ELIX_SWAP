@@ -3,9 +3,9 @@ import { BrowserProvider, JsonRpcSigner, JsonRpcProvider, Contract, formatEther,
 import { ChainConfig, ExecutionStep, GasPreset, MEVProtectionLevel, QuoteResponse, ReceiptView, SlippagePreset, Token, TransactionStatus, WalletType, ElisNotification } from '@elis/types';
 import { defaultChainRegistry, ELIS_SUPPORTED_CHAINS, defaultMultiProviderRpcManager } from '@elis/chains';
 import { DEFAULT_TOKENS, defaultTokenService, defaultMarketDataService, LiveMarketData, MarketStatus } from '@elis/tokens';
-import { defaultElisRouter, validateAndSanitizeAmount, parseTokenUnits, isNativeToken } from '@elis/routing';
+import { defaultElisRouter, validateTokenAmountInput, parseTokenUnits, isNativeToken } from '@elis/routing';
 import { isElisDeployed } from '@elis/contracts';
-import { defaultExecutionCoordinator, ExecutionStateMachine, defaultCrossChainTracker, ActiveCrossChainOrder } from '@elis/execution/browser';
+import { defaultExecutionCoordinator, ExecutionStateMachine } from '@elis/execution';
 import { defaultThemeManager } from '@elis/ui';
 import { connectToWalletProvider, checkAuthorizedAccounts, revokeWalletPermissions, verifyRevocation, formatAddress, isExplicitlyDisconnected, setExplicitlyDisconnected, getStoredWalletSession, setStoredWalletSession, clearStoredWalletSession } from '../utils/walletDetector';
 const THEME_STORAGE_KEY = 'elixswap-theme';
@@ -100,6 +100,7 @@ export interface ElisState {
     executionStatus: TransactionStatus;
     executionSteps: ExecutionStep[];
     isExecutingTrade: boolean;
+    executionError: string | null;
     lastReceipt: ReceiptView | null;
     transactionHistory: ReceiptView[];
     notifications: ElisNotification[];
@@ -317,6 +318,7 @@ export const useElisStore = create<ElisState>((set, get) => {
         executionStatus: 'IDLE',
         executionSteps: [],
         isExecutingTrade: false,
+        executionError: null,
         lastReceipt: null,
         transactionHistory: [],
         notifications: [
@@ -482,7 +484,8 @@ export const useElisStore = create<ElisState>((set, get) => {
             get().refreshBalance();
         },
         setAmountIn: (rawAmountIn) => {
-            const validation = validateAndSanitizeAmount(rawAmountIn);
+            const decimals = get().tokenIn?.decimals ?? 18;
+            const validation = validateTokenAmountInput(rawAmountIn, decimals);
             if (!validation.isValid) {
                 return;
             }
@@ -491,7 +494,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                 clearTimeout(quoteDebounceTimer);
                 quoteDebounceTimer = null;
             }
-            if (validation.numericValue <= 0) {
+            if (!validation.isPositive) {
                 set({ quote: null, isQuoteLoading: false, quoteError: null });
                 return;
             }
@@ -830,18 +833,22 @@ export const useElisStore = create<ElisState>((set, get) => {
                 const rawPlan = localStorage.getItem(ACTIVE_PLAN_STORAGE_KEY);
                 if (rawPlan) {
                     const parsed = JSON.parse(rawPlan);
-                    if (parsed && Array.isArray(parsed.steps) && parsed.steps.length > 0) {
-                        console.log('[Elis Store] Restoring in-flight execution plan after page refresh:', parsed.planId);
-                        set({
-                            executionSteps: parsed.steps,
-                            executionStatus: parsed.status || 'CONFIRMING',
-                            isExecutingTrade: parsed.status !== 'COMPLETED' && parsed.status !== 'FAILED'
-                        });
+                    const isRecent = parsed && typeof parsed.startedAt === 'number' && (Date.now() - parsed.startedAt) < 15 * 60 * 1000;
+                    if (!isRecent || !Array.isArray(parsed.steps) || parsed.steps.length === 0) {
+                        localStorage.removeItem(ACTIVE_PLAN_STORAGE_KEY);
+                    }
+                    else {
+                        console.log('[Elis Store] Found prior execution plan on load (clearing active lock so UI remains responsive):', parsed.planId);
+                        localStorage.removeItem(ACTIVE_PLAN_STORAGE_KEY);
                     }
                 }
             }
             catch (planErr) {
                 console.warn('[Elis Store] Could not parse stored active plan:', planErr);
+                try {
+                    localStorage.removeItem(ACTIVE_PLAN_STORAGE_KEY);
+                }
+                catch { }
             }
         },
         refreshBalance: async () => {
@@ -950,11 +957,21 @@ export const useElisStore = create<ElisState>((set, get) => {
         closeTokenPicker: () => set({ isTokenPickerOpen: false }),
         openChainPicker: (target) => set({ isChainPickerOpen: true, chainPickerTarget: target }),
         closeChainPicker: () => set({ isChainPickerOpen: false }),
-        openConfirmSheet: () => set({ isConfirmSheetOpen: true }),
+        openConfirmSheet: () => {
+            if (!get().isExecutingTrade && executionSM.isTerminal()) {
+                executionSM.reset();
+            }
+            set({ isConfirmSheetOpen: true, executionError: null });
+        },
         closeConfirmSheet: () => {
-            const isExecuting = get().executionStatus !== 'IDLE' && get().executionStatus !== 'COMPLETED' && get().executionStatus !== 'FAILED';
+            const st = get().executionStatus;
+            const isTerminal = st === 'IDLE' || st === 'COMPLETED' || st === 'SETTLED' || st === 'FAILED' || st === 'REVERTED' || st === 'CANCELLED' || st === 'REFUNDED';
+            const isExecuting = get().isExecutingTrade || !isTerminal;
             if (!isExecuting) {
-                set({ isConfirmSheetOpen: false });
+                if (executionSM.isTerminal()) {
+                    executionSM.reset();
+                }
+                set({ isConfirmSheetOpen: false, executionError: null });
             }
         },
         closeReceipt: () => set({ isReceiptOpen: false }),
@@ -965,9 +982,12 @@ export const useElisStore = create<ElisState>((set, get) => {
                 quoteDebounceTimer = null;
             }
             const { sourceChain, destChain, tokenIn, tokenOut, amountIn, slippageTolerancePercent, walletAddress, gasPreset, marketData } = get();
-            const validation = validateAndSanitizeAmount(amountIn);
-            if (!validation.isValid || validation.numericValue <= 0) {
-                set({ quote: null, quoteError: null, isQuoteLoading: false });
+            const decimals = tokenIn?.decimals !== undefined ? tokenIn.decimals : 18;
+            const validation = validateTokenAmountInput(amountIn, decimals);
+            if (!validation.isValid || !validation.isPositive) {
+                if (!get().isConfirmSheetOpen && !get().isExecutingTrade) {
+                    set({ quote: null, quoteError: null, isQuoteLoading: false });
+                }
                 return;
             }
             const cleanAmount = validation.sanitized;
@@ -982,14 +1002,23 @@ export const useElisStore = create<ElisState>((set, get) => {
                     effectiveTokenOut.priceUSD !== tokenOut.priceUSD) {
                     set({ tokenIn: effectiveTokenIn, tokenOut: effectiveTokenOut });
                 }
-                const decimals = effectiveTokenIn.decimals !== undefined ? effectiveTokenIn.decimals : 18;
-                const rawAmountIn = parseTokenUnits(cleanAmount, decimals);
+                const effectiveDecimals = effectiveTokenIn.decimals !== undefined ? effectiveTokenIn.decimals : 18;
+                const rawAmountIn = parseTokenUnits(cleanAmount, effectiveDecimals);
+                if (BigInt(rawAmountIn) <= 0n) {
+                    if (!get().isConfirmSheetOpen && !get().isExecutingTrade) {
+                        set({ quote: null, quoteError: null, isQuoteLoading: false });
+                    }
+                    else {
+                        set({ isQuoteLoading: false });
+                    }
+                    return;
+                }
                 const quote = await defaultElisRouter.getQuote({
                     sourceChainId: sourceChain.id,
                     destinationChainId: destChain.id,
                     tokenIn: effectiveTokenIn,
                     tokenOut: effectiveTokenOut,
-                    amountInRaw: rawAmountIn === '0' ? '1' : rawAmountIn,
+                    amountInRaw: rawAmountIn,
                     slippageTolerancePercent,
                     userWalletAddress: walletAddress || undefined,
                     gasPreset
@@ -1008,6 +1037,13 @@ export const useElisStore = create<ElisState>((set, get) => {
                 if (currentRequestId !== activeQuoteRequestId) {
                     return;
                 }
+                if (get().isConfirmSheetOpen || get().isExecutingTrade) {
+                    set({
+                        isQuoteLoading: false,
+                        quoteError: err.message || 'Failed to refresh quote'
+                    });
+                    return;
+                }
                 set({
                     quote: null,
                     isQuoteLoading: false,
@@ -1020,13 +1056,15 @@ export const useElisStore = create<ElisState>((set, get) => {
                 console.warn('[Elis UI] executeTrade already in progress. Blocking duplicate invocation.');
                 return;
             }
-            set({ isExecutingTrade: true });
-            const { quote, walletAddress, isWalletConnected, openWalletModal, signer, provider, sourceChain, chainId, isWrongNetwork, walletBalances } = get();
+            set({ isExecutingTrade: true, executionError: null });
+            const { quote, walletAddress, isWalletConnected, openWalletModal, sourceChain, chainId } = get();
+            let activeProvider = get().provider;
+            let activeSigner = get().signer;
             console.log('[Elis UI] executeTrade invoked:', {
                 isWalletConnected,
                 walletAddress,
-                hasSigner: Boolean(signer),
-                hasProvider: Boolean(provider),
+                hasSigner: Boolean(activeSigner),
+                hasProvider: Boolean(activeProvider),
                 sourceChain: sourceChain?.id,
                 connectedChainId: chainId,
                 quoteTokenIn: quote?.request?.tokenIn?.symbol,
@@ -1034,44 +1072,61 @@ export const useElisStore = create<ElisState>((set, get) => {
             });
             if (!quote) {
                 console.warn('[Elis UI] executeTrade aborted: No active quote found.');
-                set({ isExecutingTrade: false });
+                set({ isExecutingTrade: false, executionError: 'No active swap quote available. Please refresh the quote and try again.' });
                 return;
             }
             if (!isWalletConnected || !walletAddress) {
                 console.warn('[Elis UI] executeTrade: Wallet not connected. Opening WalletModal...');
-                set({ isExecutingTrade: false });
+                set({ isExecutingTrade: false, executionError: 'Connect your wallet to confirm and sign this transaction.' });
                 openWalletModal();
                 return;
             }
             const isSameChain = sourceChain.id === get().destChain.id;
             const isSovereignElis = quote.bestRoute?.dexQuote?.provider?.startsWith('ELIS_') || quote.bestRoute?.hops?.some((h) => h.dexProtocol.startsWith('ELIS_'));
             if (isSameChain && isSovereignElis && sourceChain.executionEnvironment === 'EVM' && sourceChain.chainId !== undefined && !isElisDeployed(sourceChain.chainId)) {
+                const msg = `ElixSwap Sovereign AMM is not deployed on ${sourceChain.canonicalName}. Deployment required for native ElixSwap AMM execution.`;
                 get().addNotification({
                     title: 'ElixSwap AMM Not Deployed',
-                    message: `ElixSwap Sovereign AMM is not deployed on ${sourceChain.canonicalName}. Deployment required for native ElixSwap AMM execution.`,
+                    message: msg,
                     type: 'WARNING'
                 });
-                set({ isExecutingTrade: false, isConfirmSheetOpen: false });
+                set({ isExecutingTrade: false, executionError: msg });
                 return;
             }
             if (sourceChain.executionEnvironment === 'EVM' && chainId !== null && sourceChain.chainId !== undefined && sourceChain.chainId !== chainId) {
                 try {
                     await get().switchNetwork(sourceChain.chainId);
+                    if (activeInjectedProvider) {
+                        const switchedProvider = new BrowserProvider(activeInjectedProvider, 'any');
+                        activeProvider = switchedProvider;
+                        activeSigner = await switchedProvider.getSigner();
+                        set({ provider: switchedProvider, signer: activeSigner });
+                    }
+                    else if (typeof window !== 'undefined' && (window as any).ethereum) {
+                        const switchedProvider = new BrowserProvider((window as any).ethereum, 'any');
+                        activeProvider = switchedProvider;
+                        activeSigner = await switchedProvider.getSigner();
+                        set({ provider: switchedProvider, signer: activeSigner });
+                    }
+                    else {
+                        activeProvider = get().provider;
+                        activeSigner = activeProvider ? await activeProvider.getSigner().catch(() => get().signer) : get().signer;
+                    }
                 }
                 catch {
+                    const msg = `Please switch your wallet to ${sourceChain.canonicalName} (Chain ID: ${sourceChain.chainId}) to execute this swap.`;
                     get().addNotification({
                         title: 'Network Mismatch',
-                        message: `Please switch your wallet to ${sourceChain.canonicalName} (Chain ID: ${sourceChain.chainId}) to execute this swap.`,
+                        message: msg,
                         type: 'WARNING'
                     });
-                    set({ isExecutingTrade: false });
+                    set({ isExecutingTrade: false, executionError: msg });
                     return;
                 }
             }
-            let activeSigner = signer;
-            if (!activeSigner && provider && typeof provider.getSigner === 'function') {
+            if (!activeSigner && activeProvider && typeof activeProvider.getSigner === 'function') {
                 try {
-                    activeSigner = await provider.getSigner();
+                    activeSigner = await activeProvider.getSigner();
                     set({ signer: activeSigner });
                 }
                 catch {
@@ -1082,6 +1137,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                 try {
                     const bp = new BrowserProvider((window as any).ethereum, 'any');
                     activeSigner = await bp.getSigner();
+                    activeProvider = bp;
                     set({ provider: bp, signer: activeSigner });
                 }
                 catch (e) {
@@ -1089,16 +1145,20 @@ export const useElisStore = create<ElisState>((set, get) => {
                 }
             }
             if (!activeSigner && sourceChain.executionEnvironment === 'EVM') {
+                const msg = 'Wallet signer unavailable. Please reconnect your wallet to authorize transaction signing.';
                 get().addNotification({
                     title: 'Wallet Signer Missing',
-                    message: 'Please reconnect your wallet to authorize transaction signing.',
+                    message: msg,
                     type: 'WARNING'
                 });
-                set({ isExecutingTrade: false });
+                set({ isExecutingTrade: false, executionError: msg });
                 openWalletModal();
                 return;
             }
             try {
+                if (executionSM.getStatus() !== 'IDLE') {
+                    executionSM.reset();
+                }
                 const isCrossChain = quote.request.sourceChainId !== quote.request.destinationChainId;
                 const plan = quote.executionPlan;
                 if (plan) {
@@ -1118,7 +1178,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                     userAddress: walletAddress,
                     stateMachine: executionSM,
                     signer: activeSigner,
-                    provider
+                    provider: activeProvider
                 });
                 try {
                     localStorage.removeItem(ACTIVE_PLAN_STORAGE_KEY);
@@ -1146,6 +1206,7 @@ export const useElisStore = create<ElisState>((set, get) => {
                 }
                 set((state) => ({
                     isConfirmSheetOpen: false,
+                    executionError: null,
                     lastReceipt: receipt,
                     isReceiptOpen: true,
                     transactionHistory: [receipt, ...state.transactionHistory]
@@ -1164,7 +1225,14 @@ export const useElisStore = create<ElisState>((set, get) => {
                     localStorage.removeItem(ACTIVE_PLAN_STORAGE_KEY);
                 }
                 catch { }
-                set({ isConfirmSheetOpen: false });
+                if (executionSM.getStatus() !== 'IDLE' && !executionSM.isTerminal()) {
+                    try {
+                        executionSM.transitionTo('FAILED');
+                    }
+                    catch {
+                        executionSM.reset();
+                    }
+                }
                 const rawCode = err?.code || err?.info?.error?.code;
                 const rawMsg = err?.reason || err?.message || String(err);
                 const isSimulationOrRevert = err?.code === 'ELIS_SIMULATION_FAILED' ||
@@ -1187,9 +1255,11 @@ export const useElisStore = create<ElisState>((set, get) => {
                         rawMsg.toLowerCase().includes('user canceled transaction') ||
                         rawMsg.toLowerCase().includes('user cancelled transaction'));
                 if (isUserRejected) {
+                    const cancelMsg = 'You rejected the transaction in your wallet.';
+                    set({ executionError: cancelMsg });
                     get().addNotification({
                         title: 'Transaction Cancelled',
-                        message: 'You rejected the transaction in your wallet.',
+                        message: cancelMsg,
                         type: 'INFO'
                     });
                     return;
@@ -1215,9 +1285,11 @@ export const useElisStore = create<ElisState>((set, get) => {
                     rawMsg.includes('CALL_EXCEPTION')) {
                     errMsg = `On-Chain Execution Reverted: The smart contract rejected this swap on ${quote.request.sourceChainId}. Possible reasons: insufficient liquidity, pool price impact, or token allowance missing.`;
                 }
+                const finalErr = errMsg || 'Transaction could not be executed on-chain.';
+                set({ executionError: finalErr });
                 get().addNotification({
                     title: 'Execution Failed',
-                    message: errMsg || 'Transaction could not be executed on-chain.',
+                    message: finalErr,
                     type: 'ERROR'
                 });
             }

@@ -1,7 +1,7 @@
-import { Contract, JsonRpcSigner, BrowserProvider, formatUnits } from 'ethers';
+import { Contract, Interface, JsonRpcSigner, BrowserProvider, formatUnits } from 'ethers';
 import { QuoteResponse, TransactionStatus, DEXExecution, CrossChainExecution } from '@elis/types';
 import { defaultChainRegistry } from '@elis/chains';
-import { SignerRequiredError, CANONICAL_NATIVE_ADDRESS, validateEvmAddress, validateExecutionTarget, validateTokenAddress, InvalidCalldataError, ElisSimulationFailedError, ElisRouteExecutionMismatchError, ElisApprovalTargetMismatchError, InvalidExecutionTargetError, InsufficientBalanceError, GasEstimationFailedError, FeeDataUnavailableError, ReceiptRevertedError, ConfirmationTimeoutError, GasLimitOverflowError, TransactionRejectedError, BroadcastUncertainError, getAcrossSpokePool, getStargateRouter, getDeBridgeSourceContract } from '@elis/contracts';
+import { SignerRequiredError, CANONICAL_NATIVE_ADDRESS, PERMIT2_CANONICAL_ADDRESS, isPermit2Supported, getUniswapUniversalRouter, validateEvmAddress, validateExecutionTarget, validateTokenAddress, InvalidCalldataError, ElisSimulationFailedError, ElisRouteExecutionMismatchError, ElisApprovalTargetMismatchError, InvalidExecutionTargetError, InsufficientBalanceError, GasEstimationFailedError, FeeDataUnavailableError, ReceiptRevertedError, ConfirmationTimeoutError, GasLimitOverflowError, TransactionRejectedError, BroadcastUncertainError, getAcrossSpokePool, getStargateRouter, getDeBridgeSourceContract } from '@elis/contracts';
 import { defaultDEXAggregator, defaultCrossChainAggregator, isNativeToken } from '@elis/routing';
 import { defaultMultiProviderRpcClient } from '../providers/multiProviderRpcClient';
 export interface EVMExecutionParams {
@@ -36,6 +36,10 @@ const ERC20_ABI = [
     'function decimals() view returns (uint8)',
     'function symbol() view returns (string)'
 ];
+const PERMIT2_ALLOWANCE_ABI = [
+    'function allowance(address user, address token, address spender) view returns (uint160 amount, uint48 expiration, uint48 nonce)',
+    'function approve(address token, address spender, uint160 amount, uint48 expiration) external'
+];
 export const KNOWN_REVERT_ERRORS: Record<string, string> = {
     '0x39d35496': 'V3_TOO_LITTLE_RECEIVED: Simulated output was less than amountOutMinimum (slippage limit exceeded)',
     '0x739dbe52': 'V3_TOO_MUCH_REQUESTED: Input amount exceeded maximum allowed',
@@ -50,6 +54,17 @@ export function decodeRevertReason(rawReason: string): string {
     for (const [selector, decoded] of Object.entries(KNOWN_REVERT_ERRORS)) {
         if (rawReason.toLowerCase().includes(selector.toLowerCase())) {
             return decoded;
+        }
+    }
+    if (rawReason.toLowerCase().startsWith('0x08c379a0') && rawReason.length >= 138) {
+        try {
+            const errIface = new Interface(['function Error(string)']);
+            const [decodedMsg] = errIface.decodeFunctionData('Error', rawReason);
+            if (decodedMsg) {
+                return String(decodedMsg);
+            }
+        }
+        catch {
         }
     }
     return rawReason;
@@ -139,6 +154,67 @@ export class EVMExecutionAdapter {
             }
         }
         return 0n;
+    }
+    private isAuthorizedPermit2UniversalRouterPair(chainId: number | undefined, approvalTarget: string, executionTo: string): boolean {
+        if (!chainId || !isPermit2Supported(chainId)) {
+            return false;
+        }
+        const universalRouter = getUniswapUniversalRouter(chainId);
+        if (!universalRouter) {
+            return false;
+        }
+        return approvalTarget.toLowerCase() === PERMIT2_CANONICAL_ADDRESS.toLowerCase() &&
+            executionTo.toLowerCase() === universalRouter.toLowerCase();
+    }
+    private async ensurePermit2SpenderAllowance(params: {
+        tokenAddress: string;
+        ownerAddress: string;
+        spenderAddress: string;
+        requiredAmount: bigint;
+        signer: JsonRpcSigner;
+        onStatusChange?: (status: TransactionStatus, txHash?: string) => void;
+    }): Promise<void> {
+        const MAX_UINT160 = (1n << 160n) - 1n;
+        const requiredAmount = params.requiredAmount > MAX_UINT160 ? MAX_UINT160 : params.requiredAmount;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const permit2Contract = new Contract(PERMIT2_CANONICAL_ADDRESS, PERMIT2_ALLOWANCE_ABI, params.signer);
+        let hasReadableAllowance = false;
+        let currentAmount = 0n;
+        let currentExpiration = 0;
+        try {
+            if (typeof permit2Contract.allowance === 'function') {
+                const res = await permit2Contract.allowance(params.ownerAddress, params.tokenAddress, params.spenderAddress);
+                hasReadableAllowance = true;
+                currentAmount = BigInt(res?.amount ?? res?.[0] ?? 0n);
+                currentExpiration = Number(res?.expiration ?? res?.[1] ?? 0);
+            }
+        }
+        catch (readErr) {
+            console.warn('[ELIS EVMAdapter] Permit2 allowance check note:', readErr);
+        }
+        if (currentAmount >= requiredAmount && currentExpiration > nowSec + 60) {
+            return;
+        }
+        const expiration = nowSec + 86400 * 30;
+        params.onStatusChange?.('APPROVING');
+        const permit2Tx = await permit2Contract.approve(params.tokenAddress, params.spenderAddress, requiredAmount, expiration, {
+            gasLimit: 100000n
+        });
+        if (typeof permit2Tx?.wait === 'function') {
+            const receipt = await permit2Tx.wait(1);
+            if (!receipt || receipt.status === 0) {
+                throw new ReceiptRevertedError(permit2Tx.hash, receipt?.blockNumber);
+            }
+        }
+        if (hasReadableAllowance) {
+            const verified = await permit2Contract.allowance(params.ownerAddress, params.tokenAddress, params.spenderAddress);
+            const verifiedAmount = BigInt(verified?.amount ?? verified?.[0] ?? 0n);
+            const verifiedExpiration = Number(verified?.expiration ?? verified?.[1] ?? 0);
+            if (verifiedAmount < requiredAmount || verifiedExpiration <= nowSec) {
+                throw new Error(`Permit2 allowance confirmation failed (${verifiedAmount.toString()} < ${requiredAmount.toString()}).`);
+            }
+        }
+        params.onStatusChange?.('APPROVED');
     }
     public async verifyTransactionReceipt(provider: any, txHash: string, options?: {
         confirmations?: number;
@@ -310,7 +386,9 @@ export class EVMExecutionAdapter {
             }
         }
         if (!isNativeIn && approvalTarget !== CANONICAL_NATIVE_ADDRESS) {
-            if (!isCrossChain && approvalTarget.toLowerCase() !== executionTo.toLowerCase()) {
+            const numericChainId = defaultChainRegistry.getChain(quote.request.sourceChainId)?.chainId;
+            const isPermit2Universal = !isCrossChain && this.isAuthorizedPermit2UniversalRouterPair(numericChainId, approvalTarget, executionTo);
+            if (!isCrossChain && !isPermit2Universal && approvalTarget.toLowerCase() !== executionTo.toLowerCase()) {
                 throw new ElisApprovalTargetMismatchError(approvalTarget, executionTo);
             }
             const validatedTokenIn = validateTokenAddress(tokenIn.address, quote.request.sourceChainId, tokenIn.isNative);
@@ -361,6 +439,16 @@ export class EVMExecutionAdapter {
                 }
                 console.log('[ELIS EVMAdapter] Token allowance successfully verified on-chain:', verifiedAllowance.toString());
                 params.onStatusChange?.('APPROVED');
+            }
+            if (isPermit2Universal) {
+                await this.ensurePermit2SpenderAllowance({
+                    tokenAddress: validatedTokenIn,
+                    ownerAddress: validatedUser,
+                    spenderAddress: executionTo,
+                    requiredAmount: requiredAllowance,
+                    signer,
+                    onStatusChange: params.onStatusChange
+                });
             }
         }
         const authoritativeTx = {
@@ -595,6 +683,8 @@ export class EVMExecutionAdapter {
         if (!isNativeIn && tokenInAddress && approvalTarget && approvalTarget !== CANONICAL_NATIVE_ADDRESS && amountInRaw) {
             const validatedTokenIn = validateTokenAddress(tokenInAddress, chainId);
             const validatedApprovalTarget = validateExecutionTarget(approvalTarget, chainId);
+            const numericChainId = defaultChainRegistry.getChain(chainId)?.chainId;
+            const isPermit2Universal = this.isAuthorizedPermit2UniversalRouterPair(numericChainId, validatedApprovalTarget, executionTo);
             const requiredAllowance = BigInt(amountInRaw);
             const currentAllowance = await this.checkAllowance({
                 tokenAddress: validatedTokenIn,
@@ -616,6 +706,16 @@ export class EVMExecutionAdapter {
                     }
                 }
                 onStatusChange?.('APPROVED');
+            }
+            if (isPermit2Universal) {
+                await this.ensurePermit2SpenderAllowance({
+                    tokenAddress: validatedTokenIn,
+                    ownerAddress: validatedUser,
+                    spenderAddress: executionTo,
+                    requiredAmount: requiredAllowance,
+                    signer,
+                    onStatusChange
+                });
             }
         }
         const authoritativeTx = {
