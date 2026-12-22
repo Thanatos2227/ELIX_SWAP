@@ -1,4 +1,4 @@
-import { DEXProtocol, Token } from '@elis/types';
+import { DEXProtocol, Token, TradeType } from '@elis/types';
 import { DEXProvider, DEXQuote, DEXExecution } from './types';
 import { ElisV1Provider } from './elisV1Provider';
 import { ElisV2Provider } from './elisV2Provider';
@@ -57,6 +57,8 @@ export class DEXAggregator {
         tokenOut: Token;
         amountIn: bigint;
         slippageToleranceBps: number;
+        tradeType?: TradeType;
+        amountOut?: bigint;
         recipient?: string;
         mode?: DEXAggregationMode;
     }): Promise<DEXQuote[]> {
@@ -91,6 +93,15 @@ export class DEXAggregator {
             const bIsLive = b.liquiditySource === 'LIVE_RPC' || b.liquiditySource === 'LIVE_ON_CHAIN';
             if (aIsLive && !bIsLive) return -1;
             if (!aIsLive && bIsLive) return 1;
+            if (params.tradeType === 'EXACT_OUTPUT') {
+                const aExact = a.tradeType === 'EXACT_OUTPUT';
+                const bExact = b.tradeType === 'EXACT_OUTPUT';
+                if (aExact && !bExact) return -1;
+                if (!aExact && bExact) return 1;
+                if (a.amountIn < b.amountIn) return -1;
+                if (a.amountIn > b.amountIn) return 1;
+                return 0;
+            }
             if (b.amountOut > a.amountOut)
                 return 1;
             if (b.amountOut < a.amountOut)

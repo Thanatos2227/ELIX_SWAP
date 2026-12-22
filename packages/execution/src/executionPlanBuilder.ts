@@ -557,6 +557,7 @@ export class ExecutionPlanBuilder {
                 targetAddress: executionTo,
                 calldata: executionData,
                 valueWei: route.execution?.value || (isSourceNative ? request.amountInRaw : '0'),
+                approvalTarget: !isSourceNative ? (route.execution?.approvalTarget || route.dexQuote?.approvalTarget) : undefined,
                 requiredTokenAddress: request.tokenIn.address,
                 requiredTokenSymbol: request.tokenIn.symbol,
                 requiredAmountRaw: request.amountInRaw,

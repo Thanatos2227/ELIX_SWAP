@@ -26,13 +26,17 @@ export class SolanaExecutionAdapter {
         if (!userPublicKey) {
             throw new SignerRequiredError('Solana public key / wallet connection is required.');
         }
+        const swapInstructions = (params.quote as any)?.executableTransaction?.instructions || (params.quote?.bestRoute?.execution as any)?.instructions;
+        if (!Array.isArray(swapInstructions) || swapInstructions.length === 0) {
+            throw new ConfigurationError('Solana direct DEX instruction construction is not available; refusing to sign empty transaction.', 'SOLANA_EXECUTION_UNAVAILABLE');
+        }
         if (!walletProvider || typeof walletProvider.signAndSendTransaction !== 'function') {
             throw new ConfigurationError('Connected Solana wallet does not support automated transaction signing. Please sign through wallet extension.', 'SOLANA_SIGNER_UNAVAILABLE');
         }
         params.onStatusChange?.('SIGNING');
         try {
             const response = await walletProvider.signAndSendTransaction({
-                instructions: [],
+                instructions: swapInstructions,
                 feePayer: userPublicKey
             });
             const txSignature = response.signature || response;

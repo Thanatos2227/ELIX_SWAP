@@ -242,57 +242,66 @@ export class ExecutionCoordinator {
                     case 'SOURCE_APPROVAL': {
                         if (step.executionEnvironment === 'EVM' && step.requiredTokenAddress && step.approvalTarget && step.requiredAmountRaw) {
                             stateMachine.transitionTo('APPROVING', { id: step.id, status: 'ACTIVE' });
-                            const currentAllowance = await this.evmAdapter.checkAllowance({
-                                tokenAddress: step.requiredTokenAddress,
-                                ownerAddress: params.userAddress,
-                                spenderAddress: step.approvalTarget,
-                                signer: params.signer,
-                                provider: params.provider
-                            });
-                            const requiredAllowance = BigInt(step.requiredAmountRaw);
-                            if (currentAllowance < requiredAllowance) {
-                                if (step.calldata && step.calldata !== '0x') {
-                                    const execResult = await this.evmAdapter.executeTransaction({
-                                        chainId: step.chainId,
-                                        to: step.targetAddress || step.requiredTokenAddress,
-                                        data: step.calldata,
-                                        value: step.valueWei || '0',
-                                        approvalTarget: step.approvalTarget,
-                                        tokenInAddress: step.requiredTokenAddress,
-                                        tokenInSymbol: step.requiredTokenSymbol,
-                                        amountInRaw: step.requiredAmountRaw,
-                                        userAddress: params.userAddress,
-                                        signer: params.signer,
-                                        provider: params.provider,
-                                        onStatusChange: (status, hash) => {
-                                            if (status === 'APPROVING') {
-                                                stateMachine.transitionTo('APPROVING', { id: step.id, status: 'ACTIVE' });
+                            try {
+                                const currentAllowance = await this.evmAdapter.checkAllowance({
+                                    tokenAddress: step.requiredTokenAddress,
+                                    ownerAddress: params.userAddress,
+                                    spenderAddress: step.approvalTarget,
+                                    signer: params.signer,
+                                    provider: params.provider
+                                });
+                                const requiredAllowance = BigInt(step.requiredAmountRaw);
+                                if (currentAllowance < requiredAllowance) {
+                                    if (step.calldata && step.calldata !== '0x') {
+                                        const execResult = await this.evmAdapter.executeTransaction({
+                                            chainId: step.chainId,
+                                            to: step.targetAddress || step.requiredTokenAddress,
+                                            data: step.calldata,
+                                            value: step.valueWei || '0',
+                                            approvalTarget: step.approvalTarget,
+                                            tokenInAddress: step.requiredTokenAddress,
+                                            tokenInSymbol: step.requiredTokenSymbol,
+                                            amountInRaw: step.requiredAmountRaw,
+                                            userAddress: params.userAddress,
+                                            signer: params.signer,
+                                            provider: params.provider,
+                                            onStatusChange: (status, hash) => {
+                                                if (status === 'APPROVING') {
+                                                    stateMachine.transitionTo('APPROVING', { id: step.id, status: 'ACTIVE' });
+                                                }
+                                                else if (status === 'APPROVED') {
+                                                    stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS', txHash: hash });
+                                                }
                                             }
-                                            else if (status === 'APPROVED') {
-                                                stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS', txHash: hash });
-                                            }
-                                        }
-                                    });
-                                    step.txHash = execResult.txHash;
-                                }
-                                else {
-                                    stateMachine.transitionTo('APPROVING', { id: step.id, status: 'ACTIVE' });
-                                    const tokenContract = new Contract(step.requiredTokenAddress, ERC20_ABI, params.signer);
-                                    const approveTx = await tokenContract.approve(step.approvalTarget, requiredAllowance);
-                                    if (typeof approveTx?.wait === 'function') {
-                                        const approveReceipt = await approveTx.wait(1);
-                                        if (!approveReceipt || approveReceipt.status === 0) {
-                                            throw new Error(`Approval transaction reverted on-chain: ${approveTx.hash}`);
-                                        }
+                                        });
+                                        step.txHash = execResult.txHash;
                                     }
-                                    step.txHash = approveTx?.hash;
-                                    stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS', txHash: step.txHash });
+                                    else {
+                                        stateMachine.transitionTo('APPROVING', { id: step.id, status: 'ACTIVE' });
+                                        const tokenContract = new Contract(step.requiredTokenAddress, ERC20_ABI, params.signer);
+                                        const approveTx = await tokenContract.approve(step.approvalTarget, requiredAllowance);
+                                        if (typeof approveTx?.wait === 'function') {
+                                            const approveReceipt = await approveTx.wait(1);
+                                            if (!approveReceipt || approveReceipt.status === 0) {
+                                                throw new Error(`Approval transaction reverted on-chain: ${approveTx.hash}`);
+                                            }
+                                        }
+                                        step.txHash = approveTx?.hash;
+                                        stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS', txHash: step.txHash });
+                                    }
                                 }
+                                step.status = 'SUCCESS';
+                                stepStateMap.set(step.id, step);
+                                this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: step.txHash });
+                                stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS' });
                             }
-                            step.status = 'SUCCESS';
-                            stepStateMap.set(step.id, step);
-                            this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: step.txHash });
-                            stateMachine.transitionTo('APPROVED', { id: step.id, status: 'SUCCESS' });
+                            catch (approvalErr: any) {
+                                step.status = 'FAILED';
+                                step.error = approvalErr?.message || 'Token approval failed';
+                                stepStateMap.set(step.id, step);
+                                stateMachine.transitionTo('FAILED', { id: step.id, status: 'ERROR', error: step.error });
+                                throw approvalErr;
+                            }
                         }
                         else {
                             step.status = 'SUCCESS';

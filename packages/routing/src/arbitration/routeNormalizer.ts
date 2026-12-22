@@ -172,6 +172,7 @@ export class RouteNormalizer {
             executionTarget = executionTarget || dexQuote.executionTarget;
             approvalTarget = approvalTarget || dexQuote.approvalTarget;
         }
+        const liquiditySource = dexQuote?.liquiditySource || ccQuote?.sourceDexQuote?.liquiditySource || ccQuote?.destDexQuote?.liquiditySource;
         const routeId = route.id ||
             (route as any).routeIdentifier ||
             `route-${routeType.toLowerCase()}-${bridgeProvider ? bridgeProvider.toLowerCase() : 'dex'}-${sourceChainId}-${destinationChainId}`;
@@ -202,6 +203,7 @@ export class RouteNormalizer {
             executionTarget,
             approvalTarget,
             valueWei,
+            ...(liquiditySource ? { liquiditySource } : {}),
             approvalTxns: ccQuote?.approvalTxns,
             crossChainQuote: ccQuote
         };
