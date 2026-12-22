@@ -2,7 +2,8 @@ import { NetworkCapabilityProfile, NetworkCapabilityLevel, NETWORK_CAPABILITY_HI
 import { ELIS_NETWORK_PROFILES } from './networkProfiles.data';
 import { isValidAddressForFamily } from './networkFamilies';
 import { INetworkExecutionAdapter, EvmExecutionAdapter, UnsupportedExecutionAdapter } from './networkExecutionAdapter';
-import { MultiProviderRpcManager } from '../rpc/multiProviderRpcManager';
+import { MultiProviderRpcManager, defaultMultiProviderRpcManager } from '../rpc/multiProviderRpcManager';
+import { defaultAuthoritativeNetworkRegistry } from '../authoritative/authoritativeNetworkRegistry';
 export class NetworkCapabilityRegistry {
     private profiles: Map<string, NetworkCapabilityProfile> = new Map();
     private chainIdToNetworkId: Map<number, string> = new Map();
@@ -56,14 +57,9 @@ export class NetworkCapabilityRegistry {
             if (byNum)
                 return this.profiles.get(byNum);
         }
-        try {
-            const { defaultAuthoritativeNetworkRegistry } = require('../authoritative/authoritativeNetworkRegistry');
-            const resolved = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(networkIdOrChainId);
-            if (resolved && this.profiles.has(resolved)) {
-                return this.profiles.get(resolved);
-            }
-        }
-        catch {
+        const resolved = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(networkIdOrChainId);
+        if (resolved && this.profiles.has(resolved)) {
+            return this.profiles.get(resolved);
         }
         return undefined;
     }
@@ -126,6 +122,17 @@ export class NetworkCapabilityRegistry {
                 rejectionReason: `Network "${networkId}" is not registered in the authoritative capability registry.`
             };
         }
+        if (profile.onboardingState === 'DISABLED' || profile.onboardingState === 'DEPRECATED') {
+            return {
+                isExecutable: false,
+                networkId: profile.networkId,
+                family: profile.family,
+                level: profile.overallCapabilityLevel,
+                rank: profile.capabilityRank,
+                health: this.getNetworkHealth(profile.networkId),
+                rejectionReason: `Network "${profile.networkId}" onboarding state is "${profile.onboardingState}".`
+            };
+        }
         const health = this.getNetworkHealth(profile.networkId);
         if (health === 'CIRCUIT_OPEN' || health === 'UNHEALTHY') {
             return {
@@ -138,7 +145,7 @@ export class NetworkCapabilityRegistry {
                 rejectionReason: `Network "${profile.networkId}" RPC health is "${health}". Execution blocked by circuit breaker.`
             };
         }
-        if (profile.onboardingState === 'DISABLED' || profile.onboardingState === 'DEPRECATED') {
+        if ((executionMode === 'LIVE_EXECUTION' || executionMode === 'LIVE_ONCHAIN') && health !== 'HEALTHY') {
             return {
                 isExecutable: false,
                 networkId: profile.networkId,
@@ -146,7 +153,7 @@ export class NetworkCapabilityRegistry {
                 level: profile.overallCapabilityLevel,
                 rank: profile.capabilityRank,
                 health,
-                rejectionReason: `Network "${profile.networkId}" onboarding state is "${profile.onboardingState}".`
+                rejectionReason: `Network "${profile.networkId}" RPC health is "${health}", which is insufficient for ${executionMode}.`
             };
         }
         const currentRank = profile.capabilityRank;
@@ -248,21 +255,24 @@ export class NetworkCapabilityRegistry {
         }
     }
     public getNetworkHealth(networkId: string): NetworkHealthStatus {
-        if (this.rpcManager) {
-            const endpoints = this.rpcManager.getEndpoints(networkId);
-            if (endpoints.length === 0)
-                return 'HEALTHY';
-            const hasHealthy = endpoints.some((e) => e.status === 'HEALTHY' && e.circuitState === 'CLOSED');
-            const allCircuitOpen = endpoints.every((e) => e.circuitState === 'OPEN');
-            const allUnhealthy = endpoints.every((e) => e.status === 'UNHEALTHY' || e.circuitState === 'OPEN');
-            if (allCircuitOpen)
-                return 'CIRCUIT_OPEN';
-            if (allUnhealthy)
-                return 'UNHEALTHY';
-            if (!hasHealthy)
-                return 'DEGRADED';
-            return 'HEALTHY';
+        if (!this.rpcManager) {
+            // Fail closed: missing RPC manager must never report HEALTHY
+            return 'UNHEALTHY';
         }
+        const endpoints = this.rpcManager.getEndpoints(networkId);
+        if (!Array.isArray(endpoints) || endpoints.length === 0) {
+            // Fail closed: no configured RPC endpoints must never report HEALTHY
+            return 'UNHEALTHY';
+        }
+        const hasHealthy = endpoints.some((e) => e.status === 'HEALTHY' && e.circuitState === 'CLOSED');
+        const allCircuitOpen = endpoints.every((e) => e.circuitState === 'OPEN');
+        const allUnhealthy = endpoints.every((e) => e.status === 'UNHEALTHY' || e.circuitState === 'OPEN' || (e.status !== 'HEALTHY' && e.status !== 'DEGRADED'));
+        if (allCircuitOpen)
+            return 'CIRCUIT_OPEN';
+        if (allUnhealthy)
+            return 'UNHEALTHY';
+        if (!hasHealthy)
+            return 'DEGRADED';
         return 'HEALTHY';
     }
     public getAdapter(networkId: string | number): INetworkExecutionAdapter {
@@ -296,4 +306,5 @@ export class NetworkCapabilityRegistry {
         return list;
     }
 }
-export const defaultNetworkCapabilityRegistry = new NetworkCapabilityRegistry();
+export const defaultNetworkCapabilityRegistry = new NetworkCapabilityRegistry(undefined, defaultMultiProviderRpcManager);
+defaultAuthoritativeNetworkRegistry.registerCapabilityProfileLookup((canonicalId) => defaultNetworkCapabilityRegistry.getNetworkCapability(canonicalId));

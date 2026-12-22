@@ -153,6 +153,9 @@ export class ExecutionCoordinator {
         if (!riskOut.isTradeable) {
             throw new SecurityPolicyViolationError(`Execution blocked: Token ${plan.tokenOut.symbol} failed security policy (${riskOut.overallRiskLevel} risk).`, riskOut.reasons);
         }
+        if (sourceChain.executionEnvironment === 'SOLANA') {
+            throw new ConfigurationError('Solana live execution is unsupported and blocked at ExecutionCoordinator.', 'SOLANA_EXECUTION_UNSUPPORTED');
+        }
         if (sourceChain.executionEnvironment === 'EVM' && !params.signer) {
             throw new SignerRequiredError('Wallet signer is required to sign and broadcast transaction on-chain.');
         }
@@ -311,25 +314,16 @@ export class ExecutionCoordinator {
                         break;
                     }
                     case 'SOURCE_SWAP': {
-                        if (sourceChain.executionEnvironment === 'SOLANA') {
-                            const solResult = await this.solanaAdapter.executeSwap({
+                        if (step.executionEnvironment === 'SOLANA') {
+                            await this.solanaAdapter.executeSwap({
                                 quote: params.quote!,
                                 userPublicKey: params.userAddress,
                                 walletProvider: params.signer,
-                                onStatusChange: (status, signature) => {
-                                    if (signature)
-                                        txHash = signature;
-                                    stateMachine.transitionTo(status, { id: step.id, status: 'ACTIVE', txHash: signature });
-                                }
+                                instructions: []
                             });
-                            txHash = solResult.txSignature;
-                            step.txHash = txHash;
-                            step.status = 'SUCCESS';
-                            stepStateMap.set(step.id, step);
-                            this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash });
-                            stateMachine.transitionTo('CONFIRMING', { id: step.id, status: 'SUCCESS', txHash });
+                            throw new ConfigurationError('Solana live execution is unsupported and blocked at ExecutionCoordinator.', 'SOLANA_EXECUTION_UNSUPPORTED');
                         }
-                        else {
+                        {
                             stateMachine.transitionTo('SIGNING', { id: step.id, status: 'ACTIVE' });
                             let swapTxHash = '';
                             try {

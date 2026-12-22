@@ -15,6 +15,9 @@ export class CrossChainStatusReconciler {
     private aggregator: CrossChainAggregator;
     private workerId: string;
     constructor(options: ReconcilerOptions) {
+        if (!options || !options.repository) {
+            throw new Error('CrossChainStatusReconciler requires a valid CrossChainStateRepository.');
+        }
         this.repository = options.repository;
         this.rpcClient = options.rpcClient || defaultMultiProviderRpcClient;
         this.aggregator = options.aggregator || defaultCrossChainAggregator;
@@ -326,6 +329,6 @@ export class CrossChainStatusReconciler {
         return results;
     }
 }
-export const defaultStatusReconciler = new CrossChainStatusReconciler({
-    repository: null as any
-});
+export function createStatusReconciler(options: ReconcilerOptions): CrossChainStatusReconciler {
+    return new CrossChainStatusReconciler(options);
+}

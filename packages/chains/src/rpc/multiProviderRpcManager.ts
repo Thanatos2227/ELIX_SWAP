@@ -1,6 +1,7 @@
 import { ProviderEndpointConfig, ProviderEndpointHealth, ProviderHealthStatus, RpcCircuitBreakerState, TelemetryEvent, ErrorCategory } from '@elis/types';
 import { ChainIdMismatchError, AllProvidersUnavailableError } from '@elis/contracts';
 import { defaultChainRegistry } from '../registry';
+import { defaultAuthoritativeNetworkRegistry } from '../authoritative/authoritativeNetworkRegistry';
 export interface RpcManagerConfig {
     failureThreshold?: number;
     successThreshold?: number;
@@ -105,13 +106,7 @@ export class MultiProviderRpcManager {
         return this.endpointById.get(providerId);
     }
     public getEndpoints(chainId: string | number): ProviderEndpointHealth[] {
-        let resolvedKey: string | undefined;
-        try {
-            const { defaultAuthoritativeNetworkRegistry } = require('../authoritative/authoritativeNetworkRegistry');
-            resolvedKey = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(chainId);
-        }
-        catch {
-        }
+        const resolvedKey = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(chainId);
         const chainKey = resolvedKey
             ? resolvedKey.toLowerCase()
             : typeof chainId === 'number'
