@@ -1,0 +1,12 @@
+{
+  "contractName": "ElisCircuitBreaker",
+  "chainId": 11155111,
+  "address": null,
+  "deploymentTxHash": null,
+  "deploymentBlockNumber": null,
+  "runtimeBytecodeHash": null,
+  "expectedGovernanceAddress": null,
+  "expectedEmergencyGuardian": null,
+  "verificationStatus": "NOT_DEPLOYED",
+  "evidenceReferences": []
+}

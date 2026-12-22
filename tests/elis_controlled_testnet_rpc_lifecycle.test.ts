@@ -209,4 +209,29 @@ describe('ELIS — Controlled Testnet Direct Runner RPC Lifecycle Regression Sui
       else delete process.env.E2E_TESTNET;
     }
   });
+
+  it('7. Task 161 M-160-1: controlled testnet runner rejects KMS mode without initialized signer (no raw wallet fallback)', async () => {
+    const srcProvider = createStubProvider();
+    const dstProvider = createStubProvider();
+    const providerFactory: RpcProviderFactory = ({ chainKey }) => {
+      return chainKey === 'sepolia' ? srcProvider : dstProvider;
+    };
+
+    const result = await runControlledTestnetExecution({
+      providerFactory,
+      rpcTimeoutMs: 500,
+      signerMode: 'KMS',
+      env: {
+        E2E_TESTNET: '1',
+        ELIS_SIGNER_MODE: 'KMS',
+        TESTNET_PRIVATE_KEY: '0x' + '44'.repeat(32)
+      }
+    });
+
+    assert.equal(result.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+    assert.ok(result.blockReason?.includes('KMS_SIGNER_UNAVAILABLE_NO_RAW_FALLBACK'));
+    assert.equal(result.diagnostics?.signerStatus, 'MISSING');
+    assert.equal(srcProvider.destroyCount, 1);
+    assert.equal(dstProvider.destroyCount, 1);
+  });
 });

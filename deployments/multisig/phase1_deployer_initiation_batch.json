@@ -1,123 +1,57 @@
 {
   "version": "1.0",
-  "chainId": "1",
-  "createdAt": 1789555048637,
+  "chainId": "11155111",
+  "createdAt": null,
+  "executionStatus": "UNCONFIGURED_TEMPLATE_NOT_EXECUTABLE",
   "meta": {
-    "name": "ELIS — Phase 1: Deployer Governance Handover Initiation",
-    "description": "Batch transactions executed by the deployer to transfer protocol roles to the 4-of-7 Safe Multisig.",
+    "name": "ELIS — Sepolia Phase 1: Deployer Two-Step Handoff Reference Batch",
+    "description": "Unsigned Sepolia (11155111) reference template containing only ABI-verified transferGovernance(address) calls on ElisTreasury and ElisFeeController (executed atomically by Deploy.s.sol when BOOTSTRAP_GOVERNANCE_HANDOFF=true). Constructor-bound and immutable governance/owner contracts (ElisCircuitBreaker, ElisV1Factory, ElisV2Factory, ElisV3Factory, ElisRouter, ElisCrossChainRouter) receive GOVERNANCE_MULTISIG at deployment and are excluded.",
     "txBuilderVersion": "1.16.5",
-    "createdAt": 1789555048637,
-    "createdFromSafeAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-    "createdFromOwnerAddress": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-    "checksum": ""
+    "createdAt": null,
+    "createdFromSafeAddress": "<EXTERNAL_SEPOLIA_GOVERNANCE_MULTISIG>",
+    "createdFromOwnerAddress": "<EXTERNAL_SEPOLIA_DEPLOYER_ADDRESS>",
+    "checksum": "",
+    "executionStatus": "UNSIGNED_TEMPLATE",
+    "unsigned": true,
+    "requiresOwnerVerification": true
   },
   "transactions": [
     {
-      "to": "0x1111111111111111111111111111111111111111",
+      "to": "<SEPOLIA_ELIS_TREASURY_ADDRESS>",
       "value": "0",
       "data": null,
+      "selector": "0xd38bfff4",
       "contractMethod": {
         "name": "transferGovernance",
         "payable": false,
         "inputs": [
           {
-            "name": "_newGovernance",
+            "name": "newGovernance",
             "type": "address"
           }
         ]
       },
       "contractInputsValues": {
-        "_newGovernance": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
+        "newGovernance": "<EXTERNAL_SEPOLIA_GOVERNANCE_MULTISIG>"
       }
     },
     {
-      "to": "0x2222222222222222222222222222222222222222",
+      "to": "<SEPOLIA_ELIS_FEE_CONTROLLER_ADDRESS>",
       "value": "0",
       "data": null,
+      "selector": "0xd38bfff4",
       "contractMethod": {
         "name": "transferGovernance",
         "payable": false,
         "inputs": [
           {
-            "name": "_newGovernance",
+            "name": "newGovernance",
             "type": "address"
           }
         ]
       },
       "contractInputsValues": {
-        "_newGovernance": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
-      }
-    },
-    {
-      "to": "0x3333333333333333333333333333333333333333",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "setFeeToSetter",
-        "payable": false,
-        "inputs": [
-          {
-            "name": "_feeToSetter",
-            "type": "address"
-          }
-        ]
-      },
-      "contractInputsValues": {
-        "_feeToSetter": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
-      }
-    },
-    {
-      "to": "0x4444444444444444444444444444444444444444",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "setFeeToSetter",
-        "payable": false,
-        "inputs": [
-          {
-            "name": "_feeToSetter",
-            "type": "address"
-          }
-        ]
-      },
-      "contractInputsValues": {
-        "_feeToSetter": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
-      }
-    },
-    {
-      "to": "0x5555555555555555555555555555555555555555",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "setOwner",
-        "payable": false,
-        "inputs": [
-          {
-            "name": "_owner",
-            "type": "address"
-          }
-        ]
-      },
-      "contractInputsValues": {
-        "_owner": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
-      }
-    },
-    {
-      "to": "0x6666666666666666666666666666666666666666",
-      "value": "0",
-      "data": null,
-      "contractMethod": {
-        "name": "transferGovernance",
-        "payable": false,
-        "inputs": [
-          {
-            "name": "_newGovernance",
-            "type": "address"
-          }
-        ]
-      },
-      "contractInputsValues": {
-        "_newGovernance": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
+        "newGovernance": "<EXTERNAL_SEPOLIA_GOVERNANCE_MULTISIG>"
       }
     }
   ]

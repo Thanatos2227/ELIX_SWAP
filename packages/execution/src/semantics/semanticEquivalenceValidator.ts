@@ -4,7 +4,6 @@ import { SemanticEquivalenceBreachError, ParameterSemanticMismatchError, NativeV
 import { decodeCalldata, decodeReceiptEvents, assertByteForByteEquivalence } from './transactionSemanticDecoder';
 import { toNumericChainId } from '../security/executionAuthorizationValidator';
 const UINT256_MAX = (1n << 256n) - 1n;
-const DEFAULT_MAX_GAS_LIMIT = 30000000n;
 export function validateTransactionPlanEquivalence(tx: CanonicalTransactionPayload, plan: ExecutionPlan, step?: ExecutionPlanStep): SemanticEquivalenceCheckResult {
     const discrepancies: string[] = [];
     const expectedTarget = (step?.targetAddress || plan.executionTarget || '').toLowerCase();
@@ -264,14 +263,17 @@ export function validateNativeValueSemantics(txValue: bigint | string, expectedV
         throw new NativeValueSemanticError(val.toString(), `Transaction native value mismatch: expected ${expected.toString()}, got ${val.toString()}`);
     }
 }
-export function validateGasSemantics(gasLimit?: bigint | string, maxFeePerGas?: bigint | string, maxPriorityFeePerGas?: bigint | string, legacyGasPrice?: bigint | string, estimatedGas?: bigint): void {
+export function validateGasSemantics(gasLimit?: bigint | string, maxFeePerGas?: bigint | string, maxPriorityFeePerGas?: bigint | string, legacyGasPrice?: bigint | string, estimatedGas?: bigint, maxGasLimitCeiling?: bigint): void {
     if (gasLimit !== undefined) {
         const limit = typeof gasLimit === 'bigint' ? gasLimit : BigInt(gasLimit);
         if (limit <= 0n) {
             throw new GasSemanticError(`Gas limit must be strictly positive, got ${limit.toString()}`);
         }
-        if (limit > DEFAULT_MAX_GAS_LIMIT) {
-            throw new GasSemanticError(`Gas limit ${limit.toString()} exceeds safety ceiling ${DEFAULT_MAX_GAS_LIMIT.toString()}`);
+        if (typeof maxGasLimitCeiling !== 'bigint' || maxGasLimitCeiling <= 0n) {
+            throw new GasSemanticError('Explicit positive maxGasLimitCeiling policy parameter is required (fail-open 30,000,000 default removed)');
+        }
+        if (limit > maxGasLimitCeiling) {
+            throw new GasSemanticError(`Gas limit ${limit.toString()} exceeds safety ceiling ${maxGasLimitCeiling.toString()}`);
         }
         if (estimatedGas !== undefined && estimatedGas > 0n) {
             const minSafe = ((estimatedGas * 120n) + 99n) / 100n;

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { defaultTokenService } from '@elis/tokens';
 import { defaultElisRouter } from '@elis/routing';
 import { isElisDeployed, ELIS_DEPLOYMENTS } from '@elis/contracts';
@@ -114,5 +116,107 @@ test('ELIS Phase 3 Task 58 — Frontend Production Integration & Real-Time Event
     assert.ok(['LIVE', 'POLLING_FALLBACK', 'DEGRADED', 'CONNECTING', 'DISCONNECTED', 'OFFLINE', 'UNAVAILABLE'].includes(status));
     const wsStatus = defaultMarketDataService.getWsStatus();
     assert.ok(['CONNECTING', 'CONNECTED', 'DISCONNECTED'].includes(wsStatus));
+  });
+
+  // 7. Task 163Q — Trading Chart UI Removal & Essential DEX Swap Preservation
+  await t.test('7. Task 163Q: Chart UI & EES Rating Removed While Core Swap Experience Preserved', () => {
+    const repoRoot = process.cwd();
+    const webComponentsDir = path.join(repoRoot, 'apps', 'web', 'src', 'components');
+
+    // Removed chart-only modules must not exist
+    assert.equal(
+      fs.existsSync(path.join(webComponentsDir, 'trading', 'LivePriceChart.tsx')),
+      false,
+      'LivePriceChart.tsx must be removed'
+    );
+    assert.equal(
+      fs.existsSync(path.join(webComponentsDir, 'trading', 'TradingViewChart.tsx')),
+      false,
+      'TradingViewChart.tsx must be removed'
+    );
+
+    const unifiedView = fs.readFileSync(
+      path.join(webComponentsDir, 'trading', 'UnifiedTradingView.tsx'),
+      'utf8'
+    );
+    const swapCard = fs.readFileSync(
+      path.join(webComponentsDir, 'trading', 'SwapCard.tsx'),
+      'utf8'
+    );
+    const confirmSheet = fs.readFileSync(
+      path.join(webComponentsDir, 'modals', 'ConfirmSheet.tsx'),
+      'utf8'
+    );
+    const historyView = fs.readFileSync(
+      path.join(webComponentsDir, 'history', 'HistoryView.tsx'),
+      'utf8'
+    );
+    const receiptModal = fs.readFileSync(
+      path.join(webComponentsDir, 'postTrade', 'ReceiptModal.tsx'),
+      'utf8'
+    );
+
+    const forbiddenChartPatterns = [
+      'LivePriceChart',
+      'TradingViewChart',
+      'Live Price Chart',
+      'EMA 9',
+      'EMA 21',
+      'Candles',
+      'Candlestick',
+      'subscribeLiveStream',
+      'fetch24hStats',
+    ];
+    for (const pattern of forbiddenChartPatterns) {
+      assert.equal(
+        unifiedView.includes(pattern),
+        false,
+        `UnifiedTradingView.tsx must not contain chart pattern "${pattern}"`
+      );
+    }
+
+    // Unverified EES Rating UI displays must be absent across frontend components
+    for (const [label, source] of [
+      ['UnifiedTradingView.tsx', unifiedView],
+      ['SwapCard.tsx', swapCard],
+      ['ConfirmSheet.tsx', confirmSheet],
+      ['HistoryView.tsx', historyView],
+      ['ReceiptModal.tsx', receiptModal],
+    ] as const) {
+      assert.equal(source.includes('effectiveExecutionScore'), false, `${label} must not render effectiveExecutionScore`);
+      assert.equal(source.includes('EES Rating'), false, `${label} must not render EES Rating`);
+      assert.equal(source.includes('Execution Score'), false, `${label} must not render Execution Score`);
+    }
+
+    const forbiddenRouteUiPatterns = [
+      'Route & Liquidity',
+      'Route &amp; Liquidity',
+      'Dynamic Multi-Hop Route Map',
+      'Atomic Smart Split DEX Route',
+      'Atomic Single Transaction',
+      'Ranked Liquidity Pathways',
+      'BEST ROUTE',
+      'proportionPercent',
+      'lg:grid-cols-12',
+      'lg:col-span-5',
+      'lg:col-span-7',
+    ];
+    for (const pattern of forbiddenRouteUiPatterns) {
+      assert.equal(
+        unifiedView.includes(pattern),
+        false,
+        `UnifiedTradingView.tsx must not render removed Route & Liquidity or two-column pattern "${pattern}"`
+      );
+    }
+
+    // Essential DEX swap & centered layout must remain intact
+    assert.ok(unifiedView.includes('<SwapCard />'), 'UnifiedTradingView must render SwapCard');
+    assert.ok(unifiedView.includes('mx-auto') && unifiedView.includes('flex justify-center'), 'UnifiedTradingView must horizontally center SwapCard');
+    assert.ok(swapCard.includes('max-w-lg mx-auto'), 'SwapCard must preserve constrained centered width');
+    assert.ok(swapCard.includes('Price Impact'), 'SwapCard must preserve Price Impact display');
+    assert.ok(swapCard.includes('minimumReceivedFormatted'), 'SwapCard must preserve Minimum Received display');
+    assert.ok(swapCard.includes('Slippage Tolerance'), 'SwapCard must preserve Slippage Tolerance display');
+    assert.ok(swapCard.includes('fetchQuote'), 'SwapCard must preserve swap quote fetching');
+    assert.ok(swapCard.includes('resolveTokenLivePrice'), 'SwapCard must preserve shared live token pricing');
   });
 });

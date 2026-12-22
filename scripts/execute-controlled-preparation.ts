@@ -1,6 +1,14 @@
 import { JsonRpcProvider, FetchRequest, Contract, formatUnits, Wallet, getAddress, parseEther } from 'ethers';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
-import { resolveSecureSignerKey } from './secure-runtime-loader';
+import {
+    defaultAuthoritativeNetworkRegistry,
+    hasEmbeddedUrlCredentials,
+    isPlaceholderOrDemoRpcUrl,
+    normalizeEndpointKey,
+    sanitizeRpcUrl
+} from '@elis/chains';
+import { validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
+import { EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
 const PROVIDER_OPERATION_TIMEOUT_MS = 60000;
 const processTimer = setTimeout(() => {
@@ -41,6 +49,27 @@ async function getQuorumProvider(): Promise<JsonRpcProvider> {
     }
     throw new Error('All Polygon RPC providers failed health check');
 }
+async function getIsolatedBroadcastProvider(): Promise<JsonRpcProvider> {
+    if (defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(137) !== 'polygon') {
+        throw new Error('AUTHORITATIVE_NETWORK_MISMATCH: Polygon (137) unavailable in registry');
+    }
+    const broadcastUrl = (process.env.ELIS_RPC_POLYGON_BROADCAST || process.env.POLYGON_BROADCAST_RPC_URL || '').trim();
+    if (!broadcastUrl) {
+        throw new Error('ISOLATED_BROADCAST_REQUIRED: Missing ELIS_RPC_POLYGON_BROADCAST or POLYGON_BROADCAST_RPC_URL (public read RPCs cannot broadcast)');
+    }
+    if (!broadcastUrl.startsWith('https://') || hasEmbeddedUrlCredentials(broadcastUrl) || isPlaceholderOrDemoRpcUrl(broadcastUrl)) {
+        throw new Error(`UNSAFE_BROADCAST_ENDPOINT: ${sanitizeRpcUrl(broadcastUrl)} must use clean https:// without credentials or demo placeholders`);
+    }
+    const publicKeys = new Set(POLYGON_HEALTHY_RPCS.map((u) => normalizeEndpointKey(u)));
+    if (publicKeys.has(normalizeEndpointKey(broadcastUrl))) {
+        throw new Error('READ_BROADCAST_ENDPOINT_OVERLAP: Dedicated broadcast endpoint cannot reuse shared public read RPC');
+    }
+    const fetchReq = new FetchRequest(broadcastUrl);
+    fetchReq.timeout = PROVIDER_OPERATION_TIMEOUT_MS;
+    const provider = new JsonRpcProvider(fetchReq, 137, { staticNetwork: true });
+    await provider.getBlockNumber();
+    return provider;
+}
 export async function executeControlledWrap(): Promise<{
     txHash: string;
     receiptStatus: number;
@@ -48,31 +77,36 @@ export async function executeControlledWrap(): Promise<{
     blockNumber: number;
     newWmaticBal: bigint;
 }> {
-    const provider = await getQuorumProvider();
-    const { rawKey } = resolveSecureSignerKey();
-    const normalizedKey = normalizePrivateKey(rawKey);
-    if (!normalizedKey)
+    const readProvider = await getQuorumProvider();
+    const broadcastProvider = await getIsolatedBroadcastProvider();
+    const { rawKey } = resolveScopedSignerKey('MAINNET', process.cwd());
+    if (!rawKey)
         throw new Error('Signer unavailable');
-    const wallet = new Wallet(normalizedKey, provider);
+    const { normalizedKey } = validateAndNormalizeScopedPrivateKey(rawKey, {
+        scope: 'MAINNET',
+        context: 'execute-controlled-preparation'
+    });
+    const wallet = new Wallet(normalizedKey, broadcastProvider);
     if (wallet.address.toLowerCase() !== EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
         throw new Error('Signer address mismatch');
     }
+    const wmaticReadContract = new Contract(WMATIC_ADDR, WMATIC_ABI, readProvider);
     const wmaticContract = new Contract(WMATIC_ADDR, WMATIC_ABI, wallet);
     const wrapAmountWei = parseEther('1.0');
     const depositData = wmaticContract.interface.encodeFunctionData('deposit');
-    await provider.call({
+    await readProvider.call({
         from: EXPECTED_OPERATOR_ADDRESS,
         to: WMATIC_ADDR,
         value: wrapAmountWei,
         data: depositData
     });
-    const estimatedGas = await provider.estimateGas({
+    const estimatedGas = await readProvider.estimateGas({
         from: EXPECTED_OPERATOR_ADDRESS,
         to: WMATIC_ADDR,
         value: wrapAmountWei,
         data: depositData
     });
-    const feeData = await provider.getFeeData();
+    const feeData = await readProvider.getFeeData();
     const maxFeePerGas = ((feeData.maxFeePerGas || parseEther('0.0000003')) * 13n) / 10n;
     const maxPriorityFeePerGas = ((feeData.maxPriorityFeePerGas || parseEther('0.000000035')) * 13n) / 10n;
     const tx = await wallet.sendTransaction({
@@ -87,7 +121,7 @@ export async function executeControlledWrap(): Promise<{
     if (!receipt || receipt.status !== 1) {
         throw new Error(`Wrap transaction failed on-chain. Status: ${receipt?.status}`);
     }
-    const newWmaticBal = await wmaticContract.balanceOf(EXPECTED_OPERATOR_ADDRESS);
+    const newWmaticBal = await wmaticReadContract.balanceOf(EXPECTED_OPERATOR_ADDRESS);
     return {
         txHash: tx.hash,
         receiptStatus: receipt.status,
@@ -103,31 +137,36 @@ export async function executeControlledApproval(): Promise<{
     blockNumber: number;
     newAllowance: bigint;
 }> {
-    const provider = await getQuorumProvider();
-    const { rawKey } = resolveSecureSignerKey();
-    const normalizedKey = normalizePrivateKey(rawKey);
-    if (!normalizedKey)
+    const readProvider = await getQuorumProvider();
+    const broadcastProvider = await getIsolatedBroadcastProvider();
+    const { rawKey } = resolveScopedSignerKey('MAINNET', process.cwd());
+    if (!rawKey)
         throw new Error('Signer unavailable');
-    const wallet = new Wallet(normalizedKey, provider);
+    const { normalizedKey } = validateAndNormalizeScopedPrivateKey(rawKey, {
+        scope: 'MAINNET',
+        context: 'execute-controlled-preparation'
+    });
+    const wallet = new Wallet(normalizedKey, broadcastProvider);
     if (wallet.address.toLowerCase() !== EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
         throw new Error('Signer address mismatch');
     }
+    const wmaticReadContract = new Contract(WMATIC_ADDR, WMATIC_ABI, readProvider);
     const wmaticContract = new Contract(WMATIC_ADDR, WMATIC_ABI, wallet);
     const approveAmountWei = parseEther('1.0');
     const approveData = wmaticContract.interface.encodeFunctionData('approve', [QUICKSWAP_ROUTER, approveAmountWei]);
-    await provider.call({
+    await readProvider.call({
         from: EXPECTED_OPERATOR_ADDRESS,
         to: WMATIC_ADDR,
         value: 0n,
         data: approveData
     });
-    const estimatedGas = await provider.estimateGas({
+    const estimatedGas = await readProvider.estimateGas({
         from: EXPECTED_OPERATOR_ADDRESS,
         to: WMATIC_ADDR,
         value: 0n,
         data: approveData
     });
-    const feeData = await provider.getFeeData();
+    const feeData = await readProvider.getFeeData();
     const maxFeePerGas = ((feeData.maxFeePerGas || parseEther('0.0000003')) * 13n) / 10n;
     const maxPriorityFeePerGas = ((feeData.maxPriorityFeePerGas || parseEther('0.000000035')) * 13n) / 10n;
     const tx = await wallet.sendTransaction({
@@ -142,7 +181,7 @@ export async function executeControlledApproval(): Promise<{
     if (!receipt || receipt.status !== 1) {
         throw new Error(`Approval transaction failed on-chain. Status: ${receipt?.status}`);
     }
-    const newAllowance = await wmaticContract.allowance(EXPECTED_OPERATOR_ADDRESS, QUICKSWAP_ROUTER);
+    const newAllowance = await wmaticReadContract.allowance(EXPECTED_OPERATOR_ADDRESS, QUICKSWAP_ROUTER);
     return {
         txHash: tx.hash,
         receiptStatus: receipt.status,

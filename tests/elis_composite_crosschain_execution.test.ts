@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
-import { ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput } from '../packages/execution/src';
+import { ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput, sealPlan, SolanaExecutionAdapter, CompositeSettlementMonitoringEngine, computeCanonicalIntentId, CrossChainStatusReconciler, CrossChainRecoveryEngine, InMemoryCrossChainStateRepository } from '../packages/execution/src';
 import { CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
 import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
-import { CrossChainQuote, SwapRoute, DEXQuote } from '../packages/types/src';
+import { SignerRequiredError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
+import { CrossChainQuote, ExecutionPlan, SwapRoute, DEXQuote } from '../packages/types/src';
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const ROUTER_ADDR = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
 const ERC20_INTERFACE = new Interface([
@@ -458,7 +458,8 @@ test('Test 4: Source swap succeeds but actual output differs from quote -> Bridg
         skipDestinationWait: true,
         actualAmounts: {
             sourceSwapActualOut: actualAmountOut
-        }
+        },
+        maxGasCeiling: 1000000n
     });
     assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
     assert.equal(dispatchedTxs.length >= 2, true, 'Must execute source swap and bridge deposit');
@@ -533,24 +534,49 @@ test('Test 5: Bridge deposit fails -> Destination wait/swap must NOT execute', a
         isExecutable: true
     };
     let txCount = 0;
+    const swapOutLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, 999500000n]);
+    const swapHash = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    let userUsdcBalance = 0n;
     const mockSigner = {
         getAddress: async () => USER_ADDR,
         estimateGas: async () => 150000n,
         sendTransaction: async () => {
             txCount++;
             if (txCount === 1) {
+                userUsdcBalance = 999500000n;
                 return {
-                    hash: '0xsource_swap_ok',
-                    wait: async () => ({ status: 1, blockNumber: 100 })
+                    hash: swapHash,
+                    wait: async () => ({
+                        status: 1,
+                        blockNumber: 100,
+                        transactionHash: swapHash,
+                        logs: [{
+                            address: usdcEth.address,
+                            topics: swapOutLog.topics,
+                            data: swapOutLog.data
+                        }]
+                    })
                 };
             }
             return {
-                hash: '0xbridge_fail',
-                wait: async () => ({ status: 0, blockNumber: 101 })
+                hash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                wait: async () => ({
+                    status: 0,
+                    blockNumber: 101,
+                    transactionHash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    logs: []
+                })
             };
         },
         provider: {
-            call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
+            call: async (tx: any) => {
+                if (typeof tx?.data === 'string' &&
+                    tx.data.startsWith('0x70a08231') &&
+                    tx?.to?.toLowerCase() === usdcEth.address.toLowerCase()) {
+                    return '0x' + userUsdcBalance.toString(16).padStart(64, '0');
+                }
+                return '0x00000000000000000000000000000000000000000000003635c9adc5dea00000';
+            },
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
         }
     };
@@ -594,7 +620,8 @@ test('Test 5: Bridge deposit fails -> Destination wait/swap must NOT execute', a
         await coordinator.executeTrade({
             quote: quoteResponse,
             userAddress: USER_ADDR,
-            signer: mockSigner as any
+            signer: mockSigner as any,
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof BridgeFailedError || err.message.includes('reverted'));
@@ -752,7 +779,8 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
             quote: quoteResponse,
             userAddress: USER_ADDR,
             signer: mockSourceSigner as any,
-            destSigner: mockDestSigner as any
+            destSigner: mockDestSigner as any,
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof DestinationExecutionFailedError ||
@@ -1135,7 +1163,8 @@ test('Test 12: Slippage bounds exceeded -> Execution halts safely before bridge'
             signer: mockSigner as any,
             actualAmounts: {
                 sourceSwapActualOut: 950000000n
-            }
+            },
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof SourceSwapFailedError || err instanceof AmountMismatchError || err.message.includes('minimum acceptable amount'));
@@ -1413,7 +1442,8 @@ test('Test 20: Dynamic Bridge Quote Refresh updates bridge deposit requiredAmoun
         skipDestinationWait: true,
         actualAmounts: {
             sourceSwapActualOut: 996000000n
-        }
+        },
+        maxGasCeiling: 1000000n
     });
     assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
     const bridgeDepositStep = mockPlan.steps.find((s: any) => s.type === 'BRIDGE_DEPOSIT');
@@ -1762,16 +1792,19 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
     const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
     const transferLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, 420000000n]);
     let txIndex = 0;
+    let userPolygonUsdcBalance = 0n;
     const mockSigner = {
         getAddress: async () => USER_ADDR,
         estimateGas: async () => 180000n,
         sendTransaction: async () => {
             txIndex++;
             if (txIndex === 1) {
+                userPolygonUsdcBalance = 420000000n;
                 return {
                     hash: '0x1111111111111111111111111111111111111111111111111111111111111111',
                     wait: async () => ({
                         status: 1,
+                        transactionHash: '0x1111111111111111111111111111111111111111111111111111111111111111',
                         blockNumber: 50000000,
                         logs: [
                             {
@@ -1787,13 +1820,19 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
                 hash: '0x2222222222222222222222222222222222222222222222222222222222222222',
                 wait: async () => ({
                     status: 1,
+                    transactionHash: '0x2222222222222222222222222222222222222222222222222222222222222222',
                     blockNumber: 50000001,
                     logs: []
                 })
             };
         },
         provider: {
-            call: async () => '0x000000000000000000000000000000000000000000000000000000001908b100',
+            call: async (tx: any) => {
+                if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                    return '0x' + userPolygonUsdcBalance.toString(16).padStart(64, '0');
+                }
+                return '0x000000000000000000000000000000000000000000000000000000001908b100';
+            },
             getBalance: async () => 2000000000000000000000n,
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 50000000 })
         }
@@ -1805,7 +1844,9 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
         state: 'DESTINATION_FILLED'
     });
     customTracker.verifyDestinationSettlement = async () => ({
-        isVerified: true
+        isVerified: true,
+        txConfirmed: true,
+        actualDeliveredAmountRaw: '417000000'
     });
     (coordinator as any).tracker = customTracker;
     const sourceDexQuote: DEXQuote = {
@@ -1905,7 +1946,8 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
     const receipt = await coordinator.executeTrade({
         quote: quoteResponse,
         userAddress: USER_ADDR,
-        signer: mockSigner as any
+        signer: mockSigner as any,
+        maxGasCeiling: 1000000n
     });
     assert.equal(receipt.status, 'COMPLETED');
     assert.equal(receipt.bridgeDetails?.sourceTxHash, '0x2222222222222222222222222222222222222222222222222222222222222222');
@@ -1949,4 +1991,1786 @@ test('Test 30: Anti-Mock & Safety Audit: Zero live transactions, zero synthetic 
     const validation = validateCrossChainQuoteExecutability(unverifiedQuote);
     assert.equal(validation.isExecutable, false);
     assert.equal(validation.unexecutableReason, 'PROVIDER_UNAVAILABLE: Test mock unavailable');
+});
+
+let coordZeroFabSeq = 0;
+
+function buildCoordinatorCompositePlan(overrides?: { expectedOut?: string; minOut?: string }): ExecutionPlan {
+    const daiEth = {
+        address: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
+        chainId: 'ethereum',
+        name: 'Dai Stablecoin',
+        symbol: 'DAI',
+        decimals: 18
+    };
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
+    const expectedOut = overrides?.expectedOut || '999500000';
+    const minOut = overrides?.minOut || '990000000';
+    coordZeroFabSeq++;
+    const plan: ExecutionPlan = {
+        planId: `plan-coord-zf-${Date.now()}-${coordZeroFabSeq}`,
+        routeId: 'route-coord-zero-fabrication',
+        routeType: 'CROSS_CHAIN_COMPOSITE',
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        tokenIn: daiEth as any,
+        tokenOut: usdcArb,
+        expectedAmountInRaw: '1000000000000000000000',
+        expectedAmountOutRaw: '998000000',
+        minimumAmountOutRaw: '988000000',
+        isExecutable: true,
+        currentStepIndex: 0,
+        overallStatus: 'IDLE',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        diagnostics: [],
+        steps: [
+            {
+                id: 'validation',
+                type: 'VALIDATION',
+                title: 'Validate Plan',
+                description: 'Pre-execution validation step',
+                chainId: 'ethereum',
+                executionEnvironment: 'OFF_CHAIN',
+                status: 'NOT_STARTED',
+                dependencies: [],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'source-swap:uniswap',
+                type: 'SOURCE_SWAP',
+                title: 'Source Swap',
+                description: 'Execute source DEX swap',
+                chainId: 'ethereum',
+                executionEnvironment: 'EVM',
+                targetAddress: ROUTER_ADDR,
+                calldata: '0x11112222',
+                requiredTokenAddress: daiEth.address,
+                requiredTokenSymbol: 'DAI',
+                requiredAmountRaw: '1000000000000000000000',
+                outputTokenAddress: usdcEth.address,
+                outputTokenSymbol: 'USDC',
+                expectedAmountOutRaw: expectedOut,
+                minimumAmountOutRaw: minOut,
+                status: 'NOT_STARTED',
+                dependencies: ['validation'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'bridge-quote-refresh:across',
+                type: 'BRIDGE_QUOTE_REFRESH',
+                title: 'Refresh Bridge Quote',
+                description: 'Refresh bridge quote with verified actual output',
+                chainId: 'ethereum',
+                executionEnvironment: 'OFF_CHAIN',
+                requiredTokenAddress: usdcEth.address,
+                requiredTokenSymbol: 'USDC',
+                requiredAmountRaw: expectedOut,
+                status: 'NOT_STARTED',
+                dependencies: ['source-swap:uniswap'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'bridge:across',
+                type: 'BRIDGE_DEPOSIT',
+                title: 'Bridge Deposit',
+                description: 'Deposit verified source output into bridge',
+                chainId: 'ethereum',
+                executionEnvironment: 'EVM',
+                targetAddress: ACROSS_SPOKE_POOLS[1],
+                approvalTarget: ACROSS_SPOKE_POOLS[1],
+                calldata: '0x33334444',
+                requiredTokenAddress: usdcEth.address,
+                requiredTokenSymbol: 'USDC',
+                requiredAmountRaw: expectedOut,
+                status: 'NOT_STARTED',
+                dependencies: ['bridge-quote-refresh:across'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            }
+        ]
+    };
+    return sealPlan(plan);
+}
+
+test('Test 31 (Task 104): Missing source-output evidence & expectedAmountOutRaw fallback blocked before bridge execution', async () => {
+    const bridgeCalls: any[] = [];
+    const swapTxHash = '0x1111111111111111111111111111111111111111111111111111111111111111';
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ACROSS_SPOKE_POOLS[1].toLowerCase()) {
+                bridgeCalls.push(txParams);
+            }
+            return {
+                isSuccess: true,
+                txHash: swapTxHash,
+                blockNumber: 100,
+                gasUsed: 150000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: { status: 1, transactionHash: swapTxHash, logs: [] }
+            };
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    const plan = buildCoordinatorCompositePlan({ expectedOut: '999500000', minOut: '990000000' });
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan,
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+    assert.equal(bridgeCalls.length, 0, 'Bridge step must not execute when actual source output lacks evidence');
+});
+
+test('Test 32 (Task 104): Failed or missing-receipt source transaction rejects output and blocks downstream bridge', async () => {
+    const bridgeCalls: any[] = [];
+    const swapTxHash = '0x2222222222222222222222222222222222222222222222222222222222222222';
+    const missingReceiptAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ACROSS_SPOKE_POOLS[1].toLowerCase()) {
+                bridgeCalls.push(txParams);
+            }
+            return {
+                isSuccess: true,
+                txHash: swapTxHash,
+                blockNumber: 100,
+                gasUsed: 150000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: undefined
+            };
+        }
+    };
+    const coordinatorA = new ExecutionCoordinator(missingReceiptAdapter);
+    await assert.rejects(async () => {
+        await coordinatorA.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    const revertedReceiptAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ACROSS_SPOKE_POOLS[1].toLowerCase()) {
+                bridgeCalls.push(txParams);
+            }
+            return {
+                isSuccess: false,
+                txHash: swapTxHash,
+                blockNumber: 100,
+                gasUsed: 150000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: { status: 0, transactionHash: swapTxHash, logs: [] }
+            };
+        }
+    };
+    const coordinatorB = new ExecutionCoordinator(revertedReceiptAdapter);
+    await assert.rejects(async () => {
+        await coordinatorB.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+    assert.equal(bridgeCalls.length, 0);
+});
+
+test('Test 33 (Task 104): Receipt transaction-hash mismatch blocks execution with StatusConflictError', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const swapTxHash = '0x3333333333333333333333333333333333333333333333333333333333333333';
+    const wrongTxHash = '0x4444444444444444444444444444444444444444444444444444444444444444';
+    const transferLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, 995000000n]);
+    let bridgeCalled = false;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ACROSS_SPOKE_POOLS[1].toLowerCase()) {
+                bridgeCalled = true;
+            }
+            return {
+                isSuccess: true,
+                txHash: swapTxHash,
+                blockNumber: 100,
+                gasUsed: 150000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: {
+                    status: 1,
+                    transactionHash: wrongTxHash,
+                    logs: [{ address: usdcEth.address, topics: transferLog.topics, data: transferLog.data }]
+                }
+            };
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+    assert.equal(bridgeCalled, false);
+});
+
+test('Test 34 (Task 104): Zero and malformed output amounts are rejected across coordinator and verifier', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const swapTxHash = '0x5555555555555555555555555555555555555555555555555555555555555555';
+    const zeroLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, 0n]);
+
+    assert.throws(() => {
+        ExecutionCoordinator.verifyCoordinatorSourceSwapOutput({
+            receipt: {
+                status: 1,
+                transactionHash: swapTxHash,
+                logs: [{ address: usdcEth.address, topics: zeroLog.topics, data: zeroLog.data }]
+            },
+            expectedTxHash: swapTxHash,
+            expectedTokenOutAddress: usdcEth.address,
+            recipientAddress: USER_ADDR,
+            minimumAmountOutRaw: '0',
+            sourceChainId: 'ethereum'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    assert.throws(() => {
+        ExecutionCoordinator.verifyCoordinatorSourceSwapOutput({
+            receipt: { status: 1, transactionHash: swapTxHash, logs: [] },
+            expectedTxHash: swapTxHash,
+            expectedTokenOutAddress: usdcEth.address,
+            recipientAddress: USER_ADDR,
+            minimumAmountOutRaw: '1000',
+            sourceChainId: 'ethereum',
+            balanceBeforeRaw: 'bad-balance',
+            balanceAfterRaw: '2000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    const coordinator = new ExecutionCoordinator();
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            actualAmounts: { sourceSwapActualOut: 0n },
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof AmountMismatchError);
+});
+
+test('Test 35 (Task 104): Valid actual Transfer-log output propagates unchanged to BRIDGE_DEPOSIT without using expectedAmountOutRaw', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const swapTxHash = '0x6666666666666666666666666666666666666666666666666666666666666666';
+    const bridgeTxHash = '0x7777777777777777777777777777777777777777777777777777777777777777';
+    const actualOut = 993210000n; // differs from expectedOut 999500000
+    const transferLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, actualOut]);
+    let bridgeAmountInRaw: string | undefined;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ROUTER_ADDR.toLowerCase()) {
+                return {
+                    isSuccess: true,
+                    txHash: swapTxHash,
+                    blockNumber: 200,
+                    gasUsed: 140000n,
+                    effectiveGasPriceWei: 30000000000n,
+                    receipt: {
+                        status: 1,
+                        transactionHash: swapTxHash,
+                        logs: [{ address: usdcEth.address, topics: transferLog.topics, data: transferLog.data }]
+                    }
+                };
+            }
+            bridgeAmountInRaw = txParams.amountInRaw;
+            return {
+                isSuccess: true,
+                txHash: bridgeTxHash,
+                blockNumber: 201,
+                gasUsed: 110000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: { status: 1, transactionHash: bridgeTxHash, logs: [] }
+            };
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    const plan = buildCoordinatorCompositePlan({ expectedOut: '999500000', minOut: '990000000' });
+    const receipt = await coordinator.executeTrade({
+        plan,
+        userAddress: USER_ADDR,
+        signer: { getAddress: async () => USER_ADDR } as any,
+        skipDestinationWait: true
+    });
+    assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
+    assert.equal(bridgeAmountInRaw, '993210000');
+    assert.equal(plan.steps.find((s) => s.type === 'BRIDGE_DEPOSIT')?.requiredAmountRaw, '993210000');
+});
+
+test('Test 36 (Task 104): Asymmetric pre-swap balance-read failure never fabricates delta from existing wallet balance', async () => {
+    const swapTxHash = '0x8888888888888888888888888888888888888888888888888888888888888888';
+    let callCount = 0;
+    let bridgeCalled = false;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ACROSS_SPOKE_POOLS[1].toLowerCase()) {
+                bridgeCalled = true;
+            }
+            return {
+                isSuccess: true,
+                txHash: swapTxHash,
+                blockNumber: 210,
+                gasUsed: 140000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: { status: 1, transactionHash: swapTxHash, logs: [] }
+            };
+        }
+    };
+    const signerWithAsymmetricBalanceRpc: any = {
+        getAddress: async () => USER_ADDR,
+        provider: {
+            call: async (tx: any) => {
+                if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                    callCount++;
+                    if (callCount === 1) {
+                        throw new Error('Pre-swap balanceOf RPC timeout');
+                    }
+                    // Post-swap returns pre-existing 5,000 USDC balance
+                    return '0x' + 5000000000n.toString(16).padStart(64, '0');
+                }
+                return '0x';
+            }
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: signerWithAsymmetricBalanceRpc,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+    assert.equal(callCount, 2);
+    assert.equal(bridgeCalled, false);
+});
+
+test('Test 37 (Task 104): Balance-delta-only evidence succeeds cleanly when both paired balances are valid and increments exceed minimum', async () => {
+    const swapTxHash = '0x9999999999999999999999999999999999999999999999999999999999999999';
+    const bridgeTxHash = '0xabababababababababababababababababababababababababababababababab';
+    let currentBal = 1000000n;
+    let bridgeAmountInRaw: string | undefined;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ROUTER_ADDR.toLowerCase()) {
+                currentBal = 994500000n; // +993500000n verified delta
+                return {
+                    isSuccess: true,
+                    txHash: swapTxHash,
+                    blockNumber: 220,
+                    gasUsed: 140000n,
+                    effectiveGasPriceWei: 30000000000n,
+                    receipt: { status: 1, transactionHash: swapTxHash, logs: [] }
+                };
+            }
+            bridgeAmountInRaw = txParams.amountInRaw;
+            return {
+                isSuccess: true,
+                txHash: bridgeTxHash,
+                blockNumber: 221,
+                gasUsed: 110000n,
+                effectiveGasPriceWei: 30000000000n,
+                receipt: { status: 1, transactionHash: bridgeTxHash, logs: [] }
+            };
+        }
+    };
+    const pairedBalanceSigner: any = {
+        getAddress: async () => USER_ADDR,
+        provider: {
+            call: async (tx: any) => {
+                if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                    return '0x' + currentBal.toString(16).padStart(64, '0');
+                }
+                return '0x';
+            }
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    const plan = buildCoordinatorCompositePlan({ expectedOut: '999500000', minOut: '990000000' });
+    const receipt = await coordinator.executeTrade({
+        plan,
+        userAddress: USER_ADDR,
+        signer: pairedBalanceSigner,
+        skipDestinationWait: true
+    });
+    assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
+    assert.equal(bridgeAmountInRaw, '993500000');
+});
+
+test('Test 38 (Task 104): Contradictory Transfer-log and balance-delta evidence fails closed with StatusConflictError', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const swapTxHash = '0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd';
+    const transferLog = ERC20_INTERFACE.encodeEventLog(ERC20_INTERFACE.getEvent('Transfer')!, [ROUTER_ADDR, USER_ADDR, 995000000n]);
+    let currentBal = 1000000n;
+    let bridgeCalled = false;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async (txParams: any) => {
+            if (txParams.to?.toLowerCase() === ROUTER_ADDR.toLowerCase()) {
+                currentBal = 992000000n; // delta = 991000000n != 995000000n Transfer log
+                return {
+                    isSuccess: true,
+                    txHash: swapTxHash,
+                    blockNumber: 230,
+                    gasUsed: 140000n,
+                    effectiveGasPriceWei: 30000000000n,
+                    receipt: {
+                        status: 1,
+                        transactionHash: swapTxHash,
+                        logs: [{ address: usdcEth.address, topics: transferLog.topics, data: transferLog.data }]
+                    }
+                };
+            }
+            bridgeCalled = true;
+            return { isSuccess: true, txHash: swapTxHash, blockNumber: 231, gasUsed: 1n, effectiveGasPriceWei: 1n, receipt: { status: 1 } };
+        }
+    };
+    const conflictSigner: any = {
+        getAddress: async () => USER_ADDR,
+        provider: {
+            call: async (tx: any) => {
+                if (typeof tx?.data === 'string' && tx.data.startsWith('0x70a08231')) {
+                    return '0x' + currentBal.toString(16).padStart(64, '0');
+                }
+                return '0x';
+            }
+        }
+    };
+    const coordinator = new ExecutionCoordinator(mockAdapter);
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan: buildCoordinatorCompositePlan(),
+            userAddress: USER_ADDR,
+            signer: conflictSigner,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+    assert.equal(bridgeCalled, false);
+});
+
+test('Test 39 (Task 104): Non-EVM/missing-signer read-only plan construction stays isolated from live actual-output execution', async () => {
+    const plan = buildCoordinatorCompositePlan();
+    assert.equal(plan.expectedAmountOutRaw, '998000000');
+    const coordinator = new ExecutionCoordinator();
+    await assert.rejects(async () => {
+        await coordinator.executeTrade({
+            plan,
+            userAddress: USER_ADDR,
+            signer: undefined
+        });
+    }, (err: any) => err instanceof SignerRequiredError);
+});
+
+test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unconfirmed RPC, reverted meta.err, and wrong mint; accepts verified SPL delta', async () => {
+    const solAdapter = new SolanaExecutionAdapter();
+    const solUser = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+    const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111';
+    const baseQuote: any = { requestId: 'sol-test', amountOutRaw: '1000000' };
+
+    assert.equal(await solAdapter.checkAssociatedTokenAccount({ walletPublicKey: solUser, tokenMintAddress: solUsdcMint }), false);
+
+    // 1. Empty instructions rejected fail-closed
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            instructions: [],
+            expectedOutputMint: solUsdcMint,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 2. Missing RPC confirmation connection rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+            expectedOutputMint: solUsdcMint,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapUnavailableError);
+
+    // 3. Transaction meta.err rejected even when signature returned
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSignatureStatuses: async () => ({ value: [{ err: { InstructionError: [0, 'Custom'] }, confirmationStatus: 'confirmed' }] }),
+                getTransaction: async () => ({ slot: 250000000, meta: { err: { InstructionError: [0, 'Custom'] } } })
+            },
+            instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+            expectedOutputMint: solUsdcMint,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 4. Wrong mint / wrong SPL owner rejected cleanly
+    const otherMint = 'So11111111111111111111111111111111111111112';
+    const otherUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSignatureStatuses: async () => ({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
+                getTransaction: async () => ({
+                    slot: 250000001,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: otherMint, owner: solUser, uiTokenAmount: { amount: '100000', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: otherMint, owner: solUser, uiTokenAmount: { amount: '1050000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSignatureStatuses: async () => ({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
+                getTransaction: async () => ({
+                    slot: 250000001,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: otherUser, uiTokenAmount: { amount: '100000', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: otherUser, uiTokenAmount: { amount: '1050000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 5. Valid confirmed tx + verified SPL balance delta + valid signature + blockTime + decimals succeeds cleanly
+    const okRes = await solAdapter.executeSwap({
+        quote: baseQuote,
+        userPublicKey: solUser,
+        walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+        connection: {
+            getSignatureStatuses: async () => ({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
+            getTransaction: async () => ({
+                slot: 250000001,
+                blockTime: Math.floor(Date.now() / 1000),
+                transaction: { signatures: [validSig], message: { accountKeys: [solUser, '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'] } },
+                meta: {
+                    err: null,
+                    computeUnitsConsumed: 112000,
+                    fee: 5000,
+                    preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '100000', decimals: 6, uiAmountString: '0.1' } }],
+                    postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1050000', decimals: 6, uiAmountString: '1.05' } }]
+                }
+            })
+        },
+        instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+        expectedOutputMint: solUsdcMint,
+        expectedOutputDecimals: 6,
+        minimumAmountOutRaw: '900000',
+        commitment: 'confirmed'
+    });
+    assert.equal(okRes.isSuccess, true);
+    assert.equal(okRes.verified, true);
+    assert.equal(okRes.actualAmountOutRaw, '950000');
+    assert.equal(okRes.actualDecimals, 6);
+    assert.equal(okRes.commitment, 'confirmed');
+});
+
+test('Test 41 (Task 106): ExecutionCoordinator blocks Solana SOURCE_SWAP bridge fallback & cross-process idempotency without verified output', async () => {
+    const basePlan = buildCoordinatorCompositePlan();
+    const plan: ExecutionPlan = sealPlan({
+        ...basePlan,
+        steps: basePlan.steps
+            .filter((s) => s.id !== 'validation')
+            .map((s) => (s.id === 'source-swap:uniswap' ? { ...s, dependencies: [] } : s))
+    });
+    // Simulate cross-process crash resume where SOURCE_SWAP step was already persisted SUCCESS without verified sourceSwapActualOut
+    const repo = new InMemoryCrossChainStateRepository();
+    await repo.saveExecutionPlan(plan);
+    await repo.updatePlanStep(plan.planId, 'source-swap:uniswap', { status: 'SUCCESS', txHash: '0x1111111111111111111111111111111111111111111111111111111111111111' });
+    let bridgeCalled = false;
+    const mockAdapter: any = {
+        checkAllowance: async () => 1000000000000n,
+        executeTransaction: async () => {
+            bridgeCalled = true;
+            return { isSuccess: true, txHash: '0x2222222222222222222222222222222222222222222222222222222222222222', blockNumber: 1, gasUsed: 1n, effectiveGasPriceWei: 1n, receipt: { status: 1 } };
+        }
+    };
+    const coord = new ExecutionCoordinator(mockAdapter, undefined, undefined, undefined, undefined, repo);
+    await assert.rejects(async () => {
+        await coord.executeTrade({
+            plan: (await repo.getExecutionPlan(plan.planId))!,
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            repository: repo,
+            skipDestinationWait: true
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+    assert.equal(bridgeCalled, false);
+
+    // Solana composite plan missing RPC / empty instructions must fail closed without proceeding to BRIDGE_QUOTE_REFRESH/BRIDGE_DEPOSIT
+    const solPlan: ExecutionPlan = sealPlan({
+        ...plan,
+        planId: `plan-sol-failclosed-${Date.now()}`,
+        sourceChainId: 'solana',
+        tokenIn: {
+            address: 'So11111111111111111111111111111111111111112',
+            chainId: 'solana',
+            name: 'Wrapped SOL',
+            symbol: 'SOL',
+            decimals: 9
+        } as any,
+        steps: [
+            {
+                id: 'sol-src-swap',
+                type: 'SOURCE_SWAP',
+                title: 'Solana Source Swap',
+                description: 'Solana swap',
+                chainId: 'solana',
+                executionEnvironment: 'SOLANA',
+                requiredTokenAddress: 'So11111111111111111111111111111111111111112',
+                requiredAmountRaw: '1000000000',
+                outputTokenAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+                minimumAmountOutRaw: '900000',
+                status: 'NOT_STARTED',
+                dependencies: [],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'sol-bridge-deposit',
+                type: 'BRIDGE_DEPOSIT',
+                title: 'Bridge Deposit',
+                description: 'Deposit',
+                chainId: 'solana',
+                executionEnvironment: 'SOLANA',
+                requiredTokenAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+                requiredAmountRaw: '950000',
+                status: 'NOT_STARTED',
+                dependencies: ['sol-src-swap'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            }
+        ]
+    });
+    const solCoord = new ExecutionCoordinator();
+    await assert.rejects(async () => {
+        await solCoord.executeTrade({
+            plan: solPlan,
+            userAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
+            signer: { signAndSendTransaction: async () => ({ signature: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111' }) }
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError || err instanceof SourceSwapUnavailableError);
+});
+
+test('Test 42 (Task 106): Secondary settlement & monitoring paths reject empty-log or missing-output fabrication', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
+    // 1. CrossChainTracker refuses empty-log destination receipt when expectedToken is specified
+    const tracker = new CrossChainTracker();
+    const emptyVerify = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 123, logs: [] }) }
+    });
+    assert.equal(emptyVerify.isVerified, false);
+
+    // 2. CompositeSettlementMonitoringEngine refuses inputAmountRaw fallback when actualOutputRaw is omitted
+    const monitor = new CompositeSettlementMonitoringEngine();
+    const intent: any = {
+        intentId: 'mon-t106-1',
+        sourceChainId: 1,
+        destinationChainId: 42161,
+        inputToken: { symbol: 'ETH', name: 'Ether', decimals: 18, address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', chainId: 'ethereum', verificationTier: 'VERIFIED_CANONICAL' as const },
+        requestedOutputToken: usdcArb,
+        inputAmountRaw: 1000000000000000000n,
+        minimumOutputRaw: 900000n,
+        recipient: USER_ADDR,
+        bridgeProvider: 'across',
+        sourceExecutionMode: 'SWAP_AND_BRIDGE' as const,
+        destinationExecutionMode: 'DIRECT' as const,
+        routeType: 'COMPOSITE_CROSS_CHAIN' as const,
+        deadline: Date.now() + 60000,
+        slippageBps: 50,
+        executionPlanId: 'plan-mon-t106',
+        planHash: computeCanonicalIntentId({
+            sourceChainId: 1, destinationChainId: 42161,
+            inputTokenAddress: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
+            requestedOutputTokenAddress: usdcArb.address,
+            inputAmountRaw: 1000000000000000000n, minimumOutputRaw: 900000n,
+            recipient: USER_ADDR, planHash: '0x1', semanticHash: '0x2', createdAt: 1
+        }),
+        semanticHash: '0x2',
+        createdAt: Date.now()
+    };
+    monitor.registerIntent(intent);
+    assert.throws(() => {
+        monitor.recordSourceSwapExecution({
+            intentId: intent.intentId,
+            txHash: '0x1234',
+            blockNumber: 100,
+            status: 'SUCCESS'
+        });
+    }, /Verified positive actualOutputRaw is required/);
+
+    // 3. CrossChainStatusReconciler & CrossChainRecoveryEngine do not mark empty-log receipt settled with expectedAmountOutRaw
+    const repo = new InMemoryCrossChainStateRepository();
+    await repo.createIntent({
+        intentId: 'rec-t106',
+        userAddress: USER_ADDR,
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        sourceTokenAddress: usdcEth.address,
+        sourceTokenSymbol: 'USDC',
+        destinationTokenAddress: usdcArb.address,
+        destinationTokenSymbol: 'USDC',
+        amountInRaw: '1000000',
+        expectedAmountOutRaw: '999000',
+        minAmountOutRaw: '990000',
+        provider: 'ACROSS',
+        routeId: 'r-t106',
+        nonce: '99106',
+        deadline: Date.now() + 60000,
+        status: 'FULFILLING',
+        sourceTxHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        destinationTxHash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    });
+    const reconciler = new CrossChainStatusReconciler({
+        repository: repo,
+        rpcClient: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [] }) } as any
+    });
+    const recRes = await reconciler.reconcileIntent('rec-t106');
+    assert.equal(recRes.status, 'STATUS_UNKNOWN');
+    assert.equal(await repo.getSettlement('rec-t106'), null);
+
+    const recEngine = new CrossChainRecoveryEngine({
+        repository: repo,
+        rpcProviders: { arbitrum: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [] }) } }
+    });
+    const engRes = await recEngine.recoverIntent('rec-t106');
+    assert.equal(engRes.actionTaken, 'DESTINATION_EVIDENCE_UNVERIFIED');
+    assert.equal(await repo.getSettlement('rec-t106'), null);
+});
+
+test('Test 43 (Task 108): CrossChainTracker requires expectedToken, positive minimumAmount, matching token/recipient, and consistent Transfer + balance evidence', async () => {
+    const tracker = new CrossChainTracker();
+    const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
+    const usdtArb = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9';
+    const destTx = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const otherRecipient = '0x1111111111111111111111111111111111111111';
+    const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+    const encodeLog = (token: string, to: string, amount: bigint) => {
+        const ev = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', to, amount]);
+        return { address: token, topics: ev.topics as string[], data: ev.data };
+    };
+
+    // 1. Receipt status 1 with missing expectedToken -> txConfirmed=true, isVerified=false (UNRESOLVED)
+    const missingTokenRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(missingTokenRes.isVerified, false);
+    assert.equal(missingTokenRes.txConfirmed, true);
+    assert.equal(missingTokenRes.settlementStatus, 'UNRESOLVED');
+
+    // 2. Receipt status 1 with missing or zero expectedMinAmountRaw -> txConfirmed=true, isVerified=false (UNRESOLVED)
+    const missingMinRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(missingMinRes.isVerified, false);
+    assert.equal(missingMinRes.txConfirmed, true);
+    assert.equal(missingMinRes.settlementStatus, 'UNRESOLVED');
+
+    const zeroMinRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '0',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(zeroMinRes.isVerified, false);
+    assert.equal(zeroMinRes.settlementStatus, 'UNRESOLVED');
+
+    // 3. Wrong destination token -> isVerified=false, txConfirmed=true
+    const wrongTokenRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdtArb, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(wrongTokenRes.isVerified, false);
+    assert.equal(wrongTokenRes.txConfirmed, true);
+
+    // 4. Wrong recipient -> isVerified=false, txConfirmed=true, STATUS_CONFLICT
+    const wrongRecipRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, otherRecipient, 950000n)] }) }
+    });
+    assert.equal(wrongRecipRes.isVerified, false);
+    assert.equal(wrongRecipRes.txConfirmed, true);
+    assert.equal(wrongRecipRes.settlementStatus, 'STATUS_CONFLICT');
+
+    // 5. Insufficient amount -> isVerified=false
+    const lowAmtRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 850000n)] }) }
+    });
+    assert.equal(lowAmtRes.isVerified, false);
+    assert.equal(lowAmtRes.txConfirmed, true);
+
+    // 6. Contradictory Transfer (950000) vs Balance Delta (920000) -> STATUS_CONFLICT
+    const conflictRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        preBridgeBalanceRaw: '1000000',
+        currentBalanceRaw: '1920000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(conflictRes.isVerified, false);
+    assert.equal(conflictRes.settlementStatus, 'STATUS_CONFLICT');
+
+    // 7. Pending receipt -> txConfirmed=false, settlementStatus=PENDING
+    const pendingRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        provider: { getTransactionReceipt: async () => null }
+    });
+    assert.equal(pendingRes.isVerified, false);
+    assert.equal(pendingRes.txConfirmed, false);
+    assert.equal(pendingRes.settlementStatus, 'PENDING');
+
+    // 8. Correct token, recipient, sufficient Transfer + matching balance delta -> isVerified=true
+    const okRes = await tracker.verifyDestinationSettlement({
+        destinationChainId: 'arbitrum',
+        destinationTxHash: destTx,
+        expectedRecipient: USER_ADDR,
+        expectedToken: usdcArb.address,
+        expectedMinAmountRaw: '900000',
+        preBridgeBalanceRaw: '1000000',
+        currentBalanceRaw: '1950000',
+        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+    });
+    assert.equal(okRes.isVerified, true);
+    assert.equal(okRes.txConfirmed, true);
+    assert.equal(okRes.settlementStatus, 'DESTINATION_SETTLED');
+    assert.equal(okRes.actualDeliveredAmountRaw, '950000');
+});
+
+test('Test 44 (Task 108): ExecutionCoordinator propagates tokenOut/minimumAmountOutRaw into DESTINATION_VERIFY and blocks unverified recovery skips', async () => {
+    const usdcEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'USDC')!;
+    const usdcArb = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
+    const bridgeTx = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const destTx = '0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+
+    const buildVerifyPlan = (minimumAmountOutRaw: string, tokenOutAddr: string): ExecutionPlan => sealPlan({
+        planId: `plan-dest-verify-${Date.now()}-${Math.random()}`,
+        routeId: 'route-dest-verify',
+        routeType: 'CROSS_CHAIN_DIRECT',
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        tokenIn: usdcEth,
+        tokenOut: { ...usdcArb, address: tokenOutAddr },
+        expectedAmountInRaw: '1000000',
+        expectedAmountOutRaw: '990000',
+        minimumAmountOutRaw,
+        isExecutable: true,
+        diagnostics: [],
+        currentStepIndex: 0,
+        overallStatus: 'IDLE',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        steps: [
+            {
+                id: 'bridge-deposit',
+                type: 'BRIDGE_DEPOSIT',
+                title: 'Bridge',
+                description: 'Deposit',
+                chainId: 'ethereum',
+                executionEnvironment: 'EVM',
+                targetAddress: ACROSS_SPOKE_POOLS[1],
+                calldata: '0x12345678',
+                requiredTokenAddress: usdcEth.address,
+                requiredAmountRaw: '1000000',
+                status: 'SUCCESS',
+                txHash: bridgeTx,
+                dependencies: [],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'relay-wait',
+                type: 'BRIDGE_RELAY_WAIT',
+                title: 'Relay Wait',
+                description: 'Wait',
+                chainId: 'arbitrum',
+                executionEnvironment: 'OFF_CHAIN',
+                status: 'SUCCESS',
+                txHash: destTx,
+                dependencies: ['bridge-deposit'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            },
+            {
+                id: 'dest-verify',
+                type: 'DESTINATION_VERIFY',
+                title: 'Verify Destination',
+                description: 'Verify destination delivery',
+                chainId: 'arbitrum',
+                executionEnvironment: 'EVM',
+                status: 'NOT_STARTED',
+                dependencies: ['relay-wait'],
+                retryPolicy: { maxRetries: 1, backoffMs: 100, timeoutMs: 5000 }
+            }
+        ]
+    });
+
+    const capturedVerifyParams: any[] = [];
+    const customTracker = new CrossChainTracker();
+    customTracker.verifyDestinationSettlement = async (p: any) => {
+        capturedVerifyParams.push(p);
+        return { isVerified: true, txConfirmed: true, settlementStatus: 'DESTINATION_SETTLED', actualDeliveredAmountRaw: '985000', receipt: { status: 1 } };
+    };
+    const coord = new ExecutionCoordinator(undefined, undefined, undefined, customTracker);
+    const receipt = await coord.executeTrade({
+        plan: buildVerifyPlan('980000', usdcArb.address),
+        userAddress: USER_ADDR,
+        signer: { getAddress: async () => USER_ADDR } as any
+    });
+    assert.equal(receipt.status, 'COMPLETED');
+    assert.equal(capturedVerifyParams.length, 1);
+    assert.equal(capturedVerifyParams[0].expectedToken.toLowerCase(), usdcArb.address.toLowerCase());
+    assert.equal(capturedVerifyParams[0].expectedMinAmountRaw, '980000');
+    assert.equal(capturedVerifyParams[0].expectedRecipient.toLowerCase(), USER_ADDR.toLowerCase());
+
+    // Fails closed when tracker returns verified receipt without delivered amount or unverified token
+    const failTracker = new CrossChainTracker();
+    failTracker.verifyDestinationSettlement = async () => ({
+        isVerified: false,
+        txConfirmed: true,
+        settlementStatus: 'UNRESOLVED',
+        reason: 'Missing Transfer log'
+    });
+    const failCoord = new ExecutionCoordinator(undefined, undefined, undefined, failTracker);
+    await assert.rejects(async () => {
+        await failCoord.executeTrade({
+            plan: buildVerifyPlan('980000', usdcArb.address),
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any
+        });
+    }, /Destination verification failed/);
+
+    // Fails closed if persisted DESTINATION_VERIFY step was SUCCESS without verified requiredAmountRaw
+    const repo = new InMemoryCrossChainStateRepository();
+    const bypassPlan = buildVerifyPlan('980000', usdcArb.address);
+    bypassPlan.steps[2].status = 'SUCCESS';
+    await repo.saveExecutionPlan(bypassPlan);
+    await assert.rejects(async () => {
+        await failCoord.executeTrade({
+            plan: bypassPlan,
+            userAddress: USER_ADDR,
+            signer: { getAddress: async () => USER_ADDR } as any,
+            repository: repo
+        });
+    }, /Destination verification failed/);
+});
+
+test('Test 45 (Task 108): CrossChainStatusReconciler refuses SETTLED without token metadata and preserves verified historical records', async () => {
+    const repo = new InMemoryCrossChainStateRepository();
+    const arbUsdc = defaultTokenService.getTokensForChain('arbitrum').find((t) => t.symbol === 'USDC')!;
+    const destTx = '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+    const sourceTx = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+
+    const reconciler = new CrossChainStatusReconciler({
+        repository: repo,
+        rpcClient: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 555, logs: [] }) } as any
+    });
+
+    // 1. Missing quote/token metadata with receipt.status === 1 must NOT mark order SETTLED
+    await repo.createProviderOrder({
+        orderId: 'ord-no-meta',
+        intentId: 'int-no-meta',
+        provider: 'ACROSS',
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        sourceTxHash: sourceTx,
+        destinationTxHash: destTx,
+        recipient: USER_ADDR,
+        quoteJson: '',
+        status: 'FULFILLING',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    });
+    const noMetaRes = await reconciler.reconcileOrder('ord-no-meta');
+    assert.equal(noMetaRes.status, 'STATUS_UNKNOWN');
+    assert.equal(noMetaRes.actionTaken, 'DESTINATION_METADATA_MISSING_UNVERIFIED');
+    assert.equal((await repo.getProviderOrder('ord-no-meta'))?.status, 'FULFILLING');
+    assert.equal(await repo.getSettlement('int-no-meta'), null);
+
+    // 2. Historical verified SETTLED record is preserved cleanly without downgrading when RPC/logs absent
+    await repo.createIntent({
+        intentId: 'int-historical',
+        userAddress: USER_ADDR,
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        sourceTokenAddress: arbUsdc.address,
+        sourceTokenSymbol: 'USDC',
+        destinationTokenAddress: arbUsdc.address,
+        destinationTokenSymbol: 'USDC',
+        amountInRaw: '1000000',
+        expectedAmountOutRaw: '990000',
+        minAmountOutRaw: '980000',
+        provider: 'ACROSS',
+        routeId: 'r-hist',
+        nonce: '88108',
+        deadline: Date.now() + 60000,
+        status: 'SETTLED',
+        sourceTxHash: sourceTx,
+        destinationTxHash: destTx,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    });
+    await repo.createProviderOrder({
+        orderId: 'ord-historical',
+        intentId: 'int-historical',
+        provider: 'ACROSS',
+        sourceChainId: 'ethereum',
+        destinationChainId: 'arbitrum',
+        sourceTxHash: sourceTx,
+        destinationTxHash: destTx,
+        recipient: USER_ADDR,
+        quoteJson: '',
+        status: 'SETTLED',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    });
+    await repo.recordSettlement({
+        intentId: 'int-historical',
+        destinationTxHash: destTx,
+        destinationChainId: 'arbitrum',
+        tokenAddress: arbUsdc.address,
+        tokenSymbol: 'USDC',
+        recipient: USER_ADDR,
+        expectedAmountRaw: '990000',
+        actualAmountRaw: '991234',
+        verified: true,
+        verifiedAt: Date.now()
+    });
+    const histRes = await reconciler.reconcileOrder('ord-historical');
+    assert.equal(histRes.status, 'SETTLED');
+    assert.equal(histRes.actionTaken, 'ALREADY_SETTLED_PRESERVED');
+    assert.equal((await repo.getSettlement('int-historical'))?.actualAmountRaw, '991234');
+});
+
+test('Test 46 (Task 108): SolanaExecutionAdapter validates SPL decimals, uiAmountString consistency, transaction signature parity, and replay blockTime/minSlot', async () => {
+    const solAdapter = new SolanaExecutionAdapter();
+    const solUser = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
+    const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111';
+    const otherSig = '4eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d22222222222222222222222222222222222222222222';
+    const baseQuote: any = { requestId: 'sol-t108', amountOutRaw: '1000000' };
+    const ix = [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }];
+
+    // 1. Invalid SPL decimals (negative / >18 / mismatch with expectedOutputDecimals) rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000010,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 9 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 9 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 2. Missing decimals when expectedOutputDecimals is explicitly required fails closed
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000010,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0' } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000' } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 3. Inconsistent uiAmountString vs raw amount and decimals rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000010,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6, uiAmountString: '0' } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6, uiAmountString: '99.0' } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 4. Signature list mismatch in txInfo.transaction.signatures rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000010,
+                    transaction: { signatures: [otherSig], message: { accountKeys: [solUser] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 5. Stale replay blockTime / minSlot rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000010,
+                    blockTime: 1700000000,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+});
+
+test('Test 47: Task 110 Solana identity, replay slot/drift tightening, closed-account accounting, and coordinator minSlot propagation', async () => {
+    const solAdapter = new SolanaExecutionAdapter();
+    const solUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+    const otherUser = '6bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin9xQeWvG81';
+    const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const dexProgram = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+    const wrongProgram = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d2v4Q9V9m2oT9B8wX3v6hR5s3k9M4p2n7q8w9x2y3z4a5';
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseQuote: any = { provider: 'JUPITER', inputMint: 'So11111111111111111111111111111111111111112', outputMint: solUsdcMint };
+    const ix = [{ programId: dexProgram, keys: [], data: Buffer.alloc(1) }];
+
+    // 1. Live getSlot() pre-sign capture rejects txInfo.slot < preSignSlot
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000100,
+                getTransaction: async () => ({
+                    slot: 250000099,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram], instructions: [{ programIdIndex: 1 }] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 2. Absent minSlot & absent getSlot tightens blockTime drift default to 60s
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec - 90,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram], instructions: [{ programIdIndex: 1 }] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 3. Unrelated accountKeys (excluding userPublicKey) rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [otherUser, dexProgram], instructions: [{ programIdIndex: 1 }] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 4. Submitted programId mismatch against tx instructions rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, wrongProgram], instructions: [{ programIdIndex: 1 }] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 5. Empty signatures array rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [], message: { accountKeys: [solUser, dexProgram] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 6. Invalid SPL token decimals (>18 or <0) rejected
+    for (const badDecimals of [-1, 19]) {
+        await assert.rejects(async () => {
+            await solAdapter.executeSwap({
+                quote: baseQuote,
+                userPublicKey: solUser,
+                walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+                connection: {
+                    getTransaction: async () => ({
+                        slot: 250000100,
+                        blockTime: nowSec,
+                        transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram] } },
+                        meta: {
+                            err: null,
+                            preTokenBalances: [],
+                            postTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: badDecimals } }]
+                        }
+                    })
+                },
+                instructions: ix,
+                expectedOutputMint: solUsdcMint,
+                minimumAmountOutRaw: '900000'
+            });
+        }, (err: any) => err instanceof SourceSwapFailedError);
+    }
+
+    // 7. Missing postTokenBalances for pre-existing user account WITHOUT closure proof fails closed
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram, 'AtaA111111111111111111111111111111111111111', 'AtaNew1111111111111111111111111111111111111'] } },
+                    meta: {
+                        err: null,
+                        preBalances: [5000000, 1, 2039280, 0],
+                        postBalances: [4995000, 1, 2039280, 2039280],
+                        preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '400000', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 3, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1200000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '700000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 8. Closed old ATA WITH authoritative lamport closure proof deducts prior balance from net output
+    const closedRes = await solAdapter.executeSwap({
+        quote: baseQuote,
+        userPublicKey: solUser,
+        walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+        connection: {
+            getSlot: async () => 250000090,
+            getTransaction: async () => ({
+                slot: 250000100,
+                blockTime: nowSec,
+                transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram, 'AtaA111111111111111111111111111111111111111', 'AtaNew1111111111111111111111111111111111111'], instructions: [{ programIdIndex: 1 }] } },
+                meta: {
+                    err: null,
+                    preBalances: [5000000, 1, 2039280, 0],
+                    postBalances: [4995000, 1, 0, 2039280],
+                    preTokenBalances: [{ accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '400000', decimals: 6 } }],
+                    postTokenBalances: [{ accountIndex: 3, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1200000', decimals: 6 } }]
+                }
+            })
+        },
+        instructions: ix,
+        expectedOutputMint: solUsdcMint,
+        expectedOutputDecimals: 6,
+        minimumAmountOutRaw: '700000'
+    });
+    assert.strictEqual(closedRes.actualAmountOutRaw, '800000');
+
+    // 9. Duplicate postTokenBalances accountIndex rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, dexProgram] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [],
+                        postTokenBalances: [
+                            { accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } },
+                            { accountIndex: 2, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }
+                        ]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 10. ExecutionCoordinator forwards step.minSlot to SolanaExecutionAdapter
+    const solUsdcObj: any = { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: solUsdcMint, chainId: 'solana' };
+    let capturedMinSlot: number | undefined;
+    const coord = new ExecutionCoordinator(undefined, {
+        executeSwap: async (execParams: any) => {
+            capturedMinSlot = execParams.minSlot;
+            return {
+                isSuccess: true,
+                verified: true,
+                txSignature: validSig,
+                actualAmountOutRaw: '1000000',
+                actualAmountOutBig: 1000000n,
+                slot: 250000125,
+                outputMint: solUsdcMint,
+                outputTokenAccount: 'AtaOut1111111111111111111111111111111111111',
+                confirmationCommitment: 'confirmed' as const
+            };
+        }
+    } as any);
+    const plan: any = sealPlan({
+        planId: 'plan-sol-minslot',
+        routeId: 'route-sol-minslot',
+        routeType: 'DIRECT',
+        sourceChainId: 'solana',
+        destinationChainId: 'solana',
+        tokenIn: { symbol: 'SOL', name: 'Solana', decimals: 9, address: 'So11111111111111111111111111111111111111112', chainId: 'solana' } as any,
+        tokenOut: solUsdcObj,
+        expectedAmountInRaw: '1000000000',
+        expectedAmountOutRaw: '1000000',
+        minimumAmountOutRaw: '900000',
+        isExecutable: true,
+        diagnostics: [],
+        currentStepIndex: 0,
+        overallStatus: 'IDLE',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        steps: [
+            {
+                id: 'step-sol-1',
+                type: 'SOURCE_SWAP',
+                title: 'Solana Swap',
+                description: 'Execute Solana DEX Swap',
+                chainId: 'solana',
+                executionEnvironment: 'SOLANA',
+                status: 'NOT_STARTED',
+                dependencies: [],
+                retryPolicy: { maxRetries: 0, backoffMs: 0, timeoutMs: 5000 },
+                requiredTokenAddress: 'So11111111111111111111111111111111111111112',
+                requiredAmountRaw: '1000000000',
+                outputTokenAddress: solUsdcMint,
+                outputTokenDecimals: 6,
+                expectedAmountInRaw: '1000000000',
+                expectedAmountOutRaw: '1000000',
+                minimumAmountOutRaw: '900000',
+                minSlot: 250000123,
+                instructions: ix
+            } as any
+        ]
+    });
+    const coordRes = await coord.executeTrade({
+        plan,
+        userAddress: solUser,
+        quote: baseQuote,
+        signer: { signAndSendTransaction: async () => ({ signature: validSig }) } as any
+    });
+    assert.strictEqual(capturedMinSlot, 250000123);
+    assert.strictEqual(coordRes.status, 'COMPLETED');
+    assert.strictEqual(coordRes.txHash, validSig);
+});
+
+test('Test 48: Task 112 Solana legacy/v0 loadedAddresses mapping, signer-slice authorization, and missing/malformed identity rejection', async () => {
+    const solAdapter = new SolanaExecutionAdapter();
+    const solUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
+    const otherSigner = '6bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin9xQeWvG81';
+    const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const dexProgram = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
+    const altWritableAta = 'AtaLoadedW111111111111111111111111111111111';
+    const altReadonlyProg = dexProgram;
+    const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d2v4Q9V9m2oT9B8wX3v6hR5s3k9M4p2n7q8w9x2y3z4a5';
+    const nowSec = Math.floor(Date.now() / 1000);
+    const baseQuote: any = { provider: 'JUPITER', inputMint: 'So11111111111111111111111111111111111111112', outputMint: solUsdcMint };
+    const ix = [{ programId: dexProgram, keys: [], data: Buffer.alloc(1) }];
+
+    // 1. Legacy tx where userPublicKey is present in accountKeys ONLY as non-signer (numRequiredSignatures=1) -> rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000090,
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: {
+                        signatures: [validSig],
+                        message: {
+                            header: { numRequiredSignatures: 1 },
+                            accountKeys: [otherSigner, solUser, dexProgram],
+                            instructions: [{ programIdIndex: 2 }]
+                        }
+                    },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '0', decimals: 6 } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 2. Explicit signer=false parsed key metadata -> rejected even if userPublicKey is in accountKeys
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000090,
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: {
+                        signatures: [validSig],
+                        message: {
+                            accountKeys: [
+                                { pubkey: otherSigner, signer: true },
+                                { pubkey: solUser, signer: false }
+                            ]
+                        }
+                    },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof StatusConflictError);
+
+    // 3. Versioned v0 tx with meta.loadedAddresses.writable & readonly resolves accountIndex >= staticKeys.length accurately
+    const v0Res = await solAdapter.executeSwap({
+        quote: baseQuote,
+        userPublicKey: solUser,
+        walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+        connection: {
+            getSlot: async () => 250000090,
+            getTransaction: async () => ({
+                version: 0,
+                slot: 250000100,
+                blockTime: nowSec,
+                transaction: {
+                    signatures: [validSig],
+                    message: {
+                        header: { numRequiredSignatures: 1 },
+                        staticAccountKeys: [solUser],
+                        addressTableLookups: [{ accountKey: otherSigner, writableIndexes: [0], readonlyIndexes: [0] }],
+                        compiledInstructions: [{ programIdIndex: 2 }]
+                    }
+                },
+                meta: {
+                    err: null,
+                    loadedAddresses: {
+                        writable: [altWritableAta],
+                        readonly: [altReadonlyProg]
+                    },
+                    preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '100000', decimals: 6 } }],
+                    postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1100000', decimals: 6 } }]
+                }
+            })
+        },
+        instructions: ix,
+        expectedOutputMint: solUsdcMint,
+        expectedOutputTokenAccount: altWritableAta,
+        expectedOutputDecimals: 6,
+        minimumAmountOutRaw: '900000'
+    });
+    assert.strictEqual(v0Res.actualAmountOutRaw, '1000000');
+    assert.strictEqual(v0Res.outputTokenAccount, altWritableAta);
+
+    // 4. Versioned v0 tx declaring addressTableLookups WITHOUT meta.loadedAddresses fails closed
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000090,
+                getTransaction: async () => ({
+                    version: 0,
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: {
+                        signatures: [validSig],
+                        message: {
+                            header: { numRequiredSignatures: 1 },
+                            staticAccountKeys: [solUser],
+                            addressTableLookups: [{ accountKey: otherSigner, writableIndexes: [0], readonlyIndexes: [] }]
+                        }
+                    },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 5. Malformed Base58 account key rejected
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000090,
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, 'not-valid-base58!'] } },
+                    meta: {
+                        err: null,
+                        preTokenBalances: [],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
+
+    // 6. Missing transaction envelope / omitted signatures field rejected fail-closed
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSlot: async () => 250000090,
+                getTransaction: async () => ({
+                    slot: 250000100,
+                    blockTime: nowSec,
+                    meta: {
+                        err: null,
+                        preTokenBalances: [],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1000000', decimals: 6 } }]
+                    }
+                })
+            },
+            instructions: ix,
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000'
+        });
+    }, (err: any) => err instanceof SourceSwapFailedError);
 });

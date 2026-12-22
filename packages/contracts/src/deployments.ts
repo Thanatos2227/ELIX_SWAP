@@ -134,6 +134,22 @@ export const ELIS_DEPLOYMENTS: Record<number, ElisDeployment> = {
         v3PositionManager: null,
         unifiedRouter: null,
         crossChainRouter: null
+    },
+    11155111: {
+        // Testnet registry slot (11 core contracts). Companion ElisCircuitBreaker is tracked in deployments/testnets/11155111.circuit-breaker.json.
+        chainId: 11155111,
+        name: 'Ethereum Sepolia',
+        treasury: null,
+        feeController: null,
+        v1Factory: null,
+        v1Router: null,
+        v2Factory: null,
+        v2Router: null,
+        v3Factory: null,
+        v3Router: null,
+        v3PositionManager: null,
+        unifiedRouter: null,
+        crossChainRouter: null
     }
 };
 

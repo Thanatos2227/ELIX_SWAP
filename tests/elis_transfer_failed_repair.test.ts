@@ -205,7 +205,8 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         const result = await adapter.executeSwap({
             quote: fullQuote,
             userAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(result.isSuccess, true);
         assert.equal(result.txHash, '0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890');
@@ -301,7 +302,8 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
         const result = await erc20Adapter.executeSwap({
             quote: fullQuote,
             userAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(result.isSuccess, true);
         assert.equal(allowanceChecked, true, 'Allowance check must be executed for ERC20 asset');
@@ -582,7 +584,8 @@ test('ELIS SWAP — TRANSFER_FAILED Root-Cause Repair & Complete Simulation Suit
             await adapter.executeSwap({
                 quote: fullQuote,
                 userAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, (err: any) => {
             assert.ok(err instanceof ElisSimulationFailedError);

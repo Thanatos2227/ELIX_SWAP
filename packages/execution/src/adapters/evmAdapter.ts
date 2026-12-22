@@ -74,10 +74,12 @@ export class EVMExecutionAdapter {
         if (estimatedGas <= 0n) {
             throw new GasEstimationFailedError(`Invalid estimated gas: ${estimatedGas.toString()}. Estimated gas must be strictly positive.`);
         }
-        const maxCeiling = customCeiling || 30000000n;
+        if (typeof customCeiling !== 'bigint' || customCeiling <= 0n) {
+            throw new GasLimitOverflowError(estimatedGas.toString(), 'UNCONFIGURED_MAX_GAS_CEILING');
+        }
         const safeGasLimit = ((estimatedGas * 120n) + 99n) / 100n;
-        if (safeGasLimit > maxCeiling) {
-            throw new GasLimitOverflowError(safeGasLimit.toString(), maxCeiling.toString());
+        if (safeGasLimit > customCeiling) {
+            throw new GasLimitOverflowError(safeGasLimit.toString(), customCeiling.toString());
         }
         return safeGasLimit;
     }
@@ -520,7 +522,12 @@ export class EVMExecutionAdapter {
             });
             throw new ElisSimulationFailedError(`Gas estimation (eth_estimateGas) failed. Transaction is predicted to revert on-chain. (${revertReason})`, revertReason);
         }
-        const finalGasLimit = this.calculateSafeGasLimit(estimatedGas, quote.request.sourceChainId, params.maxGasCeiling);
+        const policyGasCeiling = (signer as any)?.kmsSigner?.getSignerPolicy?.()?.maxGasLimit;
+        const finalGasLimit = this.calculateSafeGasLimit(
+            estimatedGas,
+            quote.request.sourceChainId,
+            params.maxGasCeiling ?? (typeof policyGasCeiling === 'bigint' ? policyGasCeiling : undefined)
+        );
         let feeOverrides: Record<string, bigint> = {};
         if (rpcRunner) {
             const feeStrategy = await this.resolveFeeStrategy(rpcRunner, quote.request.sourceChainId);
@@ -745,7 +752,12 @@ export class EVMExecutionAdapter {
             const revertReason = decodeRevertReason(rawReason);
             throw new ElisSimulationFailedError(`Gas estimation (eth_estimateGas) failed on ${chainId}. (${revertReason})`, revertReason);
         }
-        const finalGasLimit = this.calculateSafeGasLimit(estimatedGas, chainId, maxGasCeiling);
+        const policyGasCeiling = (signer as any)?.kmsSigner?.getSignerPolicy?.()?.maxGasLimit;
+        const finalGasLimit = this.calculateSafeGasLimit(
+            estimatedGas,
+            chainId,
+            maxGasCeiling ?? (typeof policyGasCeiling === 'bigint' ? policyGasCeiling : undefined)
+        );
         let feeOverrides: Record<string, bigint> = {};
         if (rpcRunner) {
             const feeStrategy = await this.resolveFeeStrategy(rpcRunner, chainId);

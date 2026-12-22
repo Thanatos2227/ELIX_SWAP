@@ -2,8 +2,9 @@ import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, getA
 import { defaultAuthoritativeNetworkRegistry } from '@elis/chains';
 import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import { defaultAuthoritativeDexRegistry, DexLiveCapabilityVerifier } from '@elis/routing';
-import { resolveSecureSignerKey } from './secure-runtime-loader';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
+import { validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
+import { EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
 const ARBITRUM_CHAIN_ID = 42161;
 const ARBITRUM_HEALTHY_RPCS = [
     'https://arb1.arbitrum.io/rpc',
@@ -269,8 +270,20 @@ export async function certifyArbitrumUniswapV3() {
         console.log(`  - eth_estimateGas:          FAIL_CLOSED (Halted as expected due to on-chain balance/allowance requirement)`);
     }
     console.log('\n[PHASE 8] Controlled Canary Execution Readiness Synthesis...');
-    const signerResolved = resolveSecureSignerKey();
-    const signerValid = normalizePrivateKey(signerResolved.rawKey) !== null;
+    const signerResolved = resolveScopedSignerKey('MAINNET', process.cwd());
+    let signerValid = false;
+    if (signerResolved.rawKey) {
+        try {
+            validateAndNormalizeScopedPrivateKey(signerResolved.rawKey, {
+                scope: 'MAINNET',
+                context: 'certify-arbitrum-uniswap-v3'
+            });
+            signerValid = true;
+        }
+        catch {
+            signerValid = false;
+        }
+    }
     const requiresPreparation = operatorWethBal < inputAmount || routerAllowance < inputAmount;
     const canaryReady = !requiresPreparation &&
         ethCallPassed &&

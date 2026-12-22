@@ -292,7 +292,7 @@ contract DeployElis is Script {
                 d.v3RouterAddr
             )
         );
-        console.log("11. ElisUnifiedRouter:       ", d.unifiedRouterAddr);
+        console.log("11. ElisRouter:              ", d.unifiedRouterAddr);
 
         d.crossChainRouterAddr = address(
             new ElisCrossChainRouter(

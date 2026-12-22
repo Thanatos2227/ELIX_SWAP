@@ -240,7 +240,8 @@ test('Elis Cross-Chain Router: Mock Signer Execution Flow', async (t) => {
         userAddress: user,
         signer: mockSigner,
         stateMachine,
-        skipDestinationWait: true
+        skipDestinationWait: true,
+        maxGasCeiling: 1000000n
     });
     assert.ok(receipt);
     assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
@@ -349,7 +350,8 @@ test('Elis Cross-Chain Router (Deterministic Fixture): Controlled Test Signer Ex
         userAddress: user,
         signer: testSigner,
         stateMachine,
-        skipDestinationWait: true
+        skipDestinationWait: true,
+        maxGasCeiling: 1000000n
     });
     assert.ok(receipt);
     assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');

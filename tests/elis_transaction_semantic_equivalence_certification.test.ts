@@ -561,16 +561,16 @@ describe('ELIS — Phase 1 Task 32: Transaction Construction & Semantic Equivale
     });
     describe('Part 10 — Gas Semantics', () => {
         it('10.1 Valid gas limit and fee parameters pass validation', () => {
-            assert.doesNotThrow(() => validateGasSemantics(150000n, 30000000000n, 1500000000n, undefined, 100000n));
+            assert.doesNotThrow(() => validateGasSemantics(150000n, 30000000000n, 1500000000n, undefined, 100000n, 500000n));
         });
         it('10.2 Accidental zero gas limit throws GasSemanticError', () => {
-            assert.throws(() => validateGasSemantics(0n), GasSemanticError);
+            assert.throws(() => validateGasSemantics(0n, undefined, undefined, undefined, undefined, 500000n), GasSemanticError);
         });
-        it('10.3 Gas limit exceeding safety ceiling (30M) throws GasSemanticError', () => {
-            assert.throws(() => validateGasSemantics(35000000n), GasSemanticError);
+        it('10.3 Gas limit exceeding explicit safety ceiling throws GasSemanticError', () => {
+            assert.throws(() => validateGasSemantics(600000n, undefined, undefined, undefined, undefined, 500000n), GasSemanticError);
         });
         it('10.4 Gas limit violating 120% margin policy throws GasSemanticError', () => {
-            assert.throws(() => validateGasSemantics(110000n, undefined, undefined, undefined, 100000n), GasSemanticError);
+            assert.throws(() => validateGasSemantics(110000n, undefined, undefined, undefined, 100000n, 500000n), GasSemanticError);
         });
         it('10.5 Negative maxFeePerGas throws GasSemanticError', () => {
             assert.throws(() => validateGasSemantics(150000n, -1n), GasSemanticError);

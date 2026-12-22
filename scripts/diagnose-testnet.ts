@@ -16,6 +16,7 @@
 import { ethers } from 'ethers';
 import { defaultAuthoritativeNetworkRegistry } from '../packages/chains/src';
 import { getAcrossSpokePool } from '../packages/contracts/src';
+import { validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
 
 export interface TestnetDiagnosticReport {
   network: string;
@@ -103,18 +104,23 @@ export async function runTestnetDiagnostic(): Promise<TestnetDiagnosticReport> {
   const { provider: dstProvider } = await createHealthyProvider(ARBITRUM_SEPOLIA_RPCS, arbSepoliaChainId);
   const destinationRpcHealthy = dstProvider !== null;
 
-  // 3. Signer Verification (Safe derivation, no key exposure)
-  const testnetKey = process.env.TESTNET_PRIVATE_KEY ;
+  // 3. Signer Verification (Fail-closed central validation, no key exposure)
+  const testnetKey = process.env.ELIS_TESTNET_PRIVATE_KEY ?? process.env.TESTNET_PRIVATE_KEY;
   let signerAddress: string | null = null;
   let nativeBalance = '0';
   let nativeBalanceSufficient = false;
   let tokenBalance = '0';
   let tokenBalanceSufficient = false;
+  let signerValidationError: string | null = null;
 
-  if (testnetKey && testnetKey.startsWith('0x') && testnetKey.length === 66) {
+  if (testnetKey !== undefined && testnetKey !== '') {
     try {
-      const wallet = new ethers.Wallet(testnetKey);
-      signerAddress = wallet.address;
+      const { normalizedKey, derivedAddress } = validateAndNormalizeScopedPrivateKey(testnetKey, {
+        scope: 'TESTNET',
+        context: 'diagnose-testnet'
+      });
+      const wallet = new ethers.Wallet(normalizedKey);
+      signerAddress = derivedAddress;
 
       if (srcProvider) {
         // Query Native Balance
@@ -134,7 +140,9 @@ export async function runTestnetDiagnostic(): Promise<TestnetDiagnosticReport> {
           tokenBalanceSufficient = false;
         }
       }
-    } catch {
+      void wallet;
+    } catch (err: any) {
+      signerValidationError = err?.message || 'INVALID_PRIVATE_KEY_FORMAT';
       signerAddress = null;
     }
   }
@@ -177,7 +185,9 @@ export async function runTestnetDiagnostic(): Promise<TestnetDiagnosticReport> {
   let preflightStatus: 'READY_FOR_REAL_TESTNET_EXECUTION' | 'BLOCKED' = 'BLOCKED';
   let blockerReason: string | undefined = 'BLOCKED_NO_FUNDED_KEY';
 
-  if (!signerPresent) {
+  if (signerValidationError) {
+    blockerReason = signerValidationError;
+  } else if (!signerPresent) {
     blockerReason = 'BLOCKED_NO_FUNDED_KEY: TESTNET_PRIVATE_KEY environment variable is not configured';
   } else if (!rpcHealthy) {
     blockerReason = 'BLOCKED_RPC_UNHEALTHY: Sepolia RPC endpoints unreachable';

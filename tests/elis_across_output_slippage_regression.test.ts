@@ -723,7 +723,8 @@ describe('ELIS — Across Output Amount Parsing & Slippage Bounds Regression Sui
         gasReadiness: 'READY',
         balanceReadiness: 'SUFFICIENT',
         allowanceReadiness: 'SUFFICIENT',
-        authorizedBy: 'OPERATOR_CEREMONY'
+        authorizedBy: 'OPERATOR_CEREMONY',
+        simulationTimestamp: Date.now()
       });
 
       // Verify original succeeds

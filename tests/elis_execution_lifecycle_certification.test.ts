@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { Interface } from 'ethers';
 import { QuoteRequest, NormalizedRoute, Token } from '@elis/types';
 import { ExecutionPlanBuilder, ExecutionPlanValidator, ExecutionCoordinator, computeExecutionPlanHash, sealPlan, verifyPlanIntegrity, assertPlanIntegrity, PlanIntegrityBreachError, GoldenPathCrashRecoveryCoordinator, verifyDestinationSettlement, extractActualSourceSwapOutput, InMemoryCrossChainStateRepository, validateTransactionStateTransition } from '@elis/execution';
 import { RecipientMismatchError, SignerRequiredError, SourceSwapFailedError, BridgeFailedError, AmountMismatchError, QuoteUnavailableError, BroadcastUncertainError, AmbiguousBroadcastError, ExecutionPlanValidationError, InvalidExecutionTargetError } from '@elis/contracts';
@@ -724,15 +725,32 @@ describe('13. Crash Recovery Matrix', () => {
         const planId = 'plan-crash-test-001';
         let swapCount = 0;
         let depositCount = 0;
+        const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+        const swapTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', DEFAULT_USER, 100000000n]);
+        const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', DEFAULT_USER, 100000000n]);
+        const sourceReceipt = {
+            status: 1,
+            transactionHash: '0xsource_tx_mined',
+            blockNumber: 1001,
+            logs: [
+                {
+                    address: POLYGON_USDC.address,
+                    topics: swapTransferLog.topics,
+                    data: swapTransferLog.data
+                }
+            ]
+        };
         const mockAdapter = {
             executeSourceSwap: async () => {
                 swapCount++;
-                return { hash: '0xsource_tx_mined', receipt: { status: 1 } };
+                return { hash: '0xsource_tx_mined', receipt: sourceReceipt };
             },
+            fetchSourceReceipt: async () => sourceReceipt,
             fetchFreshBridgeQuote: async (amount: string) => ({
                 provider: 'ACROSS',
+                calldata: '0x12345678',
                 destinationAmountRaw: amount,
-                minDestinationAmountRaw: amount
+                minDestinationAmountRaw: '99500000'
             }),
             executeApproval: async () => ({ hash: '0xapproval_mined', receipt: { status: 1 } }),
             executeBridgeDeposit: async () => {
@@ -740,9 +758,39 @@ describe('13. Crash Recovery Matrix', () => {
                 return { hash: '0xbridge_tx_mined', receipt: { status: 1 } };
             },
             pollAcrossRelay: async () => ({ fillTxHash: '0xfill_mined', status: 'filled' }),
-            fetchDestinationReceipt: async () => ({ status: 1 }),
+            fetchDestinationReceipt: async () => ({
+                status: 1,
+                transactionHash: '0xfill_mined',
+                logs: [
+                    {
+                        address: ARBITRUM_USDC.address,
+                        topics: destTransferLog.topics,
+                        data: destTransferLog.data
+                    }
+                ]
+            }),
             getRecipientDestinationBalanceDelta: async () => '100000000'
         };
+        await repo.createIntent({
+            intentId: planId,
+            userAddress: DEFAULT_USER,
+            sourceChainId: 'polygon',
+            destinationChainId: 'arbitrum',
+            sourceTokenAddress: POLYGON_USDC.address,
+            sourceTokenSymbol: 'USDC',
+            destinationTokenAddress: ARBITRUM_USDC.address,
+            destinationTokenSymbol: 'USDC',
+            amountInRaw: '100000000',
+            expectedAmountOutRaw: '99800000',
+            minAmountOutRaw: '99500000',
+            provider: 'ACROSS',
+            routeId: 'r-composite-crash',
+            nonce: 'nonce-crash-13-1',
+            deadline: Math.floor(Date.now() / 1000) + 3600,
+            status: 'CREATED',
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+        });
         await repo.saveExecutionPlan({
             planId,
             routeId: 'r-composite-crash',
@@ -764,6 +812,7 @@ describe('13. Crash Recovery Matrix', () => {
                     description: 'Swap',
                     chainId: 'polygon',
                     executionEnvironment: 'EVM',
+                    outputTokenAddress: POLYGON_USDC.address,
                     status: 'NOT_STARTED',
                     dependencies: [],
                     retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 10000 },
@@ -800,6 +849,7 @@ describe('13. Crash Recovery Matrix', () => {
                     description: 'Approve bridge',
                     chainId: 'polygon',
                     executionEnvironment: 'EVM',
+                    approvalTarget: SPOKE_POOL_POLYGON,
                     status: 'NOT_STARTED',
                     dependencies: ['step-3-quote-refresh'],
                     retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 10000 },

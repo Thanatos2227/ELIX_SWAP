@@ -235,7 +235,8 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
             quote: quoteResponse,
             userAddress,
             signer: mockSigner,
-            provider: mockSigner.provider
+            provider: mockSigner.provider,
+            maxGasCeiling: 1000000n
         });
         assert.equal(ethCallSimulated, true, 'eth_call simulation must execute prior to broadcast');
         assert.equal(txBroadcasted, true, 'Transaction must be broadcast');
@@ -420,7 +421,8 @@ test('ELIS SWAP — Final V3 Quote / Execution Mismatch Repair Test Suite', asyn
             },
             userAddress,
             signer: freshSigner,
-            provider: freshSigner.provider
+            provider: freshSigner.provider,
+            maxGasCeiling: 1000000n
         });
         assert.equal(freshRes.isSuccess, true, 'Fresh re-quote execution must succeed');
     });

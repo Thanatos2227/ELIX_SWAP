@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PersistentIntent, PersistentExecutionStep, PersistentProviderOrder, CrossChainQuote, CrossChainProvider } from '@elis/types';
 import { InMemoryCrossChainStateRepository, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine, CrossChainTracker, ActiveCrossChainOrder } from '../packages/execution/src';
+import { Interface } from 'ethers';
 import { CrossChainAggregator } from '../packages/routing/src';
 function getTempDbPath(testName: string): string {
     const dbPath = path.join(process.cwd(), `temp_test_elis_recovery_${testName}.sqlite`);
@@ -249,10 +250,17 @@ test('Test 4: Provider reports destination filled -> restart -> verify settlemen
         }),
         getDestinationTransaction: async () => '0xd000d000d000d000d000d000d000d000d000d000d000d000d000d000d000d000'
     };
+    const destIface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+    const destLog = destIface.encodeEventLog(destIface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', '0x8ba1f109551bD432803012645Ac136ddd64DBA72', 999500000n]);
     const mockDestRpc = {
         getTransactionReceipt: async () => ({
             status: 1,
-            blockNumber: 12345
+            blockNumber: 12345,
+            logs: [{
+                    address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+                    topics: destLog.topics,
+                    data: destLog.data
+                }]
         })
     };
     const mockAggregator = new CrossChainAggregator([mockProviderAdapter]);
@@ -703,10 +711,17 @@ test('Test 12: Application restart during BRIDGE_IN_FLIGHT -> resumes tracking u
         lastUpdated: recoverable[0].updatedAt
     };
     tracker.registerOrder(activeOrder);
+    const destIface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+    const destLog = destIface.encodeEventLog(destIface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', '0x8ba1f109551bD432803012645Ac136ddd64DBA72', 999500000n]);
     const mockDestRpc = {
         getTransactionReceipt: async () => ({
             status: 1,
-            blockNumber: 12347
+            blockNumber: 12347,
+            logs: [{
+                    address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+                    topics: destLog.topics,
+                    data: destLog.data
+                }]
         })
     };
     const trackingResult = await tracker.trackUntilSettled({

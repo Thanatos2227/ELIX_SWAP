@@ -1,9 +1,17 @@
 import { JsonRpcProvider, Wallet, Contract, Interface, formatEther, formatUnits, parseEther, parseUnits, FetchRequest } from 'ethers';
+import {
+    defaultAuthoritativeNetworkRegistry,
+    hasEmbeddedUrlCredentials,
+    isPlaceholderOrDemoRpcUrl,
+    normalizeEndpointKey,
+    sanitizeRpcUrl
+} from '@elis/chains';
 import { createHash } from 'crypto';
-import { ACROSS_SPOKE_POOL_ABI, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '@elis/contracts';
+import { ACROSS_SPOKE_POOL_ABI, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS, isAnvilDevelopmentAddress } from '@elis/contracts';
 import { defaultAcrossProvider, normalizeAcrossDepositStatus } from '@elis/routing';
-import { extractActualSourceSwapOutput } from '@elis/execution';
+import { extractActualSourceSwapOutput, validateAndNormalizeScopedPrivateKey } from '@elis/execution';
 import { ElisExecutionMode, OperatorAuditRecord, GoldenPathExecutionMetrics, QuoteRequest } from '@elis/types';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_ABI = [
@@ -123,6 +131,10 @@ export function isAmbiguousBroadcastError(err: any): boolean {
         msg.includes('nonce too low'));
 }
 export const OLD_COMPROMISED_WALLET_ADDRESS = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+/**
+ * @deprecated Legacy normalization helper retained solely for standalone backward-compatibility unit tests.
+ * All runtime execution and preflight scripts enforce `validateAndNormalizeScopedPrivateKey` directly.
+ */
 export function normalizePrivateKey(raw: string | undefined | null): string | null {
     if (!raw)
         return null;
@@ -275,13 +287,342 @@ export function formatPolygonBridgePreExecutionSummary(params: {
         '=================================================='
     ].join('\n');
 }
+export const POLYGON_PUBLIC_READ_RPCS: readonly string[] = [
+    'https://polygon-bor-rpc.publicnode.com',
+    'https://polygon.drpc.org',
+    'https://polygon.gateway.tenderly.co'
+];
+
+export function validateIsolatedPolygonBroadcastUrl(params: {
+    env?: Record<string, string | undefined>;
+    sharedReadUrls?: string[];
+}): { valid: boolean; url?: string; sanitizedUrl?: string; reason?: string } {
+    const envObj = params.env ?? process.env;
+    const raw = (envObj.ELIS_RPC_POLYGON_BROADCAST || envObj.POLYGON_BROADCAST_RPC_URL || '').trim();
+    if (!raw) {
+        return {
+            valid: false,
+            reason: 'Missing isolated broadcast endpoint ELIS_RPC_POLYGON_BROADCAST / POLYGON_BROADCAST_RPC_URL (public RPC broadcast fallback is prohibited)'
+        };
+    }
+    const sanitized = sanitizeRpcUrl(raw);
+    if (!raw.startsWith('https://')) {
+        return {
+            valid: false,
+            sanitizedUrl: sanitized,
+            reason: `Unsafe broadcast endpoint (${sanitized}): requires https:// transport`
+        };
+    }
+    if (hasEmbeddedUrlCredentials(raw)) {
+        return {
+            valid: false,
+            sanitizedUrl: sanitized,
+            reason: `Broadcast endpoint (${sanitized}) must not embed URL credentials or secret query parameters`
+        };
+    }
+    if (isPlaceholderOrDemoRpcUrl(raw)) {
+        return {
+            valid: false,
+            sanitizedUrl: sanitized,
+            reason: `Broadcast endpoint (${sanitized}) cannot use a demo or placeholder URL`
+        };
+    }
+    const normBroadcast = normalizeEndpointKey(raw);
+    const disallowed = [...POLYGON_PUBLIC_READ_RPCS, ...(params.sharedReadUrls || [])].map((u) => normalizeEndpointKey(u));
+    if (disallowed.includes(normBroadcast)) {
+        return {
+            valid: false,
+            sanitizedUrl: sanitized,
+            reason: `Broadcast endpoint (${sanitized}) cannot reuse a shared read-only or public health-check RPC`
+        };
+    }
+    return { valid: true, url: raw, sanitizedUrl: sanitized };
+}
+
+async function safeDestroyProvider(p: { destroy?: () => void | Promise<void> } | null | undefined): Promise<void> {
+    if (!p || typeof p.destroy !== 'function') {
+        return;
+    }
+    try {
+        await p.destroy();
+    }
+    catch {
+        // Provider cleanup must never mask primary errors or block cleanup of remaining owned providers.
+    }
+}
+
+export async function selectHealthyPolygonReadProvider<
+    T extends { getBlockNumber(): Promise<number>; destroy?: () => void | Promise<void> }
+>(params: {
+    rpcUrls: readonly string[];
+    timeoutMs: number;
+    sharedProvider?: T;
+    probeFactory?: (rpcUrl: string, timeoutMs: number) => T;
+}): Promise<{ provider: T; owned: boolean }> {
+    const ownedFailures: Array<{ url: string; error: string }> = [];
+    for (const rpcUrl of params.rpcUrls) {
+        let probe: T | null = null;
+        let ownedProbe = true;
+        try {
+            probe = params.probeFactory
+                ? params.probeFactory(rpcUrl, params.timeoutMs)
+                : (() => {
+                    const fetchReq = new FetchRequest(rpcUrl);
+                    fetchReq.timeout = params.timeoutMs;
+                    return new JsonRpcProvider(fetchReq, 137, { staticNetwork: true }) as unknown as T;
+                })();
+            if (params.sharedProvider && probe === params.sharedProvider) {
+                ownedProbe = false;
+            }
+            await probe.getBlockNumber();
+            return { provider: probe, owned: ownedProbe };
+        }
+        catch (err: any) {
+            if (probe && ownedProbe && typeof probe.destroy === 'function') {
+                try {
+                    await probe.destroy();
+                }
+                catch {
+                    // Cleanup failures must never conceal the original probe failure or abort fallback selection.
+                }
+            }
+            ownedFailures.push({
+                url: sanitizeRpcUrl(rpcUrl),
+                error: String(err?.message || err || 'Unknown RPC probe error')
+            });
+            continue;
+        }
+    }
+    throw new Error(
+        `RPC Consensus Error: All healthy Polygon RPC providers failed (${ownedFailures.map((f) => `${f.url}: ${f.error}`).join('; ')})`
+    );
+}
+
+function isProductionEnvironmentValue(value: unknown): boolean {
+    return typeof value === 'string' && value.trim().toLowerCase() === 'production';
+}
+
+export function resolvePolygonCrossChainProductionRuntime(
+    injectedEnv?: Record<string, string | undefined>
+): boolean {
+    return (
+        isProductionEnvironmentValue(process.env.NODE_ENV) ||
+        isProductionEnvironmentValue(process.env.ELIS_RUNTIME_ENV) ||
+        isProductionEnvironmentValue(injectedEnv?.NODE_ENV) ||
+        isProductionEnvironmentValue(injectedEnv?.ELIS_RUNTIME_ENV)
+    );
+}
+
+function resolveValidatedExpectedOperatorAddress(override?: string | null): string | null {
+    const raw = override === undefined ? EXPECTED_OPERATOR_ADDRESS : override;
+    if (
+        typeof raw !== 'string' ||
+        !/^0x[0-9a-fA-F]{40}$/.test(raw.trim()) ||
+        raw.trim().toLowerCase() === `0x${'00'.repeat(20)}`
+    ) {
+        return null;
+    }
+    return raw.trim();
+}
+
+export async function resolveIsolatedPolygonBroadcastContext(params: {
+    wallet: Wallet;
+    readProvider: unknown;
+    polygonRpc: string;
+    env: Record<string, string | undefined>;
+    injectedProvider?: unknown;
+    injectedWallet?: Wallet;
+    injectedBroadcastProvider?: JsonRpcProvider;
+    expectedOperatorAddressOverride?: string | null;
+    testOnlyAllowNonOperatorInjectedWallet?: boolean;
+}): Promise<
+    | {
+        ok: true;
+        broadcastWallet: Wallet;
+        activeBroadcastProvider: unknown;
+        createdBroadcastProvider: JsonRpcProvider | null;
+    }
+    | {
+        ok: false;
+        status: 'BLOCKED_PRE_BROADCAST_VALIDATION' | 'BLOCKED_NETWORK_SAFETY' | 'BLOCKED_SIGNER_ADDRESS_MISMATCH';
+        blockReason: string;
+    }
+> {
+    const isProductionRuntime = resolvePolygonCrossChainProductionRuntime(params.env);
+    if (params.injectedWallet) {
+        if (isProductionRuntime) {
+            return {
+                ok: false,
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: 'INJECTED_WALLET_FORBIDDEN_IN_PRODUCTION: Test-only injectedWallet seam is strictly prohibited in production runtime.'
+            };
+        }
+        const expectedOperator = resolveValidatedExpectedOperatorAddress(params.expectedOperatorAddressOverride);
+        if (!expectedOperator) {
+            return {
+                ok: false,
+                status: 'BLOCKED_SIGNER_ADDRESS_MISMATCH',
+                blockReason: 'MISSING_EXPECTED_OPERATOR_ADDRESS: Authoritative expected operator address is missing or invalid.'
+            };
+        }
+        const allowNonOperatorFixture = Boolean(
+            params.testOnlyAllowNonOperatorInjectedWallet === true && params.injectedProvider
+        );
+        const injectedAddr = typeof params.injectedWallet.address === 'string' ? params.injectedWallet.address.trim() : '';
+        if (!allowNonOperatorFixture && injectedAddr.toLowerCase() !== expectedOperator.toLowerCase()) {
+            return {
+                ok: false,
+                status: 'BLOCKED_SIGNER_ADDRESS_MISMATCH',
+                blockReason: `BLOCKED_SIGNER_MISMATCH: Injected wallet address ${injectedAddr || 'UNKNOWN'} does not match expected operator address ${expectedOperator}`
+            };
+        }
+    }
+    if ((params.injectedProvider || params.injectedWallet) && !params.injectedBroadcastProvider) {
+        return {
+            ok: false,
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            blockReason: 'ISOLATED_BROADCAST_PROVIDER_REQUIRED: LIVE_ONCHAIN injected execution requires an explicit isolated injectedBroadcastProvider separate from the shared read provider'
+        };
+    }
+    if (params.injectedBroadcastProvider) {
+        if (params.injectedBroadcastProvider === params.readProvider) {
+            return {
+                ok: false,
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: 'SHARED_READ_PROVIDER_FORBIDDEN_FOR_BROADCAST: Injected broadcast provider cannot reuse the shared read/health-check provider'
+            };
+        }
+        if (typeof (params.injectedBroadcastProvider as any).getNetwork !== 'function') {
+            return {
+                ok: false,
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: 'Isolated broadcast provider must implement getNetwork() for Polygon chain ID verification'
+            };
+        }
+        try {
+            const bNet = await params.injectedBroadcastProvider.getNetwork();
+            if (BigInt(bNet.chainId) !== 137n) {
+                return {
+                    ok: false,
+                    status: 'BLOCKED_NETWORK_SAFETY',
+                    blockReason: `Isolated broadcast provider reported wrong chainId ${bNet.chainId.toString()} (expected 137)`
+                };
+            }
+        }
+        catch (bNetErr: any) {
+            return {
+                ok: false,
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: `Isolated broadcast provider network verification failed: ${bNetErr?.message || bNetErr}`
+            };
+        }
+        let resolvedWallet: Wallet;
+        if (params.injectedWallet) {
+            if (params.injectedWallet.provider !== params.injectedBroadcastProvider || params.injectedWallet.provider === params.readProvider) {
+                return {
+                    ok: false,
+                    status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                    blockReason: 'WALLET_PROVIDER_BINDING_MISMATCH: Injected wallet provider does not match the validated isolated broadcast provider'
+                };
+            }
+            resolvedWallet = params.injectedWallet;
+        }
+        else {
+            resolvedWallet = params.wallet.connect(params.injectedBroadcastProvider);
+        }
+        try {
+            assertIsolatedBroadcastWalletBinding({
+                wallet: resolvedWallet,
+                readProvider: params.readProvider,
+                broadcastProvider: params.injectedBroadcastProvider
+            });
+        }
+        catch (bindErr: any) {
+            return {
+                ok: false,
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: bindErr?.message || 'WALLET_PROVIDER_BINDING_MISMATCH'
+            };
+        }
+        return {
+            ok: true,
+            broadcastWallet: resolvedWallet,
+            activeBroadcastProvider: params.injectedBroadcastProvider,
+            createdBroadcastProvider: null
+        };
+    }
+    const bCheck = validateIsolatedPolygonBroadcastUrl({
+        env: params.env,
+        sharedReadUrls: [params.polygonRpc]
+    });
+    if (!bCheck.valid || !bCheck.url) {
+        return {
+            ok: false,
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            blockReason: bCheck.reason || 'Live mainnet broadcast requires isolated HTTPS ELIS_RPC_POLYGON_BROADCAST / POLYGON_BROADCAST_RPC_URL separate from shared read RPC'
+        };
+    }
+    const bReq = new FetchRequest(bCheck.url);
+    bReq.timeout = 8000;
+    const candidateBroadcastProvider = new JsonRpcProvider(bReq, 137, { staticNetwork: true });
+    try {
+        const bNet = await candidateBroadcastProvider.getNetwork();
+        if (BigInt(bNet.chainId) !== 137n) {
+            await safeDestroyProvider(candidateBroadcastProvider);
+            return {
+                ok: false,
+                status: 'BLOCKED_NETWORK_SAFETY',
+                blockReason: `Isolated broadcast provider reported wrong chainId ${bNet.chainId.toString()} (expected 137)`
+            };
+        }
+        const resolvedWallet = params.wallet.connect(candidateBroadcastProvider);
+        assertIsolatedBroadcastWalletBinding({
+            wallet: resolvedWallet,
+            readProvider: params.readProvider,
+            broadcastProvider: candidateBroadcastProvider
+        });
+        return {
+            ok: true,
+            broadcastWallet: resolvedWallet,
+            activeBroadcastProvider: candidateBroadcastProvider,
+            createdBroadcastProvider: candidateBroadcastProvider
+        };
+    }
+    catch (bNetErr: any) {
+        await safeDestroyProvider(candidateBroadcastProvider);
+        return {
+            ok: false,
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            blockReason: `Isolated broadcast provider network verification failed: ${bNetErr?.message || bNetErr}`
+        };
+    }
+}
+
+export function assertIsolatedBroadcastWalletBinding(params: {
+    wallet: Wallet | null | undefined;
+    readProvider: unknown;
+    broadcastProvider: unknown;
+}): void {
+    if (!params.wallet) {
+        throw new Error('ISOLATED_BROADCAST_WALLET_MISSING: No signing wallet available for broadcast');
+    }
+    if (!params.broadcastProvider || params.broadcastProvider === params.readProvider) {
+        throw new Error('SHARED_READ_PROVIDER_FORBIDDEN_FOR_BROADCAST: Broadcast provider must be distinct from shared read/health-check provider');
+    }
+    if (!params.wallet.provider || params.wallet.provider !== params.broadcastProvider || params.wallet.provider === params.readProvider) {
+        throw new Error('WALLET_PROVIDER_BINDING_MISMATCH: Signing wallet is not bound exclusively to the isolated broadcast provider');
+    }
+}
+
 export async function runControlledPolygonCrossChainExecution(options: {
     executionMode?: ElisExecutionMode | 'LIVE_ONCHAIN';
     suppressLogs?: boolean;
     dbPath?: string;
     injectedProvider?: JsonRpcProvider;
     injectedArbitrumProvider?: JsonRpcProvider;
+    injectedBroadcastProvider?: JsonRpcProvider;
     injectedWallet?: Wallet;
+    env?: Record<string, string | undefined>;
     amountInPol?: string;
     stopAtBroadcastGate?: boolean;
     expectedRecipientAddress?: string;
@@ -292,6 +633,8 @@ export async function runControlledPolygonCrossChainExecution(options: {
     simulateOutputConflict?: boolean;
     mutatePlanBeforeBroadcast?: boolean;
     skipSignerInit?: boolean;
+    expectedOperatorAddressOverride?: string | null;
+    testOnlyAllowNonOperatorInjectedWallet?: boolean;
 }): Promise<PolygonCrossChainExecutionResult> {
     const executionMode: ElisExecutionMode | 'LIVE_ONCHAIN' = options.executionMode || 'READ_ONLY';
     const executionStartTime = Date.now();
@@ -305,14 +648,75 @@ export async function runControlledPolygonCrossChainExecution(options: {
         readOnlyLive: {} as Record<string, string | boolean>,
         automatedTest: {} as Record<string, string | boolean>
     };
-    const polygonRpc = process.env.POLYGON_MAINNET_RPC_URL || process.env.POLYGON_RPC_URL || 'https://polygon-bor-rpc.publicnode.com';
-    const arbitrumRpc = process.env.ARBITRUM_MAINNET_RPC_URL || process.env.ARBITRUM_RPC_URL || 'https://arb1.arbitrum.io/rpc';
+    const polygonReadOnlyPolicy = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(137);
+    const arbitrumReadOnlyPolicy = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(42161);
+    if (polygonReadOnlyPolicy !== 'polygon' || arbitrumReadOnlyPolicy !== 'arbitrum') {
+        return {
+            status: 'BLOCKED_NETWORK_SAFETY',
+            blockReason: 'Authoritative network registry verification failed for Polygon (137) -> Arbitrum (42161)',
+            executionMode
+        };
+    }
+    const isProductionRuntime = resolvePolygonCrossChainProductionRuntime(options.env);
+    const envMap: Record<string, string | undefined> = options.env
+        ? {
+            ...options.env,
+            ...(isProductionEnvironmentValue(process.env.NODE_ENV) ? { NODE_ENV: process.env.NODE_ENV } : {}),
+            ...(isProductionEnvironmentValue(process.env.ELIS_RUNTIME_ENV) ? { ELIS_RUNTIME_ENV: process.env.ELIS_RUNTIME_ENV } : {})
+        }
+        : process.env;
+    if (options.injectedWallet && isProductionRuntime) {
+        return {
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            blockReason: 'INJECTED_WALLET_FORBIDDEN_IN_PRODUCTION: Test-only injectedWallet seam is strictly prohibited in production runtime.',
+            executionMode,
+            preBroadcastGates
+        };
+    }
+    const expectedOperatorAddress = resolveValidatedExpectedOperatorAddress(options.expectedOperatorAddressOverride);
+    if (!expectedOperatorAddress) {
+        return {
+            status: 'BLOCKED_SIGNER_ADDRESS_MISMATCH',
+            blockReason: 'MISSING_EXPECTED_OPERATOR_ADDRESS: Authoritative expected operator address is missing or invalid.',
+            executionMode,
+            preBroadcastGates
+        };
+    }
+    const isExplicitControlledTestFixture = Boolean(
+        !isProductionRuntime &&
+        options.testOnlyAllowNonOperatorInjectedWallet === true &&
+        options.injectedWallet &&
+        options.injectedProvider
+    );
+    const polygonRpc = envMap.POLYGON_MAINNET_RPC_URL || envMap.POLYGON_RPC_URL || 'https://polygon-bor-rpc.publicnode.com';
+    const arbitrumRpc = envMap.ARBITRUM_MAINNET_RPC_URL || envMap.ARBITRUM_RPC_URL || 'https://arb1.arbitrum.io/rpc';
+    for (const [label, candidateUrl] of [['polygonRpc', polygonRpc], ['arbitrumRpc', arbitrumRpc]] as const) {
+        if (hasEmbeddedUrlCredentials(candidateUrl) || isPlaceholderOrDemoRpcUrl(candidateUrl) || !candidateUrl.startsWith('https://')) {
+            return {
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                blockReason: `Unsafe ${label} URL rejected (${sanitizeRpcUrl(candidateUrl)}): requires clean https:// endpoint without credentials`,
+                executionMode
+            };
+        }
+    }
+    if ((executionMode as string) === 'LIVE_ONCHAIN' && options.injectedWallet && !options.injectedProvider && !options.injectedBroadcastProvider) {
+        return {
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            blockReason: 'ISOLATED_BROADCAST_PROVIDER_REQUIRED: LIVE_ONCHAIN execution with injectedWallet requires an isolated injectedBroadcastProvider separate from the shared read provider',
+            executionMode,
+            preBroadcastGates
+        };
+    }
     const polyReq = new FetchRequest(polygonRpc);
     polyReq.timeout = 8000;
     const arbReq = new FetchRequest(arbitrumRpc);
     arbReq.timeout = 8000;
-    const provider = options.injectedProvider || new JsonRpcProvider(polyReq, 137, { staticNetwork: true });
-    const arbitrumProvider = options.injectedArbitrumProvider || new JsonRpcProvider(arbReq, 42161, { staticNetwork: true });
+    const ownedReadProvider = options.injectedProvider ? null : new JsonRpcProvider(polyReq, 137, { staticNetwork: true });
+    const ownedArbitrumProvider = options.injectedArbitrumProvider ? null : new JsonRpcProvider(arbReq, 42161, { staticNetwork: true });
+    const provider = options.injectedProvider || ownedReadProvider!;
+    const arbitrumProvider = options.injectedArbitrumProvider || ownedArbitrumProvider!;
+    let createdBroadcastProvider: JsonRpcProvider | null = null;
+    try {
     let sourceChainId = 137n;
     try {
         if (typeof (provider as any).getNetwork === 'function') {
@@ -385,27 +789,40 @@ export async function runControlledPolygonCrossChainExecution(options: {
             executionMode
         };
     }
-    const mainnetKey = process.env.ELIS_MAINNET_PRIVATE_KEY ;
-    const legacyKey = process.env.ELIS_PRIVATE_KEY ||
-                process.env.ELIS_TESTNET_PRIVATE_KEY ||
-        process.env.TESTNET_PRIVATE_KEY ||
-        process.env.ELIS_SIGNER_PRIVATE_KEY ||
-                process.env.PRIVATE_KEY;
-    if (!mainnetKey && legacyKey) {
-        log('[SIGNER NOTICE] Using legacy key environment variable fallback. Please migrate to ELIS_MAINNET_PRIVATE_KEY.');
+    let rawKey: string | undefined;
+    let scopedResolveErrorCode: SignerInitErrorCode | null = null;
+    let scopedResolveErrorMsg: string | undefined;
+    if (options.env !== undefined) {
+        rawKey = options.env.ELIS_MAINNET_PRIVATE_KEY;
     }
-    const rawKey = mainnetKey || legacyKey;
-    const hasRawEnvKey = Boolean(rawKey && rawKey.trim());
-    const normalizedKey = normalizePrivateKey(rawKey);
-    let signerEnvConfigured = hasRawEnvKey;
+    else if (process.env.ELIS_MAINNET_PRIVATE_KEY !== undefined && process.env.ELIS_MAINNET_PRIVATE_KEY !== '') {
+        rawKey = process.env.ELIS_MAINNET_PRIVATE_KEY;
+    }
+    else {
+        try {
+            const scopedRes = resolveScopedSignerKey('MAINNET', process.cwd());
+            rawKey = scopedRes.rawKey ?? undefined;
+        }
+        catch (err: any) {
+            const msg = String(err?.message || '');
+            scopedResolveErrorCode = msg.includes('ANVIL_DEPLOYER_PROHIBITED')
+                ? 'COMPROMISED_KEY_DETECTED'
+                : 'INVALID_PRIVATE_KEY_FORMAT';
+            scopedResolveErrorMsg = scopedResolveErrorCode === 'COMPROMISED_KEY_DETECTED'
+                ? msg
+                : 'INVALID_PRIVATE_KEY_FORMAT';
+        }
+    }
+    const hasRawEnvKey = typeof rawKey === 'string' && rawKey.length > 0;
+    let signerEnvConfigured = hasRawEnvKey || scopedResolveErrorCode !== null;
     let signerObjectInitialized = false;
     let signerProviderAttached = false;
-    let signerInitErrorCode: SignerInitErrorCode = 'NONE';
-    let signerInitError: string | undefined;
+    let signerInitErrorCode: SignerInitErrorCode = scopedResolveErrorCode ?? 'NONE';
+    let signerInitError: string | undefined = scopedResolveErrorMsg;
     let wallet: Wallet | null = options.injectedWallet || null;
     if (options.skipSignerInit) {
         wallet = null;
-        signerEnvConfigured = hasRawEnvKey;
+        signerEnvConfigured = hasRawEnvKey || scopedResolveErrorCode !== null;
         signerObjectInitialized = false;
         signerProviderAttached = false;
         signerInitErrorCode = 'NONE';
@@ -415,29 +832,40 @@ export async function runControlledPolygonCrossChainExecution(options: {
         signerObjectInitialized = true;
         signerProviderAttached = Boolean(wallet.provider);
     }
-    else if (hasRawEnvKey && !normalizedKey) {
+    else if (scopedResolveErrorCode !== null) {
         wallet = null;
         signerObjectInitialized = false;
         signerProviderAttached = false;
-        signerInitErrorCode = 'INVALID_PRIVATE_KEY_FORMAT';
-        signerInitError = 'INVALID_PRIVATE_KEY_FORMAT';
     }
-    else if (normalizedKey) {
+    else if (hasRawEnvKey && rawKey) {
         try {
-            wallet = new Wallet(normalizedKey, provider);
+            const { normalizedKey } = validateAndNormalizeScopedPrivateKey(rawKey, {
+                scope: 'MAINNET',
+                context: 'execute-controlled-polygon-crosschain'
+            });
+            // Do not bind live non-injected signing wallets to shared health-check/read provider prior to isolated broadcast validation.
+            wallet = options.injectedProvider
+                ? new Wallet(normalizedKey, options.injectedBroadcastProvider || provider)
+                : new Wallet(normalizedKey);
             signerObjectInitialized = true;
             signerProviderAttached = Boolean(wallet.provider);
-            if (!wallet.provider) {
+            if (options.injectedProvider && !wallet.provider) {
                 signerInitErrorCode = 'PROVIDER_ATTACHMENT_FAILED';
                 signerInitError = 'PROVIDER_ATTACHMENT_FAILED';
             }
         }
-        catch {
+        catch (err: any) {
+            const msg = String(err?.message || '');
             wallet = null;
             signerObjectInitialized = false;
             signerProviderAttached = false;
-            signerInitErrorCode = 'INVALID_PRIVATE_KEY_FORMAT';
-            signerInitError = 'INVALID_PRIVATE_KEY_FORMAT';
+            if (msg.includes('ANVIL_DEPLOYER_PROHIBITED')) {
+                signerInitErrorCode = 'COMPROMISED_KEY_DETECTED';
+                signerInitError = msg;
+            } else {
+                signerInitErrorCode = 'INVALID_PRIVATE_KEY_FORMAT';
+                signerInitError = 'INVALID_PRIVATE_KEY_FORMAT';
+            }
         }
     }
     else {
@@ -446,9 +874,11 @@ export async function runControlledPolygonCrossChainExecution(options: {
     }
     if (wallet) {
         const derivedAddress = wallet.address;
-        if (derivedAddress.toLowerCase() === OLD_COMPROMISED_WALLET_ADDRESS.toLowerCase()) {
+        if (derivedAddress.toLowerCase() === OLD_COMPROMISED_WALLET_ADDRESS.toLowerCase() || isAnvilDevelopmentAddress(derivedAddress)) {
             signerInitErrorCode = 'COMPROMISED_KEY_DETECTED';
-            signerInitError = 'COMPROMISED_KEY_DETECTED';
+            signerInitError = isAnvilDevelopmentAddress(derivedAddress)
+                ? `COMPROMISED_KEY_DETECTED (ANVIL_DEPLOYER_PROHIBITED: ${derivedAddress})`
+                : 'COMPROMISED_KEY_DETECTED';
             const safeSignerDiagnostic: SafeSignerDiagnostic = {
                 SIGNER_ENV_CONFIGURED: signerEnvConfigured,
                 SIGNER_OBJECT_INITIALIZED: signerObjectInitialized,
@@ -466,7 +896,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
                     executionMode,
                     signerStatus: 'CONFIGURED',
                     signerAddress: derivedAddress,
-                    expectedOperatorAddress: EXPECTED_OPERATOR_ADDRESS,
+                    expectedOperatorAddress,
                     addressMatch: false,
                     connectedChainId: 137,
                     nonce: 0,
@@ -480,11 +910,11 @@ export async function runControlledPolygonCrossChainExecution(options: {
             };
         }
     }
-    const userAddress = wallet ? wallet.address : EXPECTED_OPERATOR_ADDRESS;
+    const userAddress = wallet ? wallet.address : expectedOperatorAddress;
     validateRecipientAddress(userAddress, 137);
     const recipientAddress = options.expectedRecipientAddress || userAddress;
     validateRecipientAddress(recipientAddress, 42161);
-    const addressMatch = userAddress.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase();
+    const addressMatch = userAddress.toLowerCase() === expectedOperatorAddress.toLowerCase();
     if (wallet && !addressMatch) {
         signerInitErrorCode = 'SIGNER_ADDRESS_MISMATCH';
         signerInitError = 'SIGNER_ADDRESS_MISMATCH';
@@ -528,12 +958,12 @@ export async function runControlledPolygonCrossChainExecution(options: {
         log(`[Nonce Warning] ${err.message}`);
     }
     const recipientMatchesSigner = recipientAddress.toLowerCase() === userAddress.toLowerCase();
-    const recipientMatchesOperator = recipientAddress.toLowerCase() === EXPECTED_OPERATOR_ADDRESS.toLowerCase();
+    const recipientMatchesOperator = recipientAddress.toLowerCase() === expectedOperatorAddress.toLowerCase();
     const diagnostics: PolygonCrossChainDiagnostics = {
         executionMode,
         signerStatus: wallet ? 'CONFIGURED' : 'MISSING',
         signerAddress: userAddress,
-        expectedOperatorAddress: EXPECTED_OPERATOR_ADDRESS,
+        expectedOperatorAddress,
         addressMatch,
         connectedChainId: 137,
         nonce,
@@ -572,21 +1002,30 @@ export async function runControlledPolygonCrossChainExecution(options: {
     log('------------------------------\n');
     log(`[Balance] POL: ${formatEther(polBalance)} | USDC: ${formatUnits(usdcBalance, 6)}`);
     log(`[Funding Status] ${diagnostics.fundingStatus} (Required: ${formatEther(minRequiredPol)} POL)`);
-    if (wallet && !options.injectedWallet && !addressMatch) {
-        log(`[Signer Warning] Signer address ${userAddress} does not match expected operator address ${EXPECTED_OPERATOR_ADDRESS}`);
+    if (executionMode === 'LIVE_ONCHAIN' && !wallet && !options.skipSignerInit && (signerInitErrorCode === 'INVALID_PRIVATE_KEY_FORMAT' || signerInitErrorCode === 'COMPROMISED_KEY_DETECTED')) {
         return {
-            status: 'BLOCKED_SIGNER_ADDRESS_MISMATCH',
-            blockReason: `BLOCKED_SIGNER_MISMATCH: Derived address ${userAddress} does not match expected operator address ${EXPECTED_OPERATOR_ADDRESS}`,
+            status: 'BLOCKED_NO_FUNDED_KEY',
+            blockReason: signerInitError || 'INVALID_PRIVATE_KEY_FORMAT: Canonical unquoted 0x-prefixed 64-hex private key is strictly required.',
             executionMode,
             diagnostics,
             safeSignerDiagnostic
         };
     }
-    if (wallet && !options.injectedWallet && !recipientMatchesOperator) {
-        log(`[Recipient Warning] Recipient address ${recipientAddress} does not match expected operator address ${EXPECTED_OPERATOR_ADDRESS}`);
+    if (wallet && !isExplicitControlledTestFixture && !addressMatch) {
+        log(`[Signer Warning] Signer address ${userAddress} does not match expected operator address ${expectedOperatorAddress}`);
+        return {
+            status: 'BLOCKED_SIGNER_ADDRESS_MISMATCH',
+            blockReason: `BLOCKED_SIGNER_MISMATCH: Derived address ${userAddress} does not match expected operator address ${expectedOperatorAddress}`,
+            executionMode,
+            diagnostics,
+            safeSignerDiagnostic
+        };
+    }
+    if (wallet && !isExplicitControlledTestFixture && !recipientMatchesOperator) {
+        log(`[Recipient Warning] Recipient address ${recipientAddress} does not match expected operator address ${expectedOperatorAddress}`);
         return {
             status: 'BLOCKED_RECIPIENT_ADDRESS_MISMATCH',
-            blockReason: `Recipient address ${recipientAddress} does not match expected operator address ${EXPECTED_OPERATOR_ADDRESS}`,
+            blockReason: `Recipient address ${recipientAddress} does not match expected operator address ${expectedOperatorAddress}`,
             executionMode,
             diagnostics
         };
@@ -773,7 +1212,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
             preBroadcastGates
         };
     }
-    const liveConfirm = process.env.ELIS_MAINNET_CONFIRM || process.env.ELIS_MAINNET_CONFIRM || process.env.ELIS_LIVE_CONFIRM || process.env.ELIS_LIVE_CONFIRM;
+    const liveConfirm = envMap.ELIS_MAINNET_CONFIRM ?? process.env.ELIS_MAINNET_CONFIRM ?? envMap.ELIS_LIVE_CONFIRM ?? process.env.ELIS_LIVE_CONFIRM;
     const isSourceConfirmed = liveConfirm === MAINNET_CONFIRM_SOURCE_TOKEN;
     if (!isSourceConfirmed) {
         log(`[LIVE GATE] Blocked: Missing or invalid operator confirmation token (expected ELIS_MAINNET_CONFIRM=${MAINNET_CONFIRM_SOURCE_TOKEN})`);
@@ -785,6 +1224,29 @@ export async function runControlledPolygonCrossChainExecution(options: {
             preBroadcastGates
         };
     }
+    const broadcastResolution = await resolveIsolatedPolygonBroadcastContext({
+        wallet,
+        readProvider: provider,
+        polygonRpc,
+        env: envMap,
+        injectedProvider: options.injectedProvider,
+        injectedWallet: options.injectedWallet,
+        injectedBroadcastProvider: options.injectedBroadcastProvider,
+        expectedOperatorAddressOverride: options.expectedOperatorAddressOverride,
+        testOnlyAllowNonOperatorInjectedWallet: options.testOnlyAllowNonOperatorInjectedWallet
+    });
+    if (!broadcastResolution.ok) {
+        return {
+            status: broadcastResolution.status,
+            blockReason: broadcastResolution.blockReason,
+            executionMode,
+            diagnostics,
+            preBroadcastGates
+        };
+    }
+    const broadcastWallet: Wallet = broadcastResolution.broadcastWallet;
+    const activeBroadcastProvider: unknown = broadcastResolution.activeBroadcastProvider;
+    createdBroadcastProvider = broadcastResolution.createdBroadcastProvider;
     if (options.stopAtBroadcastGate || process.env.ELIS_STOP_AT_BROADCAST_GATE === 'true' || false) {
         log('[LIVE GATE] PRE_BROADCAST_GATE_REACHED: All pre-flight, balance, quote, and signer checks PASSED. Halting before signing/broadcast.');
         preBroadcastGates['FINAL_BROADCAST_GATE'] = 'PRE_BROADCAST_GATE_REACHED';
@@ -865,7 +1327,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
             if (options.simulateBroadcastUncertainty) {
                 throw new Error('ETIMEDOUT: Connection timeout during transaction broadcast');
             }
-            sourceTx = await wallet.sendTransaction({
+            sourceTx = await broadcastWallet.sendTransaction({
                 to: POLYGON_CROSSCHAIN_CONFIG.elisV3Router,
                 data: swapTxData,
                 value: amountInWei,
@@ -1002,9 +1464,14 @@ export async function runControlledPolygonCrossChainExecution(options: {
         }
         let approvalTxHash: string | null = null;
         if (currentAllowance < actualMinedUsdcRaw) {
-            log(`[APPROVAL] Approving exact ${formatUnits(actualMinedUsdcRaw, 6)} USDC to Across SpokePool...`);
+            assertIsolatedBroadcastWalletBinding({
+                wallet: broadcastWallet,
+                readProvider: provider,
+                broadcastProvider: activeBroadcastProvider
+            });
+            log(`[APPROVAL] Approving exact ${formatUnits(actualMinedUsdcRaw, 6)} USDC to Across SpokePool via isolated broadcast wallet...`);
             try {
-                const approveTx = await (usdcContract.connect(wallet) as any).approve(POLYGON_CROSSCHAIN_CONFIG.acrossPolygonSpokePool, actualMinedUsdcRaw);
+                const approveTx = await (usdcContract.connect(broadcastWallet) as any).approve(POLYGON_CROSSCHAIN_CONFIG.acrossPolygonSpokePool, actualMinedUsdcRaw);
                 approvalTxHash = approveTx.hash;
                 await approveTx.wait(1);
                 log(`[APPROVAL] Approved! TxHash: ${approvalTxHash}`);
@@ -1060,7 +1527,7 @@ export async function runControlledPolygonCrossChainExecution(options: {
         log(`[BRIDGE DEPOSIT] Broadcasting Across depositV3 transaction...`);
         let bridgeTx: any;
         try {
-            bridgeTx = await wallet.sendTransaction({
+            bridgeTx = await broadcastWallet.sendTransaction({
                 to: POLYGON_CROSSCHAIN_CONFIG.acrossPolygonSpokePool,
                 data: freshBridgeQuote.calldata,
                 value: 0n,
@@ -1284,6 +1751,20 @@ export async function runControlledPolygonCrossChainExecution(options: {
             diagnostics,
             safeSignerDiagnostic
         };
+    }
+    }
+    finally {
+        const destroyedHandles = new Set<object>();
+        const destroyOwnedOnce = async (p: { destroy?: () => void | Promise<void> } | null | undefined) => {
+            if (!p || destroyedHandles.has(p)) {
+                return;
+            }
+            destroyedHandles.add(p);
+            await safeDestroyProvider(p);
+        };
+        await destroyOwnedOnce(createdBroadcastProvider);
+        await destroyOwnedOnce(ownedReadProvider);
+        await destroyOwnedOnce(ownedArbitrumProvider);
     }
 }
 if (require.main === module) {

@@ -324,7 +324,8 @@ test('ELIS SWAP — Polygon & Sovereign Execution Root-Cause Repair Suite', asyn
         const result = await adapter.executeSwap({
             quote,
             userAddress: '0x1234567890abcdef1234567890abcdef12345678',
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(result.isSuccess, true);
         assert.equal(result.txHash, '0xabcde12345');

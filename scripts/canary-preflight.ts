@@ -1,11 +1,11 @@
 import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, Wallet, getAddress } from 'ethers';
-import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
+import { defaultDexCanaryExecutionEngine, validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
 import { defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
 import { defaultAuthoritativeDexRegistry } from '@elis/routing';
 import { defaultAuthoritativeTokenRegistry } from '@elis/tokens';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
-import { resolveSecureSignerKey } from './secure-runtime-loader';
+import { EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
 const PROVIDER_OPERATION_TIMEOUT_MS = 60000;
 const processTimer = setTimeout(() => {
@@ -133,8 +133,20 @@ async function main() {
     console.log('[STAGE 2] Authoritative Execution Wallet & Signer Verification...');
     const authorizedWallet = EXPECTED_OPERATOR_ADDRESS;
     console.log(`  -> Expected Execution Wallet: ${authorizedWallet}`);
-    const { rawKey, runtimeSource } = resolveSecureSignerKey();
-    const normalizedKey = normalizePrivateKey(rawKey);
+    const { rawKey, runtimeSource } = resolveScopedSignerKey('MAINNET', process.cwd());
+    let normalizedKey: string | null = null;
+    if (rawKey) {
+        try {
+            normalizedKey = validateAndNormalizeScopedPrivateKey(rawKey, {
+                scope: 'MAINNET',
+                context: 'canary-preflight'
+            }).normalizedKey;
+        }
+        catch {
+            console.error('[FAIL-CLOSED] Invalid private key format in environment');
+            process.exit(1);
+        }
+    }
     let signerMatches = true;
     let signerAddress = authorizedWallet;
     let injectedSigner: Wallet | null = null;

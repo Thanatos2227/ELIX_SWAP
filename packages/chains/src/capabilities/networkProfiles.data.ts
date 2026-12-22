@@ -834,7 +834,8 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         onboardingState: 'UNIT_TESTED',
         overallCapabilityLevel: 'EXECUTION_AVAILABLE',
         finality: { model: 'CONFIRMATION_BASED', reorgSafetyBlocks: 12, instantFinality: false, typicalBlockTimeSec: 12, safeFinalityTimeSec: 144 },
-        gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 140000, typicalBridgeGasUnits: 180000 }
+        gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 140000, typicalBridgeGasUnits: 180000 },
+        supportedTokenStandards: ['ERC-20']
     }),
     arbitrum_sepolia: createProfile({
         networkId: 'arbitrum_sepolia',
@@ -848,7 +849,8 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         onboardingState: 'UNIT_TESTED',
         overallCapabilityLevel: 'EXECUTION_AVAILABLE',
         finality: { model: 'OPTIMISTIC', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 0.25, safeFinalityTimeSec: 5 },
-        gas: { modelType: 'EVM_ARBITRUM_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 130000, typicalBridgeGasUnits: 180000 }
+        gas: { modelType: 'EVM_ARBITRUM_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 130000, typicalBridgeGasUnits: 180000 },
+        supportedTokenStandards: ['ERC-20']
     }),
     base_sepolia: createProfile({
         networkId: 'base_sepolia',
@@ -862,7 +864,8 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         onboardingState: 'UNIT_TESTED',
         overallCapabilityLevel: 'EXECUTION_AVAILABLE',
         finality: { model: 'OPTIMISTIC', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 40 },
-        gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 120000, typicalBridgeGasUnits: 180000 }
+        gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 120000, typicalBridgeGasUnits: 180000 },
+        supportedTokenStandards: ['ERC-20']
     }),
     optimism_sepolia: createProfile({
         networkId: 'optimism_sepolia',
@@ -876,7 +879,8 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         onboardingState: 'UNIT_TESTED',
         overallCapabilityLevel: 'EXECUTION_AVAILABLE',
         finality: { model: 'OPTIMISTIC', reorgSafetyBlocks: 20, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 40 },
-        gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 125000, typicalBridgeGasUnits: 180000 }
+        gas: { modelType: 'EVM_OP_STACK_L2', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 125000, typicalBridgeGasUnits: 180000 },
+        supportedTokenStandards: ['ERC-20']
     }),
     polygon_amoy: createProfile({
         networkId: 'polygon_amoy',
@@ -888,8 +892,12 @@ export const ELIS_NETWORK_PROFILES: Record<string, NetworkCapabilityProfile> = {
         operationalClassification: 'TESTNET_ONLY',
         nativeAsset: { symbol: 'POL', name: 'Polygon Ecosystem Token', decimals: 18, address: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE' },
         onboardingState: 'UNIT_TESTED',
-        overallCapabilityLevel: 'EXECUTION_AVAILABLE',
-        finality: { model: 'CONFIRMATION_BASED', reorgSafetyBlocks: 64, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 128 },
-        gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 150000, typicalBridgeGasUnits: 180000 }
+        overallCapabilityLevel: 'CONFIGURED',
+        sameChainSwapCapability: 'UNSUPPORTED',
+        crossChainSourceCapability: 'UNSUPPORTED',
+        crossChainDestCapability: 'UNSUPPORTED',
+        finality: { model: 'CONFIRMATION_BASED', reorgSafetyBlocks: 128, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 256 },
+        gas: { modelType: 'EVM_EIP1559', supportsEIP1559: true, baseFeeUnit: 'Gwei', typicalSwapGasUnits: 150000, typicalBridgeGasUnits: 180000 },
+        supportedTokenStandards: ['ERC-20']
     })
 };

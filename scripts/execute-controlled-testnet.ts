@@ -1,8 +1,25 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { JsonRpcProvider, FetchRequest, Network, Wallet, Contract, Interface, formatEther, formatUnits } from 'ethers';
-import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress } from '@elis/contracts';
+import { defaultChainRegistry, enforceCuratedTestnetExecutionPolicy, type OnChainManifestEvidenceInput } from '@elis/chains';
+import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress, validateTestnetDeploymentManifest, isManifestReadyForExecution, TestnetDeploymentManifest } from '@elis/contracts';
 import { defaultAcrossProvider } from '@elis/routing';
-import { SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '@elis/execution';
+import {
+    SQLiteCrossChainStateRepository,
+    CrossChainRecoveryEngine,
+    verifyDestinationSettlement,
+    ISecureSignerProvider,
+    SignerExecutionMode,
+    SignerProvenanceAuditRecord,
+    resolveControlledSignerAuthority,
+    validateKmsSignerIdentity,
+    ControlledKmsEthersSigner,
+    ControlledKmsEthersSignerConfig,
+    ResolvedControlledSignerAuthority,
+    Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI,
+    validateAuthoritativeTimestampMs,
+    validateQ5ReserveAndWalletFloor
+} from '@elis/execution';
 import { QuoteRequest } from '@elis/types';
 
 export interface ManagedRpcProvider {
@@ -26,6 +43,46 @@ export interface ControlledTestnetExecutionOptions {
     providerFactory?: RpcProviderFactory;
     rpcTimeoutMs?: number;
     quoteProvider?: Pick<typeof defaultAcrossProvider, 'getQuote' | 'buildExecution' | 'getStatus'>;
+    sourceManifest?: TestnetDeploymentManifest;
+    destManifest?: TestnetDeploymentManifest;
+    sourceOnChainEvidence?: OnChainManifestEvidenceInput;
+    destOnChainEvidence?: OnChainManifestEvidenceInput;
+    sourceCompanionCircuitBreaker?: unknown;
+    sourceCompanionOnChainEvidence?: unknown;
+    destCompanionCircuitBreaker?: unknown;
+    destCompanionOnChainEvidence?: unknown;
+    bootstrapHandoff?: unknown;
+    onChainHandoffEvidence?: unknown;
+    operatorIds?: {
+        sourcePrimary?: string;
+        sourceSecondary?: string;
+        sourceBroadcast?: string;
+        destPrimary?: string;
+        destSecondary?: string;
+        destBroadcast?: string;
+    };
+    approvedOperators?: string[];
+    env?: Record<string, string | undefined>;
+    kmsSigner?: ISecureSignerProvider;
+    signerMode?: SignerExecutionMode;
+    operatorConfirmationToken?: string;
+    operatorConfirmationTokenProvider?: ControlledKmsEthersSignerConfig['operatorConfirmationTokenProvider'];
+    quoteTimestampMs?: number;
+    simulationTimestampMs?: number;
+    kmsAuditTrail?: SignerProvenanceAuditRecord[];
+}
+
+function loadCheckedInTestnetManifest(chainId: number): TestnetDeploymentManifest | null {
+    try {
+        const filePath = path.resolve(process.cwd(), 'deployments', 'testnets', `${chainId}.manifest.json`);
+        if (!fs.existsSync(filePath)) {
+            return null;
+        }
+        return JSON.parse(fs.readFileSync(filePath, 'utf8')) as TestnetDeploymentManifest;
+    }
+    catch {
+        return null;
+    }
 }
 
 const DEFAULT_RPC_TIMEOUT_MS = 5000;
@@ -112,20 +169,36 @@ export interface ControlledExecutionResult {
 export async function getExecutionEnvironmentDiagnostics(options?: {
     providerFactory?: RpcProviderFactory;
     rpcTimeoutMs?: number;
+    env?: Record<string, string | undefined>;
+    kmsSigner?: ISecureSignerProvider;
+    signerMode?: SignerExecutionMode;
 }): Promise<EnvironmentDiagnostics> {
-    const isE2eEnabled = process.env.E2E_TESTNET === '1';
-    const rawKey = process.env.TESTNET_PRIVATE_KEY;
-    const hasKey = !!(rawKey && rawKey.trim() !== '');
+    const activeEnv = options?.env ? { ...process.env, ...options.env } : process.env;
+    const isE2eEnabled = activeEnv.E2E_TESTNET === '1';
+    const rawKey = activeEnv.TESTNET_PRIVATE_KEY;
+    let authority: ResolvedControlledSignerAuthority;
+    try {
+        authority = resolveControlledSignerAuthority({
+            env: activeEnv,
+            signerMode: options?.signerMode,
+            kmsSigner: options?.kmsSigner,
+            rawScopedKey: rawKey
+        });
+    }
+    catch {
+        authority = { mode: 'NONE_CONFIGURED', fallbackSuppressed: true };
+    }
+    const hasSigner = authority.mode !== 'NONE_CONFIGURED';
     const diagnostics: EnvironmentDiagnostics = {
         e2eTestnetFlag: isE2eEnabled ? 'ENABLED' : 'DISABLED',
-        signerStatus: hasKey ? 'CONFIGURED' : 'MISSING',
+        signerStatus: hasSigner ? 'CONFIGURED' : 'MISSING',
         fundingStatus: 'UNCONFIGURED',
         requiredUsdc: '0.1 USDC (100000 raw)',
-        estimatedRequiredEth: '0.005 ETH',
+        estimatedRequiredEth: '0.22 ETH (Q5 approved wallet floor)',
         approvalStatus: 'UNCONFIGURED',
         evidenceCategory: 'READ_ONLY_LIVE'
     };
-    if (!hasKey) {
+    if (authority.mode === 'NONE_CONFIGURED') {
         return diagnostics;
     }
     const timeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
@@ -141,8 +214,9 @@ export async function getExecutionEnvironmentDiagnostics(options?: {
             chainKey: 'sepolia',
             timeoutMs
         });
-        const wallet = new Wallet(rawKey.trim(), srcProvider as any);
-        const signerAddress = wallet.address;
+        const signerAddress = authority.mode === 'KMS'
+            ? await validateKmsSignerIdentity(authority.kmsSigner, { scope: 'TESTNET' })
+            : new Wallet(authority.rawKey, srcProvider as any).address;
         diagnostics.signerAddress = signerAddress;
         const srcUsdcAddress = validateTokenAddress('0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', 'sepolia');
         const srcSpokePool = validateExecutionTarget(getAcrossSpokePool(srcChainId), 'sepolia');
@@ -159,7 +233,7 @@ export async function getExecutionEnvironmentDiagnostics(options?: {
         diagnostics.sepoliaEthBalance = `${formatEther(ethBalWei)} ETH`;
         diagnostics.sepoliaUsdcBalance = `${formatUnits(usdcBalRaw, 6)} USDC`;
         diagnostics.acrossAllowance = `${currentAllowance.toString()} raw (${formatUnits(currentAllowance, 6)} USDC)`;
-        const hasSufficientEth = ethBalWei >= 5000000000000000n;
+        const hasSufficientEth = ethBalWei >= Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI;
         const hasSufficientUsdc = usdcBalRaw >= 100000n;
         diagnostics.fundingStatus = (hasSufficientEth && hasSufficientUsdc) ? 'SUFFICIENT' : 'INSUFFICIENT';
         diagnostics.approvalStatus = currentAllowance >= 100000n ? 'NOT_REQUIRED' : 'REQUIRED';
@@ -175,6 +249,18 @@ export async function getExecutionEnvironmentDiagnostics(options?: {
 export async function runControlledTestnetExecution(
     options?: ControlledTestnetExecutionOptions
 ): Promise<ControlledExecutionResult> {
+    if (options?.quoteTimestampMs !== undefined) {
+        validateAuthoritativeTimestampMs(options.quoteTimestampMs, 'options.quoteTimestampMs');
+    }
+    if (options?.simulationTimestampMs !== undefined) {
+        validateAuthoritativeTimestampMs(
+            options.simulationTimestampMs,
+            'options.simulationTimestampMs',
+            options?.quoteTimestampMs !== undefined
+                ? { notBeforeMs: options.quoteTimestampMs, notBeforeLabel: 'options.quoteTimestampMs' }
+                : undefined
+        );
+    }
     console.log('======================================================================');
     console.log('ELIS — PHASE 0 / TASK 7: CONTROLLED TESTNET DIRECT CROSS-CHAIN EXECUTION');
     console.log('======================================================================\n');
@@ -198,9 +284,13 @@ export async function runControlledTestnetExecution(
             automatedTest: { TEST_SUITE_STATUS: 'BLOCKED' }
         }
     });
+    const activeEnv = options?.env ? { ...process.env, ...options.env } : process.env;
     const diagnostics = await getExecutionEnvironmentDiagnostics({
         providerFactory: options?.providerFactory,
-        rpcTimeoutMs: options?.rpcTimeoutMs
+        rpcTimeoutMs: options?.rpcTimeoutMs,
+        env: activeEnv,
+        kmsSigner: options?.kmsSigner,
+        signerMode: options?.signerMode
     });
     gates['E2E_TESTNET_FLAG'] = diagnostics.e2eTestnetFlag;
     gates['SIGNER_STATUS'] = diagnostics.signerStatus;
@@ -216,13 +306,45 @@ export async function runControlledTestnetExecution(
     const dstChainId = destChain.chainId;
     gates['SOURCE_CHAIN_ID'] = `${srcChainId} (Sepolia)`;
     gates['DESTINATION_CHAIN_ID'] = `${dstChainId} (Arbitrum Sepolia)`;
+    const srcReadPolicy = enforceCuratedTestnetExecutionPolicy({
+        networkId: 'sepolia',
+        expectedChainId: srcChainId,
+        executionMode: 'READ_ONLY',
+        env: options?.env,
+        operatorIds: {
+            primaryRead: options?.operatorIds?.sourcePrimary,
+            secondaryRead: options?.operatorIds?.sourceSecondary,
+            broadcast: options?.operatorIds?.sourceBroadcast
+        },
+        approvedOperators: options?.approvedOperators
+    });
+    const dstReadPolicy = enforceCuratedTestnetExecutionPolicy({
+        networkId: 'arbitrum_sepolia',
+        expectedChainId: dstChainId,
+        executionMode: 'READ_ONLY',
+        env: options?.env,
+        operatorIds: {
+            primaryRead: options?.operatorIds?.destPrimary,
+            secondaryRead: options?.operatorIds?.destSecondary,
+            broadcast: options?.operatorIds?.destBroadcast
+        },
+        approvedOperators: options?.approvedOperators
+    });
+    if (!srcReadPolicy.allowed || !dstReadPolicy.allowed) {
+        gates['CURATED_NETWORK_POLICY'] = 'FAILED';
+        return buildBlockedResult(
+            `Curated testnet identity policy blocked execution: ${[...srcReadPolicy.violations, ...dstReadPolicy.violations].map((v) => v.message).join('; ')}`
+        );
+    }
+    gates['CURATED_NETWORK_POLICY'] = 'PASSED (Read-Only Inventory Verified)';
     const rpcTimeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
     const providerFactory = options?.providerFactory || createManagedJsonRpcProvider;
     const quoteProvider = options?.quoteProvider || defaultAcrossProvider;
-    const srcRpcUrl = defaultChainRegistry.getHealthyRPC('sepolia');
-    const dstRpcUrl = defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
+    const srcRpcUrl = srcReadPolicy.readOnlyUrls[0] || defaultChainRegistry.getHealthyRPC('sepolia');
+    const dstRpcUrl = dstReadPolicy.readOnlyUrls[0] || defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
     let srcProvider: ManagedRpcProvider | null = null;
     let dstProvider: ManagedRpcProvider | null = null;
+    let broadcastProvider: ManagedRpcProvider | null = null;
     try {
         try {
             srcProvider = providerFactory({
@@ -324,9 +446,16 @@ export async function runControlledTestnetExecution(
             slippageTolerancePercent: 0.5
         };
         let freshQuote: any = null;
+        let quoteObservedAtMs: number | undefined = options?.quoteTimestampMs !== undefined
+            ? validateAuthoritativeTimestampMs(options.quoteTimestampMs, 'options.quoteTimestampMs')
+            : undefined;
         try {
             freshQuote = await quoteProvider.getQuote(quoteReq);
             if (freshQuote && freshQuote.isExecutable) {
+                quoteObservedAtMs = validateAuthoritativeTimestampMs(
+                    options?.quoteTimestampMs ?? Date.now(),
+                    'bridgeQuoteTimestampMs'
+                );
                 gates['LIVE_QUOTE'] = 'Fresh Live Quote Generated (testnet.across.to)';
                 gates['QUOTED_OUTPUT_RAW'] = freshQuote.destinationAmountRaw;
                 gates['MIN_OUTPUT_RAW'] = freshQuote.minDestinationAmountRaw;
@@ -340,9 +469,27 @@ export async function runControlledTestnetExecution(
         catch (qErr: any) {
             gates['LIVE_QUOTE'] = `Failed: ${qErr?.message || qErr}`;
         }
-        const rawKey = process.env.TESTNET_PRIVATE_KEY;
-        const isE2eEnabled = process.env.E2E_TESTNET === '1';
-        if (!rawKey || rawKey.trim() === '' || !isE2eEnabled) {
+        const isE2eEnabled = activeEnv.E2E_TESTNET === '1';
+        let signerAuthority: ResolvedControlledSignerAuthority;
+        try {
+            signerAuthority = resolveControlledSignerAuthority({
+                env: activeEnv,
+                signerMode: options?.signerMode,
+                kmsSigner: options?.kmsSigner,
+                rawScopedKey: activeEnv.TESTNET_PRIVATE_KEY,
+                scope: 'TESTNET'
+            });
+            if (signerAuthority.mode === 'KMS') {
+                await validateKmsSignerIdentity(signerAuthority.kmsSigner, { scope: 'TESTNET' });
+            }
+        }
+        catch (signerAuthErr: any) {
+            const msg = signerAuthErr?.message || String(signerAuthErr);
+            gates['SIGNER_STATUS'] = `FAIL_CLOSED (${msg})`;
+            gates['BROADCAST_STATUS'] = 'BLOCKED_PRE_BROADCAST_VALIDATION';
+            return buildBlockedResult(msg);
+        }
+        if (signerAuthority.mode === 'NONE_CONFIGURED' || !isE2eEnabled) {
             gates['SIGNER_STATUS'] = 'FAIL_CLOSED (No funded TESTNET_PRIVATE_KEY configured in environment)';
             gates['PRE_FLIGHT_SIMULATION'] = 'SKIPPED_UNFUNDED';
             gates['BROADCAST_STATUS'] = 'BLOCKED_NO_FUNDED_KEY';
@@ -379,8 +526,118 @@ export async function runControlledTestnetExecution(
             gates['LIVE_QUOTE'] = `Failed: ${freshQuote?.unexecutableReason || 'Quote unavailable'}`;
             return buildBlockedResult(`Fresh Across testnet API quote generation failed: ${freshQuote?.unexecutableReason || 'QUOTE_UNAVAILABLE'}`);
         }
-        const wallet = new Wallet(rawKey.trim(), srcProvider as any);
-        const signerAddress = wallet.address;
+        const sourceManifest = options?.sourceManifest ?? loadCheckedInTestnetManifest(srcChainId);
+        const destManifest = options?.destManifest ?? loadCheckedInTestnetManifest(dstChainId);
+        const resolvedDeployerAddr = signerAuthority.mode === 'KMS'
+            ? await validateKmsSignerIdentity(signerAuthority.kmsSigner, { scope: 'TESTNET' })
+            : new Wallet(signerAuthority.rawKey).address;
+        const srcLivePolicy = enforceCuratedTestnetExecutionPolicy({
+            networkId: 'sepolia',
+            expectedChainId: srcChainId,
+            executionMode: 'LIVE_TESTNET',
+            env: options?.env,
+            manifest: sourceManifest,
+            companionCircuitBreaker: options?.sourceCompanionCircuitBreaker,
+            companionOnChainEvidence: options?.sourceCompanionOnChainEvidence,
+            deployerAddress: resolvedDeployerAddr,
+            bootstrapHandoff: options?.bootstrapHandoff,
+            onChainHandoffEvidence: options?.onChainHandoffEvidence,
+            requireIndependentOnChainVerification: true,
+            onChainEvidence: options?.sourceOnChainEvidence,
+            operatorIds: {
+                primaryRead: options?.operatorIds?.sourcePrimary,
+                secondaryRead: options?.operatorIds?.sourceSecondary,
+                broadcast: options?.operatorIds?.sourceBroadcast
+            },
+            approvedOperators: options?.approvedOperators,
+            manifestValidator: {
+                validateTestnetDeploymentManifest,
+                isManifestReadyForExecution
+            }
+        });
+        const dstLivePolicy = enforceCuratedTestnetExecutionPolicy({
+            networkId: 'arbitrum_sepolia',
+            expectedChainId: dstChainId,
+            executionMode: 'LIVE_TESTNET',
+            env: options?.env,
+            manifest: destManifest,
+            companionCircuitBreaker: options?.destCompanionCircuitBreaker,
+            companionOnChainEvidence: options?.destCompanionOnChainEvidence,
+            deployerAddress: resolvedDeployerAddr,
+            bootstrapHandoff: options?.bootstrapHandoff,
+            onChainHandoffEvidence: options?.onChainHandoffEvidence,
+            requireIndependentOnChainVerification: true,
+            onChainEvidence: options?.destOnChainEvidence,
+            operatorIds: {
+                primaryRead: options?.operatorIds?.destPrimary,
+                secondaryRead: options?.operatorIds?.destSecondary,
+                broadcast: options?.operatorIds?.destBroadcast
+            },
+            approvedOperators: options?.approvedOperators,
+            manifestValidator: {
+                validateTestnetDeploymentManifest,
+                isManifestReadyForExecution
+            }
+        });
+        if (!srcLivePolicy.allowed || !dstLivePolicy.allowed || !srcLivePolicy.broadcastEligible || !dstLivePolicy.broadcastEligible || srcLivePolicy.broadcastUrls.length === 0) {
+            gates['BROADCAST_ISOLATION'] = 'FAILED: Isolated broadcast & quorum policy not satisfied';
+            gates['MANIFEST_READINESS'] = srcLivePolicy.manifestReady && dstLivePolicy.manifestReady ? 'PASSED' : 'FAILED';
+            gates['BROADCAST_STATUS'] = 'BLOCKED_PRE_BROADCAST_VALIDATION';
+            return buildBlockedResult(
+                `Isolated broadcast policy blocked live execution: ${[...srcLivePolicy.violations, ...dstLivePolicy.violations].map((v) => `[${v.code}] ${v.message}`).join('; ')}`
+            );
+        }
+        gates['BROADCAST_ISOLATION'] = 'PASSED (Isolated Broadcast RPC Verified)';
+        gates['MANIFEST_READINESS'] = 'PASSED';
+        broadcastProvider = providerFactory({
+            rpcUrl: srcLivePolicy.broadcastUrls[0],
+            chainId: srcChainId,
+            chainKey: 'sepolia_broadcast',
+            timeoutMs: rpcTimeoutMs
+        });
+        const buildControlledSigner = (
+            simTimestampMs: number,
+            quoteBinding?: {
+                readonly quoteTimestampMs?: number;
+                readonly quotedAmountOutRaw?: bigint;
+                readonly expectedMinimumAmountOutRaw?: bigint;
+            }
+        ) => {
+            const validatedQuoteTimestampMs = validateAuthoritativeTimestampMs(
+                quoteBinding?.quoteTimestampMs ?? quoteObservedAtMs,
+                'bridgeQuoteTimestampMs'
+            );
+            const validatedSimTimestampMs = validateAuthoritativeTimestampMs(
+                options?.simulationTimestampMs ?? simTimestampMs,
+                'simulationTimestampMs',
+                {
+                    notBeforeMs: validatedQuoteTimestampMs,
+                    notBeforeLabel: 'bridgeQuoteTimestampMs'
+                }
+            );
+            return signerAuthority.mode === 'KMS'
+                ? new ControlledKmsEthersSigner({
+                    kmsSigner: signerAuthority.kmsSigner,
+                    provider: broadcastProvider as any,
+                    readProvider: srcProvider,
+                    expectedChainId: srcChainId,
+                    scope: 'TESTNET',
+                    operatorConfirmationToken: options?.operatorConfirmationToken,
+                    operatorConfirmationTokenProvider: options?.operatorConfirmationTokenProvider,
+                    quoteTimestampMs: validatedQuoteTimestampMs,
+                    simulationTimestampMs: validatedSimTimestampMs,
+                    quotedAmountOutRaw: quoteBinding?.quotedAmountOutRaw,
+                    expectedMinimumAmountOutRaw: quoteBinding?.expectedMinimumAmountOutRaw,
+                    auditTrail: options?.kmsAuditTrail
+                })
+                : new Wallet(signerAuthority.rawKey, broadcastProvider as any);
+        };
+        gates['SIGNER_AUTHORITY_MODE'] = signerAuthority.mode === 'KMS'
+            ? `KMS (${signerAuthority.providerType}:${signerAuthority.keyId})`
+            : 'SCOPED_KEY';
+        const signerAddress = signerAuthority.mode === 'KMS'
+            ? await signerAuthority.kmsSigner.getAddress()
+            : new Wallet(signerAuthority.rawKey, broadcastProvider as any).address;
         gates['SIGNER_ADDRESS'] = signerAddress;
         const [nativeBalWei, usdcBalRaw] = await withRpcTimeout(
             Promise.all([
@@ -394,20 +651,44 @@ export async function runControlledTestnetExecution(
         const usdcBalFormatted = formatUnits(usdcBalRaw, 6);
         gates['SIGNER_SEPOLIA_ETH'] = `${nativeBalEth} ETH`;
         gates['SIGNER_SEPOLIA_USDC'] = `${usdcBalFormatted} USDC`;
-        if (nativeBalWei < 5000000000000000n) {
-            gates['BALANCE_CHECK'] = 'FAILED: Insufficient Sepolia ETH for gas';
-            return buildBlockedResult(`Signer ${signerAddress} has insufficient Sepolia ETH (${nativeBalEth} ETH < 0.005 ETH required)`);
+        if (nativeBalWei < Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI) {
+            gates['BALANCE_CHECK'] = 'FAILED: Insufficient Sepolia ETH for Q5 operational reserve and 0.22 ETH floor';
+            return buildBlockedResult(`Signer ${signerAddress} has insufficient Sepolia ETH (${nativeBalEth} ETH < 0.22 ETH approved Q5 floor required)`);
         }
         if (usdcBalRaw < BigInt(amountInRaw)) {
             gates['BALANCE_CHECK'] = `FAILED: Insufficient Sepolia USDC (${usdcBalFormatted} < 0.1 USDC)`;
             return buildBlockedResult(`Signer ${signerAddress} has insufficient Sepolia USDC (${usdcBalFormatted} USDC < 0.1 USDC required)`);
         }
         gates['BALANCE_CHECK'] = 'PASSED (Sufficient ETH & USDC)';
-        const usdcContractWithSigner = new Contract(srcUsdcAddress, ERC20_ABI, wallet);
-        const currentAllowance: bigint = await usdcContractWithSigner.allowance(signerAddress, srcSpokePool);
+        const usdcContractRead = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider as any);
+        const currentAllowance: bigint = await withRpcTimeout(
+            usdcContractRead.allowance(signerAddress, srcSpokePool),
+            rpcTimeoutMs,
+            'Sepolia USDC allowance check'
+        );
         if (currentAllowance < BigInt(amountInRaw)) {
+            console.log(`[ControlledRunner] Allowance insufficient (${currentAllowance} < ${amountInRaw}). Running static approval simulation...`);
+            const approveSim = await withRpcTimeout(
+                usdcContractRead.approve.staticCall(srcSpokePool, BigInt(amountInRaw), { from: signerAddress }),
+                rpcTimeoutMs,
+                'Sepolia USDC approval staticCall'
+            );
+            if (!approveSim) {
+                gates['APPROVAL_STATUS'] = 'FAILED_PREFLIGHT_SIMULATION';
+                return buildBlockedResult('Token approval static simulation returned false');
+            }
+            const approvalSimObservedAtMs = validateAuthoritativeTimestampMs(
+                options?.simulationTimestampMs ?? Date.now(),
+                'approvalSimulationTimestampMs',
+                {
+                    notBeforeMs: quoteObservedAtMs,
+                    notBeforeLabel: 'bridgeQuoteTimestampMs'
+                }
+            );
+            const approvalSigner = buildControlledSigner(approvalSimObservedAtMs);
+            const usdcContractWithApprovalSigner = new Contract(srcUsdcAddress, ERC20_ABI, approvalSigner);
             console.log(`[ControlledRunner] Allowance insufficient (${currentAllowance} < ${amountInRaw}). Dispatching exact bounded approval...`);
-            const approveTx = await usdcContractWithSigner.approve(srcSpokePool, BigInt(amountInRaw));
+            const approveTx = await usdcContractWithApprovalSigner.approve(srcSpokePool, BigInt(amountInRaw));
             const approveReceipt = await approveTx.wait(1);
             if (!approveReceipt || approveReceipt.status === 0) {
                 return {
@@ -450,6 +731,12 @@ export async function runControlledTestnetExecution(
             gates['CALLDATA_VALIDATION'] = `FAILED: ${decodeErr?.message || decodeErr}`;
             return buildBlockedResult(`Calldata decoding failed: ${decodeErr?.message || decodeErr}`);
         }
+        let bridgeSimObservedAtMs: number | undefined = options?.simulationTimestampMs !== undefined
+            ? validateAuthoritativeTimestampMs(options.simulationTimestampMs, 'options.simulationTimestampMs', {
+                notBeforeMs: quoteObservedAtMs,
+                notBeforeLabel: 'bridgeQuoteTimestampMs'
+            })
+            : undefined;
         try {
             await withRpcTimeout(
                 srcProvider.call({
@@ -461,6 +748,14 @@ export async function runControlledTestnetExecution(
                 rpcTimeoutMs,
                 'Sepolia preflight eth_call'
             );
+            bridgeSimObservedAtMs = validateAuthoritativeTimestampMs(
+                options?.simulationTimestampMs ?? Date.now(),
+                'bridgeSimulationTimestampMs',
+                {
+                    notBeforeMs: quoteObservedAtMs,
+                    notBeforeLabel: 'bridgeQuoteTimestampMs'
+                }
+            );
             gates['PRE_FLIGHT_SIMULATION'] = 'PASSED (eth_call succeeded)';
         }
         catch (simErr: any) {
@@ -469,11 +764,19 @@ export async function runControlledTestnetExecution(
         }
         let gasEstimate: bigint;
         try {
-            gasEstimate = await wallet.estimateGas({
-                to: execPayload.to,
-                data: execPayload.data,
-                value: execPayload.value || 0n
-            });
+            const estimateGasProvider = typeof (srcProvider as any)?.estimateGas === 'function'
+                ? (srcProvider as any)
+                : (broadcastProvider as any);
+            gasEstimate = await withRpcTimeout(
+                estimateGasProvider.estimateGas({
+                    from: signerAddress,
+                    to: execPayload.to,
+                    data: execPayload.data,
+                    value: execPayload.value || 0n
+                }),
+                rpcTimeoutMs,
+                'Sepolia bridge gas estimation'
+            );
             gates['GAS_ESTIMATION'] = `${gasEstimate.toString()} units`;
         }
         catch (gasErr: any) {
@@ -504,13 +807,60 @@ export async function runControlledTestnetExecution(
         console.log('READY TO SIGN AND BROADCAST ONE TRANSACTION');
         console.log('============================================================\n');
         const finalGasLimit = (gasEstimate * 120n) / 100n;
+        const broadcastFeeData = typeof (broadcastProvider as any).getFeeData === 'function'
+            ? await (broadcastProvider as any).getFeeData()
+            : null;
+        if (!broadcastFeeData?.maxFeePerGas || broadcastFeeData.maxFeePerGas <= 0n || broadcastFeeData.maxPriorityFeePerGas == null || broadcastFeeData.maxPriorityFeePerGas < 0n) {
+            return buildBlockedResult('Broadcast provider failed to supply authoritative EIP-1559 fee parameters (maxFeePerGas / maxPriorityFeePerGas)');
+        }
+        validateQ5ReserveAndWalletFloor({
+            nativeBalanceWei: nativeBalWei,
+            nativePrincipalWei: typeof execPayload.value === 'bigint' ? execPayload.value : BigInt(execPayload.value || 0),
+            gasLimit: finalGasLimit,
+            maxFeePerGas: broadcastFeeData.maxFeePerGas
+        });
+        const rawQuotedOutStr = String(freshQuote?.destinationAmountRaw ?? '').trim();
+        const rawMinOutStr = String(freshQuote?.minDestinationAmountRaw ?? '').trim();
+        if (!/^[0-9]+$/.test(rawQuotedOutStr) || !/^[0-9]+$/.test(rawMinOutStr)) {
+            return buildBlockedResult('Bridge quote output metadata (destinationAmountRaw / minDestinationAmountRaw) is missing or non-numeric');
+        }
+        const bridgeQuotedAmountOutRaw = BigInt(rawQuotedOutStr);
+        const bridgeExpectedMinimumAmountOutRaw = BigInt(rawMinOutStr);
+        if (
+            bridgeQuotedAmountOutRaw <= 0n ||
+            bridgeExpectedMinimumAmountOutRaw <= 0n ||
+            bridgeExpectedMinimumAmountOutRaw > bridgeQuotedAmountOutRaw
+        ) {
+            return buildBlockedResult(
+                `Bridge quote output metadata inconsistent: minDestinationAmountRaw=${bridgeExpectedMinimumAmountOutRaw} vs destinationAmountRaw=${bridgeQuotedAmountOutRaw}`
+            );
+        }
+        const validatedBridgeQuoteTimestampMs = validateAuthoritativeTimestampMs(
+            quoteObservedAtMs,
+            'bridgeQuoteTimestampMs'
+        );
+        const validatedBridgeSimTimestampMs = validateAuthoritativeTimestampMs(
+            bridgeSimObservedAtMs,
+            'bridgeSimulationTimestampMs',
+            {
+                notBeforeMs: validatedBridgeQuoteTimestampMs,
+                notBeforeLabel: 'bridgeQuoteTimestampMs'
+            }
+        );
+        const bridgeSigner = buildControlledSigner(validatedBridgeSimTimestampMs, {
+            quoteTimestampMs: validatedBridgeQuoteTimestampMs,
+            quotedAmountOutRaw: bridgeQuotedAmountOutRaw,
+            expectedMinimumAmountOutRaw: bridgeExpectedMinimumAmountOutRaw
+        });
         let tx;
         try {
-            tx = await wallet.sendTransaction({
+            tx = await bridgeSigner.sendTransaction({
                 to: execPayload.to,
                 data: execPayload.data,
                 value: execPayload.value || 0n,
-                gasLimit: finalGasLimit
+                gasLimit: finalGasLimit,
+                maxFeePerGas: broadcastFeeData.maxFeePerGas,
+                maxPriorityFeePerGas: broadcastFeeData.maxPriorityFeePerGas
             });
         }
         catch (broadcastErr: any) {
@@ -536,10 +886,13 @@ export async function runControlledTestnetExecution(
         }
         console.log(`[ControlledRunner] Source transaction confirmed in block ${receipt.blockNumber} (Gas used: ${receipt.gasUsed.toString()})`);
         const dstUsdcContract = new Contract(dstUsdcAddress, ERC20_ABI, dstProvider as any);
+        let dstUsdcBalBefore: bigint | undefined = undefined;
         try {
-            await dstUsdcContract.balanceOf(signerAddress);
+            const rawBefore = await dstUsdcContract.balanceOf(signerAddress);
+            dstUsdcBalBefore = BigInt(rawBefore.toString());
         }
         catch {
+            dstUsdcBalBefore = undefined;
         }
         const repo = new SQLiteCrossChainStateRepository(':memory:');
         const intentId = `intent-${srcChainId}-${dstChainId}-${Date.now()}`;
@@ -591,17 +944,46 @@ export async function runControlledTestnetExecution(
             };
         }
         liveOnChainEvidence.destinationTxHash = destTxHash;
+        let destReceipt: any = null;
         try {
-            await dstProvider.getTransactionReceipt(destTxHash);
+            destReceipt = await dstProvider.getTransactionReceipt(destTxHash);
         }
         catch {
+            destReceipt = null;
         }
+        let dstUsdcBalAfter: bigint | undefined = undefined;
         try {
-            await dstUsdcContract.balanceOf(signerAddress);
+            const rawAfter = await dstUsdcContract.balanceOf(signerAddress);
+            dstUsdcBalAfter = BigInt(rawAfter.toString());
         }
         catch {
+            dstUsdcBalAfter = undefined;
         }
-        console.log(`[ControlledRunner] Destination fill detected! TxHash: ${destTxHash}`);
+        const hasVerifiedDestBalancePair = dstUsdcBalBefore !== undefined && dstUsdcBalAfter !== undefined;
+        const destVerification = verifyDestinationSettlement({
+            destinationChainId: 'arbitrum_sepolia',
+            destinationTxHash: destTxHash,
+            expectedRecipient: signerAddress,
+            expectedToken: dstUsdcAddress,
+            expectedMinAmountRaw: freshQuote.minDestinationAmountRaw || '0',
+            preBridgeBalanceRaw: hasVerifiedDestBalancePair ? dstUsdcBalBefore : undefined,
+            currentBalanceRaw: hasVerifiedDestBalancePair ? dstUsdcBalAfter : undefined,
+            receipt: destReceipt,
+            intentId
+        });
+        if (destVerification.settlementStatus !== 'DESTINATION_SETTLED' ||
+            !destVerification.actualDeliveredAmountRaw ||
+            !/^[1-9][0-9]*$/.test(destVerification.actualDeliveredAmountRaw)) {
+            return {
+                status: 'FAILED',
+                sourceTxHash,
+                destinationTxHash: destTxHash,
+                blockReason: destVerification.conflictReason || destVerification.revertReason || `Destination settlement verification failed (${destVerification.settlementStatus})`,
+                preBroadcastGates: gates,
+                diagnostics
+            };
+        }
+        console.log(`[ControlledRunner] Destination fill detected! TxHash: ${destTxHash} (Delivered: ${destVerification.actualDeliveredAmountRaw} raw)`);
         await repo.updateIntent(intentId, {
             destinationTxHash: destTxHash,
             status: 'SETTLED'
@@ -614,7 +996,7 @@ export async function runControlledTestnetExecution(
             tokenSymbol: 'USDC',
             recipient: signerAddress,
             expectedAmountRaw: freshQuote.destinationAmountRaw,
-            actualAmountRaw: freshQuote.destinationAmountRaw,
+            actualAmountRaw: destVerification.actualDeliveredAmountRaw,
             verified: true,
             verifiedAt: Date.now()
         });
@@ -665,6 +1047,7 @@ export async function runControlledTestnetExecution(
         };
     }
     finally {
+        await safeDestroyProvider(broadcastProvider);
         await safeDestroyProvider(srcProvider);
         await safeDestroyProvider(dstProvider);
     }

@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry, RpcDisagreementEngine, EvmRpcAdapter, UnsupportedRpcAdapter, validateRpcEndpointUrl, sanitizeRpcUrl, defaultAuthoritativeNetworkRegistry, defaultNetworkCapabilityRegistry, ELIS_AUTHORITATIVE_NETWORKS } from '../packages/chains/src';
+import { AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry, RpcDisagreementEngine, EvmRpcAdapter, UnsupportedRpcAdapter, validateRpcEndpointUrl, sanitizeRpcUrl, defaultAuthoritativeNetworkRegistry, defaultNetworkCapabilityRegistry, ELIS_AUTHORITATIVE_NETWORKS, MultiProviderRpcManager } from '../packages/chains/src';
+import { MultiProviderRpcClient } from '../packages/execution/src';
+import { createEmptyTestnetManifest, REQUIRED_ELIS_MANIFEST_CONTRACTS, ACROSS_SPOKE_POOLS, type TestnetDeploymentManifest } from '../packages/contracts/src';
+import { ethers } from 'ethers';
+import { runControlledTestnetExecution } from '../scripts/execute-controlled-testnet';
 import type { RpcProviderProfile, RpcErrorType, ProviderHealthStatus } from '../packages/types/src';
 class DeterministicPRNG {
     private state: number;
@@ -1372,6 +1376,223 @@ describe('ELIS — PHASE 2 TASK 38: MULTI-PROVIDER RPC INFRASTRUCTURE CERTIFICAT
             const p = defaultAuthoritativeRpcProviderRegistry.getProviders('xrpl')[0];
             assert.strictEqual(p.family, 'XRPL');
             assert.strictEqual(p.expectedChainIdentity.chainId, 'xrpl-mainnet');
+        });
+    });
+    describe('Suite 23: Task 140 M-139-1 Broadcast Isolation & Execution Policy Wiring', () => {
+        function createReadySepoliaManifest(): TestnetDeploymentManifest {
+            const m = createEmptyTestnetManifest({
+                networkId: 'sepolia',
+                chainId: 11155111,
+                requiredDependencies: {
+                    acrossSpokePool: {
+                        dependencyName: 'AcrossSpokePool',
+                        address: ACROSS_SPOKE_POOLS[11155111],
+                        requiredForExecution: true,
+                        sourceConfigRef: 'packages/contracts/src/protocols/across.ts',
+                        bytecodeVerified: true
+                    }
+                }
+            });
+            const runtimeHash = ethers.keccak256('0x608060405234801561001057600080fd5b50');
+            const gov = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+            m.sourceCommit = 'a19e6716578348ea4687453893a33fb6153e2110';
+            m.deploymentTimestamp = '2026-12-09T00:00:00.000Z';
+            m.verificationStatus = 'VERIFIED';
+            m.evidenceReferences = [`https://sepolia.etherscan.io/tx/0x${'19'.repeat(32)}`];
+            m.ownershipGovernance = {
+                expectedGovernanceAddress: gov,
+                observedGovernanceOwner: gov,
+                pendingGovernanceAddress: null,
+                emergencyPauseGuardian: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+                ownershipVerified: true,
+                ownershipEvidenceRef: `eth_call:owner()==${gov}`
+            };
+            REQUIRED_ELIS_MANIFEST_CONTRACTS.forEach((spec, idx) => {
+                const digest = ethers.keccak256(ethers.toUtf8Bytes(`elis-mp-${spec.key}-${idx}`));
+                const addr = ethers.getAddress('0x' + digest.slice(2, 42));
+                m.contracts[spec.key] = {
+                    contractName: spec.contractName,
+                    address: addr,
+                    deploymentTxHash: ethers.keccak256(ethers.toUtf8Bytes(`elis-mp-tx-${spec.key}-${idx}`)),
+                    deploymentBlockNumber: 7200000 + idx,
+                    runtimeBytecodeHash: runtimeHash,
+                    verificationStatus: 'VERIFIED',
+                    evidenceReferences: [`https://sepolia.etherscan.io/address/${addr}#code`]
+                };
+            });
+            return m;
+        }
+
+        it('23.1 Authoritative public testnet RPCs enforce broadcastCapability=false and registry refuses PUBLIC testnet broadcast', () => {
+            for (const key of ['sepolia', 'arbitrum_sepolia', 'base_sepolia', 'optimism_sepolia', 'polygon_amoy']) {
+                const net = ELIS_AUTHORITATIVE_NETWORKS[key];
+                assert.ok(net, `Missing testnet ${key}`);
+                assert.ok(net.rpcEndpoints.every((r) => r.endpointClass !== 'PUBLIC' || r.broadcastCapability === false));
+                assert.strictEqual(defaultAuthoritativeRpcProviderRegistry.getBestProvider(key, 'BROADCAST'), undefined);
+            }
+            const customReg = new AuthoritativeRpcProviderRegistry({ seedFromAuthoritativeRegistry: false });
+            customReg.registerProvider({
+                providerId: 'spoofed-public-sepolia',
+                providerName: 'Spoofed Public',
+                networkId: 'sepolia',
+                family: 'EVM',
+                namespace: 'eip155',
+                environment: 'TESTNET',
+                endpointClass: 'PUBLIC',
+                endpoint: 'https://spoof.provider-a.invalid/rpc',
+                transport: 'HTTPS',
+                readCapability: true,
+                preflightCapability: true,
+                broadcastCapability: true,
+                websocketCapability: false,
+                priority: 1,
+                timeoutMs: 4000,
+                healthState: 'HEALTHY',
+                expectedChainIdentity: { family: 'EVM', namespace: 'eip155', chainId: '11155111', numericChainId: 11155111 },
+                verificationStatus: 'CONFIGURED',
+                rateLimitPolicy: { maxRequestsPerSec: 10, burstCapacity: 20 },
+                retryPolicy: { maxRetries: 1, backoffBaseMs: 100, maxBackoffMs: 500 },
+                lastVerifiedAt: null
+            });
+            assert.strictEqual(customReg.getProvider('spoofed-public-sepolia')?.broadcastCapability, false);
+            assert.strictEqual(customReg.getBestProvider('sepolia', 'BROADCAST'), undefined);
+        });
+
+        it('23.2 MultiProviderRpcClient.executeBroadcast fails closed on seeded public testnets, unverified manifests, or read-only overlap', async () => {
+            const seededManager = new MultiProviderRpcManager({ seedDefaultEndpoints: true });
+            const seededClient = new MultiProviderRpcClient({ manager: seededManager });
+            await assert.rejects(
+                () => seededClient.executeBroadcast('sepolia', '0x1234', async () => '0xabc', { manifest: createReadySepoliaManifest() }),
+                /quorum|isolation|BROADCAST/i
+            );
+            await assert.rejects(
+                () => seededClient.executeBroadcast('solana_devnet', '0x1234', async () => '0xabc'),
+                /NOT_ONBOARDED/
+            );
+
+            const isolatedMgr = new MultiProviderRpcManager({ seedDefaultEndpoints: false });
+            isolatedMgr.registerEndpoint({
+                id: 'sep-read-1',
+                chainId: 'sepolia',
+                numericChainId: 11155111,
+                url: 'https://read-a.provider-alpha.invalid/v1',
+                priority: 1,
+                role: 'READ_ONLY',
+                allowBroadcast: false,
+                operatorId: 'op-alpha'
+            });
+            isolatedMgr.registerEndpoint({
+                id: 'sep-read-2',
+                chainId: 'sepolia',
+                numericChainId: 11155111,
+                url: 'https://read-b.provider-beta.invalid/v1',
+                priority: 2,
+                role: 'READ_ONLY',
+                allowBroadcast: false,
+                operatorId: 'op-beta'
+            });
+            isolatedMgr.registerEndpoint({
+                id: 'sep-broadcast-1',
+                chainId: 'sepolia',
+                numericChainId: 11155111,
+                url: 'https://broadcast.provider-gamma.invalid/v1',
+                priority: 3,
+                role: 'BROADCAST',
+                allowBroadcast: true,
+                operatorId: 'op-gamma'
+            });
+            const isolatedClient = new MultiProviderRpcClient({ manager: isolatedMgr });
+
+            // Fails closed when manifest is NOT_DEPLOYED
+            await assert.rejects(
+                () => isolatedClient.executeBroadcast(
+                    'sepolia',
+                    '0xdead',
+                    async () => '0xshould_not_run',
+                    {
+                        manifest: createEmptyTestnetManifest({
+                            networkId: 'sepolia',
+                            chainId: 11155111,
+                            requiredDependencies: {}
+                        })
+                    }
+                ),
+                /NOT_DEPLOYED/
+            );
+
+            // Succeeds only via dedicated BROADCAST endpoint when verified manifest + independent quorum exist
+            let selectedUrl = '';
+            const txHash = await isolatedClient.executeBroadcast(
+                'sepolia',
+                '0xdead',
+                async (url) => {
+                    selectedUrl = url;
+                    return '0x' + 'aa'.repeat(32);
+                },
+                { manifest: createReadySepoliaManifest() }
+            );
+            assert.strictEqual(selectedUrl, 'https://broadcast.provider-gamma.invalid/v1');
+            assert.strictEqual(txHash, '0x' + 'aa'.repeat(32));
+        });
+
+        it('23.3 runControlledTestnetExecution fails closed before Wallet creation when broadcast isolation or manifest is missing', async () => {
+            const prevKey = process.env.TESTNET_PRIVATE_KEY;
+            const prevE2e = process.env.E2E_TESTNET;
+            try {
+                process.env.TESTNET_PRIVATE_KEY = '0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+                process.env.E2E_TESTNET = '1';
+                const res = await runControlledTestnetExecution({
+                    rpcTimeoutMs: 500,
+                    env: {
+                        ELIS_RPC_SEPOLIA_PRIMARY: 'https://eth-sepolia.g.alchemy.com/v2/a',
+                        ELIS_RPC_SEPOLIA_PRIMARY_OPERATOR: 'alchemy',
+                        ELIS_RPC_SEPOLIA_SECONDARY: 'https://sepolia.infura.io/v3/b',
+                        ELIS_RPC_SEPOLIA_SECONDARY_OPERATOR: 'infura'
+                    },
+                    providerFactory: () => ({
+                        async getBlockNumber() { return 100; },
+                        async getBalance() { return 0n; },
+                        async getCode() { return '0x6080604052'; },
+                        async call() { return '0x01'; },
+                        async estimateGas() { return 100000n; },
+                        async getTransactionReceipt() { return null; }
+                    }),
+                    quoteProvider: {
+                        async getQuote() {
+                            return {
+                                isExecutable: true,
+                                provider: 'ACROSS',
+                                destinationAmountRaw: '99200',
+                                minDestinationAmountRaw: '95000'
+                            } as any;
+                        },
+                        async buildExecution() { throw new Error('Should not build execution'); },
+                        async getStatus() { throw new Error('Should not query status'); }
+                    }
+                });
+                assert.strictEqual(res.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+                assert.match(res.blockReason || '', /Isolated broadcast policy blocked live execution/);
+                assert.strictEqual(res.sourceTxHash, undefined);
+            } finally {
+                if (prevKey) process.env.TESTNET_PRIVATE_KEY = prevKey;
+                else delete process.env.TESTNET_PRIVATE_KEY;
+                if (prevE2e) process.env.E2E_TESTNET = prevE2e;
+                else delete process.env.E2E_TESTNET;
+            }
+        });
+
+        it('23.4 sanitizeRpcUrl redacts password, token, api_key, apikey, key, secret, authorization, access_token across cases while preserving non-sensitive params', () => {
+            const raw = 'https://admin:pw@rpc.vendor.invalid/v1?PASSWORD=p1&token=t1&api_key=ak1&APIKEY=ak2&key=k1&secret=s1&Authorization=a1&access_token=at1&network=sepolia&chain=11155111';
+            const cleaned = sanitizeRpcUrl(raw);
+            for (const leaked of ['pw', 'p1', 't1', 'ak1', 'ak2', 'k1', 's1', 'a1', 'at1']) {
+                assert.ok(!cleaned.includes(leaked), `Sanitized URL leaked secret "${leaked}": ${cleaned}`);
+            }
+            assert.ok(cleaned.includes('network=sepolia'));
+            assert.ok(cleaned.includes('chain=11155111'));
+            const malformed = sanitizeRpcUrl('not-valid-url?password=badpass&access_token=badat&chain=1');
+            assert.ok(!malformed.includes('badpass'));
+            assert.ok(!malformed.includes('badat'));
+            assert.ok(malformed.includes('chain=1'));
         });
     });
 });

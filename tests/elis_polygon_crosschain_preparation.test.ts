@@ -172,11 +172,11 @@ test('ELIS — PHASE 1 / TASK 15: POLYGON CROSS-CHAIN EXECUTION PREPARATION SUIT
     });
     await t.test('8. Gas Safety: 120% gas margin calculated correctly for Polygon transactions', () => {
         const swapGasEstimate = 160000n;
-        const safeSwapGas = defaultEVMAdapter.calculateSafeGasLimit(swapGasEstimate, 'polygon');
+        const safeSwapGas = defaultEVMAdapter.calculateSafeGasLimit(swapGasEstimate, 'polygon', 1000000n);
         assert.equal(safeSwapGas, 192000n);
         assert.equal((safeSwapGas * 100n) / swapGasEstimate, 120n);
         const bridgeGasEstimate = 110000n;
-        const safeBridgeGas = defaultEVMAdapter.calculateSafeGasLimit(bridgeGasEstimate, 'polygon');
+        const safeBridgeGas = defaultEVMAdapter.calculateSafeGasLimit(bridgeGasEstimate, 'polygon', 1000000n);
         assert.equal(safeBridgeGas, 132000n);
     });
     await t.test('9. Funding Requirement: Computes minimal source value + gas + buffer for Polygon test', () => {

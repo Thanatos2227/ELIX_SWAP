@@ -1,7 +1,8 @@
 import { EconomicBoundaryCheckResult, SlippagePolicyConfig, GasEconomicParams } from '@elis/types';
 import { validateEvmAddress, validateTokenAddress, EconomicSafetyBreachError, SlippagePolicyViolationError, MinimumOutputBreachError, InsufficientNativeReserveError, QuoteFreshnessExpiredError, FeeAccountingBreachError, PriceImpactExceededError } from '@elis/contracts';
 import { validateAmountFormat, UINT256_MAX } from '../security';
-export { validateAmountFormat, UINT256_MAX };
+import { Q5_APPROVED_MAX_FRESHNESS_MS, validateQ5ReserveAndWalletFloor } from '../signer/q5PolicyConstants';
+export { validateAmountFormat, UINT256_MAX, validateQ5ReserveAndWalletFloor };
 export const DEFAULT_MAX_SLIPPAGE_BPS = 1000;
 export const ABSOLUTE_MAX_SLIPPAGE_BPS = 5000;
 export function calculateDeterministicMinimumOutput(expectedOutputRaw: string, slippageBps: number): bigint {
@@ -261,14 +262,20 @@ export function validatePriceImpactEconomics(spotPrice: number, executionPrice: 
         isWithinPolicy: true
     };
 }
-export function validateQuoteFreshnessEconomics(quoteTimestamp: number, currentTime = Date.now(), maxAgeMs = 120000, expiringSoonThresholdMs = 90000): {
+export function validateQuoteFreshnessEconomics(quoteTimestamp: number, currentTime = Date.now(), maxAgeMs = Q5_APPROVED_MAX_FRESHNESS_MS, expiringSoonThresholdMs = 45000): {
     freshnessState: 'FRESH' | 'EXPIRING_SOON' | 'EXPIRED' | 'UNKNOWN';
     ageMs: number;
 } {
-    if (!quoteTimestamp || quoteTimestamp <= 0) {
-        return { freshnessState: 'UNKNOWN', ageMs: 0 };
+    if (!Number.isFinite(quoteTimestamp) || quoteTimestamp <= 0) {
+        throw new QuoteFreshnessExpiredError(0, maxAgeMs, 'Missing or non-positive quoteTimestamp rejected fail-closed');
     }
-    const ageMs = Math.max(0, currentTime - quoteTimestamp);
+    if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0 || maxAgeMs > Q5_APPROVED_MAX_FRESHNESS_MS) {
+        throw new QuoteFreshnessExpiredError(0, Q5_APPROVED_MAX_FRESHNESS_MS, `Configured quote maxAgeMs (${maxAgeMs}) exceeds approved ${Q5_APPROVED_MAX_FRESHNESS_MS}ms ceiling`);
+    }
+    if (quoteTimestamp > currentTime) {
+        throw new QuoteFreshnessExpiredError(0, maxAgeMs, `Future quoteTimestamp (${quoteTimestamp}) rejected relative to ${currentTime}`);
+    }
+    const ageMs = currentTime - quoteTimestamp;
     if (ageMs > maxAgeMs) {
         throw new QuoteFreshnessExpiredError(ageMs, maxAgeMs, `Quote age (${ageMs}ms) exceeds maximum freshness window (${maxAgeMs}ms)`);
     }

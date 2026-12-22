@@ -12,6 +12,7 @@ import {
 } from '@elis/types';
 import {
   CrossChainStateRepository,
+  RepositoryTransactionCoordinator,
   validateTransactionStateTransition,
   validatePlanStatusTransition,
   validateStepStatusTransition,
@@ -79,6 +80,8 @@ function getDatabaseSyncConstructor(): new (path: string) => SQLiteDatabaseSync 
 
 export class SQLiteCrossChainStateRepository implements CrossChainStateRepository {
   private db: SQLiteDatabaseSync;
+  private readonly txCoordinator = new RepositoryTransactionCoordinator('SQLiteRepo');
+  private savepointSeq = 0;
 
   constructor(dbPath: string = ':memory:') {
     const DatabaseSyncClass = getDatabaseSyncConstructor();
@@ -264,14 +267,13 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
   // ==========================================
 
   public async saveExecutionPlan(plan: ExecutionPlan): Promise<void> {
-    const existing = this.db.prepare('SELECT plan_id FROM execution_plans WHERE plan_id = ?').get(plan.planId);
-    if (existing) {
-      throw new Error(`[SQLiteRepo] Duplicate ExecutionPlan ID: ${plan.planId}`);
-    }
+    await this.runInTransaction(async () => {
+      const existing = this.db.prepare('SELECT plan_id FROM execution_plans WHERE plan_id = ?').get(plan.planId);
+      if (existing) {
+        throw new Error(`[SQLiteRepo] Duplicate ExecutionPlan ID: ${plan.planId}`);
+      }
 
-    const now = Date.now();
-    this.db.exec('BEGIN TRANSACTION');
-    try {
+      const now = Date.now();
       const planStmt = this.db.prepare(`
         INSERT INTO execution_plans (
           plan_id, route_id, route_type, source_chain_id, destination_chain_id,
@@ -355,15 +357,10 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
           now
         );
       }
-
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
-  public async getExecutionPlan(planId: string): Promise<ExecutionPlan | null> {
+  private getExecutionPlanCore(planId: string): ExecutionPlan | null {
     const row: any = this.db.prepare('SELECT * FROM execution_plans WHERE plan_id = ?').get(planId);
     if (!row) return null;
 
@@ -393,139 +390,83 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
     };
   }
 
+  public async getExecutionPlan(planId: string): Promise<ExecutionPlan | null> {
+    return this.txCoordinator.withOperation('read', () => this.getExecutionPlanCore(planId));
+  }
+
   public async updateExecutionPlan(planId: string, updates: Partial<ExecutionPlan>): Promise<ExecutionPlan> {
-    const current = await this.getExecutionPlan(planId);
-    if (!current) {
-      throw new Error(`[SQLiteRepo] ExecutionPlan ${planId} not found`);
-    }
+    return this.txCoordinator.withOperation('write', () => {
+      const current = this.getExecutionPlanCore(planId);
+      if (!current) {
+        throw new Error(`[SQLiteRepo] ExecutionPlan ${planId} not found`);
+      }
 
-    if (updates.overallStatus && updates.overallStatus !== current.overallStatus) {
-      validatePlanStatusTransition(current.overallStatus, updates.overallStatus);
-    }
+      if (updates.overallStatus && updates.overallStatus !== current.overallStatus) {
+        validatePlanStatusTransition(current.overallStatus, updates.overallStatus);
+      }
 
-    const updated: ExecutionPlan = {
-      ...current,
-      ...updates
-    };
+      const updated: ExecutionPlan = {
+        ...current,
+        ...updates
+      };
 
-    const stmt = this.db.prepare(`
-      UPDATE execution_plans SET
-        is_executable = ?,
-        unexecutable_reason = ?,
-        composite_execution_mode = ?,
-        diagnostics_json = ?,
-        overall_status = ?,
-        current_step_index = ?,
-        updated_at = ?
-      WHERE plan_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        UPDATE execution_plans SET
+          is_executable = ?,
+          unexecutable_reason = ?,
+          composite_execution_mode = ?,
+          diagnostics_json = ?,
+          overall_status = ?,
+          current_step_index = ?,
+          updated_at = ?
+        WHERE plan_id = ?
+      `);
 
-    stmt.run(
-      updated.isExecutable ? 1 : 0,
-      updated.unexecutableReason || null,
-      updated.compositeExecutionMode || null,
-      JSON.stringify(updated.diagnostics || []),
-      updated.overallStatus || 'IDLE',
-      updated.currentStepIndex ?? 0,
-      Date.now(),
-      planId
-    );
+      stmt.run(
+        updated.isExecutable ? 1 : 0,
+        updated.unexecutableReason || null,
+        updated.compositeExecutionMode || null,
+        JSON.stringify(updated.diagnostics || []),
+        updated.overallStatus || 'IDLE',
+        updated.currentStepIndex ?? 0,
+        Date.now(),
+        planId
+      );
 
-    return updated;
+      return updated;
+    });
   }
 
   public async listActiveExecutionPlans(): Promise<ExecutionPlan[]> {
-    const rows: any[] = this.db.prepare("SELECT plan_id FROM execution_plans WHERE overall_status != 'COMPLETED' AND overall_status != 'FAILED'").all();
-    const plans: ExecutionPlan[] = [];
-    for (const r of rows) {
-      const plan = await this.getExecutionPlan(r.plan_id);
-      if (plan) {
-        const isComplete = plan.steps.every((s) => s.status === 'SUCCESS');
-        const isFailed = plan.steps.some((s) => s.status === 'FAILED');
-        if (!isComplete && !isFailed) {
-          plans.push(plan);
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare("SELECT plan_id FROM execution_plans WHERE overall_status != 'COMPLETED' AND overall_status != 'FAILED'").all();
+      const plans: ExecutionPlan[] = [];
+      for (const r of rows) {
+        const plan = this.getExecutionPlanCore(r.plan_id);
+        if (plan) {
+          const isComplete = plan.steps.every((s) => s.status === 'SUCCESS');
+          const isFailed = plan.steps.some((s) => s.status === 'FAILED');
+          if (!isComplete && !isFailed) {
+            plans.push(plan);
+          }
         }
       }
-    }
-    return plans;
+      return plans;
+    });
   }
 
   // ==========================================
   // Plan Steps CRUD
   // ==========================================
 
-  public async savePlanStep(planId: string, step: ExecutionPlanStep): Promise<void> {
-    const existing: any = this.db.prepare('SELECT step_id FROM plan_steps WHERE plan_id = ? AND step_id = ?').get(planId, step.id);
-    const now = Date.now();
-
-    if (existing) {
-      await this.updatePlanStep(planId, step.id, step);
-      return;
-    }
-
-    const maxIdxRow: any = this.db.prepare('SELECT MAX(step_index) as max_idx FROM plan_steps WHERE plan_id = ?').get(planId);
-    const nextIdx = (maxIdxRow?.max_idx ?? -1) + 1;
-
-    const stmt = this.db.prepare(`
-      INSERT INTO plan_steps (
-        plan_id, step_id, step_index, type, title, description,
-        chain_id, numeric_chain_id, execution_environment, target_address,
-        calldata, value_wei, approval_target, required_token_address,
-        required_token_symbol, required_amount_raw, status, tx_hash,
-        block_number, error, dependencies_json, retry_policy_json,
-        verification_condition_json, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?
-      )
-    `);
-
-    stmt.run(
-      planId,
-      step.id,
-      nextIdx,
-      step.type,
-      step.title || '',
-      step.description || '',
-      step.chainId,
-      step.numericChainId || null,
-      step.executionEnvironment,
-      step.targetAddress || null,
-      step.calldata || null,
-      step.valueWei || null,
-      step.approvalTarget || null,
-      step.requiredTokenAddress || null,
-      step.requiredTokenSymbol || null,
-      step.requiredAmountRaw || null,
-      step.status,
-      step.txHash || null,
-      step.blockNumber || null,
-      step.error || null,
-      JSON.stringify(step.dependencies || []),
-      JSON.stringify(step.retryPolicy || { maxAttempts: 1, backoffMs: 1000, timeoutMs: 60000, retryableErrors: [] }),
-      step.verificationCondition ? JSON.stringify(step.verificationCondition) : null,
-      now,
-      now
-    );
-  }
-
-  public async getPlanStep(planId: string, stepId: string): Promise<ExecutionPlanStep | null> {
+  private getPlanStepCore(planId: string, stepId: string): ExecutionPlanStep | null {
     const row: any = this.db.prepare('SELECT * FROM plan_steps WHERE plan_id = ? AND step_id = ?').get(planId, stepId);
     if (!row) return null;
     return this.mapRowToPlanStep(row);
   }
 
-  public async getPlanSteps(planId: string): Promise<ExecutionPlanStep[]> {
-    const rows: any[] = this.db.prepare('SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY step_index ASC').all(planId);
-    return rows.map((r) => this.mapRowToPlanStep(r));
-  }
-
-  public async updatePlanStep(planId: string, stepId: string, updates: Partial<ExecutionPlanStep>): Promise<ExecutionPlanStep> {
-    const current = await this.getPlanStep(planId, stepId);
+  private updatePlanStepCore(planId: string, stepId: string, updates: Partial<ExecutionPlanStep>): ExecutionPlanStep {
+    const current = this.getPlanStepCore(planId, stepId);
     if (!current) {
       throw new Error(`[SQLiteRepo] Step ${stepId} in plan ${planId} not found`);
     }
@@ -570,126 +511,216 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
     return updated;
   }
 
+  public async savePlanStep(planId: string, step: ExecutionPlanStep): Promise<void> {
+    return this.txCoordinator.withOperation('write', () => {
+      const existing: any = this.db.prepare('SELECT step_id FROM plan_steps WHERE plan_id = ? AND step_id = ?').get(planId, step.id);
+      const now = Date.now();
+
+      if (existing) {
+        this.updatePlanStepCore(planId, step.id, step);
+        return;
+      }
+
+      const maxIdxRow: any = this.db.prepare('SELECT MAX(step_index) as max_idx FROM plan_steps WHERE plan_id = ?').get(planId);
+      const nextIdx = (maxIdxRow?.max_idx ?? -1) + 1;
+
+      const stmt = this.db.prepare(`
+        INSERT INTO plan_steps (
+          plan_id, step_id, step_index, type, title, description,
+          chain_id, numeric_chain_id, execution_environment, target_address,
+          calldata, value_wei, approval_target, required_token_address,
+          required_token_symbol, required_amount_raw, status, tx_hash,
+          block_number, error, dependencies_json, retry_policy_json,
+          verification_condition_json, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?
+        )
+      `);
+
+      stmt.run(
+        planId,
+        step.id,
+        nextIdx,
+        step.type,
+        step.title || '',
+        step.description || '',
+        step.chainId,
+        step.numericChainId || null,
+        step.executionEnvironment,
+        step.targetAddress || null,
+        step.calldata || null,
+        step.valueWei || null,
+        step.approvalTarget || null,
+        step.requiredTokenAddress || null,
+        step.requiredTokenSymbol || null,
+        step.requiredAmountRaw || null,
+        step.status,
+        step.txHash || null,
+        step.blockNumber || null,
+        step.error || null,
+        JSON.stringify(step.dependencies || []),
+        JSON.stringify(step.retryPolicy || { maxAttempts: 1, backoffMs: 1000, timeoutMs: 60000, retryableErrors: [] }),
+        step.verificationCondition ? JSON.stringify(step.verificationCondition) : null,
+        now,
+        now
+      );
+    });
+  }
+
+  public async getPlanStep(planId: string, stepId: string): Promise<ExecutionPlanStep | null> {
+    return this.txCoordinator.withOperation('read', () => this.getPlanStepCore(planId, stepId));
+  }
+
+  public async getPlanSteps(planId: string): Promise<ExecutionPlanStep[]> {
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare('SELECT * FROM plan_steps WHERE plan_id = ? ORDER BY step_index ASC').all(planId);
+      return rows.map((r) => this.mapRowToPlanStep(r));
+    });
+  }
+
+  public async updatePlanStep(planId: string, stepId: string, updates: Partial<ExecutionPlanStep>): Promise<ExecutionPlanStep> {
+    return this.txCoordinator.withOperation('write', () => this.updatePlanStepCore(planId, stepId, updates));
+  }
+
   // ==========================================
   // Persistent Transactions CRUD
   // ==========================================
 
-  public async createTransaction(tx: PersistentTransaction): Promise<void> {
-    const existing = this.db.prepare('SELECT transaction_id FROM transactions WHERE transaction_id = ?').get(tx.transactionId);
-    if (existing) {
-      throw new Error(`[SQLiteRepo] Duplicate transaction ID: ${tx.transactionId}`);
-    }
-
-    // Critical validation: txHash MUST remain null/undefined before actual broadcast
-    if (tx.state === 'CREATED' || tx.state === 'PREFLIGHTING' || tx.state === 'PREFLIGHT_PASSED' || tx.state === 'READY_TO_BROADCAST') {
-      if (tx.txHash) {
-        throw new Error(`[SQLiteRepo] Critical: txHash must remain undefined/null prior to genuine broadcast (found: "${tx.txHash}")`);
-      }
-    }
-
-    const stmt = this.db.prepare(`
-      INSERT INTO transactions (
-        transaction_id, plan_id, step_id, chain_id, nonce,
-        from_address, to_address, value_wei, calldata,
-        gas_limit, max_fee_per_gas, max_priority_fee_per_gas,
-        state, tx_hash, created_at, broadcast_at, confirmed_at,
-        block_number, receipt_status, error_message
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?
-      )
-    `);
-
-    stmt.run(
-      tx.transactionId,
-      tx.planId,
-      tx.stepId,
-      tx.chainId,
-      tx.nonce != null ? tx.nonce : null,
-      tx.fromAddress,
-      tx.toAddress,
-      tx.valueWei,
-      tx.calldata,
-      tx.gasLimit || null,
-      tx.maxFeePerGas || null,
-      tx.maxPriorityFeePerGas || null,
-      tx.state,
-      tx.txHash || null,
-      tx.createdAt || Date.now(),
-      tx.broadcastAt || null,
-      tx.confirmedAt || null,
-      tx.blockNumber || null,
-      tx.receiptStatus != null ? tx.receiptStatus : null,
-      tx.errorMessage || null
-    );
-  }
-
-  public async getTransaction(transactionId: string): Promise<PersistentTransaction | null> {
+  private getTransactionCore(transactionId: string): PersistentTransaction | null {
     const row: any = this.db.prepare('SELECT * FROM transactions WHERE transaction_id = ?').get(transactionId);
     if (!row) return null;
     return this.mapRowToTransaction(row);
   }
 
+  public async createTransaction(tx: PersistentTransaction): Promise<void> {
+    return this.txCoordinator.withOperation('write', () => {
+      const existing = this.db.prepare('SELECT transaction_id FROM transactions WHERE transaction_id = ?').get(tx.transactionId);
+      if (existing) {
+        throw new Error(`[SQLiteRepo] Duplicate transaction ID: ${tx.transactionId}`);
+      }
+
+      // Critical validation: txHash MUST remain null/undefined before actual broadcast
+      if (tx.state === 'CREATED' || tx.state === 'PREFLIGHTING' || tx.state === 'PREFLIGHT_PASSED' || tx.state === 'READY_TO_BROADCAST') {
+        if (tx.txHash) {
+          throw new Error(`[SQLiteRepo] Critical: txHash must remain undefined/null prior to genuine broadcast (found: "${tx.txHash}")`);
+        }
+      }
+
+      const stmt = this.db.prepare(`
+        INSERT INTO transactions (
+          transaction_id, plan_id, step_id, chain_id, nonce,
+          from_address, to_address, value_wei, calldata,
+          gas_limit, max_fee_per_gas, max_priority_fee_per_gas,
+          state, tx_hash, created_at, broadcast_at, confirmed_at,
+          block_number, receipt_status, error_message
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?
+        )
+      `);
+
+      stmt.run(
+        tx.transactionId,
+        tx.planId,
+        tx.stepId,
+        tx.chainId,
+        tx.nonce != null ? tx.nonce : null,
+        tx.fromAddress,
+        tx.toAddress,
+        tx.valueWei,
+        tx.calldata,
+        tx.gasLimit || null,
+        tx.maxFeePerGas || null,
+        tx.maxPriorityFeePerGas || null,
+        tx.state,
+        tx.txHash || null,
+        tx.createdAt || Date.now(),
+        tx.broadcastAt || null,
+        tx.confirmedAt || null,
+        tx.blockNumber || null,
+        tx.receiptStatus != null ? tx.receiptStatus : null,
+        tx.errorMessage || null
+      );
+    });
+  }
+
+  public async getTransaction(transactionId: string): Promise<PersistentTransaction | null> {
+    return this.txCoordinator.withOperation('read', () => this.getTransactionCore(transactionId));
+  }
+
   public async getTransactionByTxHash(txHash: string): Promise<PersistentTransaction | null> {
-    const row: any = this.db.prepare('SELECT * FROM transactions WHERE LOWER(tx_hash) = ?').get(txHash.toLowerCase());
-    if (!row) return null;
-    return this.mapRowToTransaction(row);
+    return this.txCoordinator.withOperation('read', () => {
+      const row: any = this.db.prepare('SELECT * FROM transactions WHERE LOWER(tx_hash) = ?').get(txHash.toLowerCase());
+      if (!row) return null;
+      return this.mapRowToTransaction(row);
+    });
   }
 
   public async getTransactionsForStep(planId: string, stepId: string): Promise<PersistentTransaction[]> {
-    const rows: any[] = this.db.prepare('SELECT * FROM transactions WHERE plan_id = ? AND step_id = ? ORDER BY created_at ASC').all(planId, stepId);
-    return rows.map((r) => this.mapRowToTransaction(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare('SELECT * FROM transactions WHERE plan_id = ? AND step_id = ? ORDER BY created_at ASC').all(planId, stepId);
+      return rows.map((r) => this.mapRowToTransaction(r));
+    });
   }
 
   public async updateTransaction(transactionId: string, updates: Partial<PersistentTransaction>): Promise<PersistentTransaction> {
-    const current = await this.getTransaction(transactionId);
-    if (!current) {
-      throw new Error(`[SQLiteRepo] Transaction ${transactionId} not found`);
-    }
+    return this.txCoordinator.withOperation('write', () => {
+      const current = this.getTransactionCore(transactionId);
+      if (!current) {
+        throw new Error(`[SQLiteRepo] Transaction ${transactionId} not found`);
+      }
 
-    if (updates.state && updates.state !== current.state) {
-      validateTransactionStateTransition(current.state, updates.state);
-    }
+      if (updates.state && updates.state !== current.state) {
+        validateTransactionStateTransition(current.state, updates.state);
+      }
 
-    const updated: PersistentTransaction = {
-      ...current,
-      ...updates
-    };
+      const updated: PersistentTransaction = {
+        ...current,
+        ...updates
+      };
 
-    const stmt = this.db.prepare(`
-      UPDATE transactions SET
-        nonce = ?,
-        state = ?,
-        tx_hash = ?,
-        broadcast_at = ?,
-        confirmed_at = ?,
-        block_number = ?,
-        receipt_status = ?,
-        error_message = ?
-      WHERE transaction_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        UPDATE transactions SET
+          nonce = ?,
+          state = ?,
+          tx_hash = ?,
+          broadcast_at = ?,
+          confirmed_at = ?,
+          block_number = ?,
+          receipt_status = ?,
+          error_message = ?
+        WHERE transaction_id = ?
+      `);
 
-    stmt.run(
-      updated.nonce != null ? updated.nonce : null,
-      updated.state,
-      updated.txHash || null,
-      updated.broadcastAt || null,
-      updated.confirmedAt || null,
-      updated.blockNumber || null,
-      updated.receiptStatus != null ? updated.receiptStatus : null,
-      updated.errorMessage || null,
-      transactionId
-    );
+      stmt.run(
+        updated.nonce != null ? updated.nonce : null,
+        updated.state,
+        updated.txHash || null,
+        updated.broadcastAt || null,
+        updated.confirmedAt || null,
+        updated.blockNumber || null,
+        updated.receiptStatus != null ? updated.receiptStatus : null,
+        updated.errorMessage || null,
+        transactionId
+      );
 
-    return updated;
+      return updated;
+    });
   }
 
   public async listUncertainTransactions(): Promise<PersistentTransaction[]> {
-    const rows: any[] = this.db.prepare("SELECT * FROM transactions WHERE state IN ('BROADCAST_UNCERTAIN', 'RECOVERY_REQUIRED')").all();
-    return rows.map((r) => this.mapRowToTransaction(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare("SELECT * FROM transactions WHERE state IN ('BROADCAST_UNCERTAIN', 'RECOVERY_REQUIRED')").all();
+      return rows.map((r) => this.mapRowToTransaction(r));
+    });
   }
 
   // ==========================================
@@ -697,431 +728,513 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
   // ==========================================
 
   public async acquireLease(resourceId: string, workerId: string, durationMs: number): Promise<boolean> {
-    const now = Date.now();
-    const expiresAt = now + durationMs;
+    return this.txCoordinator.withOperation('write', () => {
+      const now = Date.now();
+      const expiresAt = now + durationMs;
 
-    const stmt = this.db.prepare(`
-      INSERT INTO worker_leases (
-        resource_id, worker_id, acquired_at, expires_at, renewed_at
-      ) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(resource_id) DO UPDATE SET
-        worker_id = excluded.worker_id,
-        acquired_at = CASE WHEN worker_leases.worker_id = excluded.worker_id THEN worker_leases.acquired_at ELSE excluded.acquired_at END,
-        expires_at = excluded.expires_at,
-        renewed_at = excluded.renewed_at
-      WHERE worker_leases.expires_at <= ? OR worker_leases.worker_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        INSERT INTO worker_leases (
+          resource_id, worker_id, acquired_at, expires_at, renewed_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(resource_id) DO UPDATE SET
+          worker_id = excluded.worker_id,
+          acquired_at = CASE WHEN worker_leases.worker_id = excluded.worker_id THEN worker_leases.acquired_at ELSE excluded.acquired_at END,
+          expires_at = excluded.expires_at,
+          renewed_at = excluded.renewed_at
+        WHERE worker_leases.expires_at <= ? OR worker_leases.worker_id = ?
+      `);
 
-    const result = stmt.run(resourceId, workerId, now, expiresAt, now, now, workerId);
-    return Number(result.changes) > 0;
+      const result = stmt.run(resourceId, workerId, now, expiresAt, now, now, workerId);
+      return Number(result.changes) > 0;
+    });
   }
 
   public async renewLease(resourceId: string, workerId: string, durationMs: number): Promise<boolean> {
-    const now = Date.now();
-    const existing: any = this.db.prepare('SELECT * FROM worker_leases WHERE resource_id = ?').get(resourceId);
+    return this.txCoordinator.withOperation('write', () => {
+      const now = Date.now();
+      const existing: any = this.db.prepare('SELECT * FROM worker_leases WHERE resource_id = ?').get(resourceId);
 
-    if (!existing || existing.worker_id !== workerId || existing.expires_at <= now) {
-      return false;
-    }
+      if (!existing || existing.worker_id !== workerId || existing.expires_at <= now) {
+        return false;
+      }
 
-    const expiresAt = now + durationMs;
-    const stmt = this.db.prepare('UPDATE worker_leases SET expires_at = ?, renewed_at = ? WHERE resource_id = ?');
-    stmt.run(expiresAt, now, resourceId);
-    return true;
+      const expiresAt = now + durationMs;
+      const stmt = this.db.prepare('UPDATE worker_leases SET expires_at = ?, renewed_at = ? WHERE resource_id = ?');
+      stmt.run(expiresAt, now, resourceId);
+      return true;
+    });
   }
 
   public async releaseLease(resourceId: string, workerId: string): Promise<void> {
-    const stmt = this.db.prepare('DELETE FROM worker_leases WHERE resource_id = ? AND worker_id = ?');
-    stmt.run(resourceId, workerId);
+    return this.txCoordinator.withOperation('write', () => {
+      const stmt = this.db.prepare('DELETE FROM worker_leases WHERE resource_id = ? AND worker_id = ?');
+      stmt.run(resourceId, workerId);
+    });
   }
 
   public async getLease(resourceId: string): Promise<WorkerLease | null> {
-    const row: any = this.db.prepare('SELECT * FROM worker_leases WHERE resource_id = ?').get(resourceId);
-    if (!row) return null;
-    return {
-      resourceId: row.resource_id,
-      workerId: row.worker_id,
-      acquiredAt: row.acquired_at,
-      expiresAt: row.expires_at,
-      renewedAt: row.renewed_at
-    };
+    return this.txCoordinator.withOperation('read', () => {
+      const row: any = this.db.prepare('SELECT * FROM worker_leases WHERE resource_id = ?').get(resourceId);
+      if (!row) return null;
+      return {
+        resourceId: row.resource_id,
+        workerId: row.worker_id,
+        acquiredAt: row.acquired_at,
+        expiresAt: row.expires_at,
+        renewedAt: row.renewed_at
+      };
+    });
   }
 
   public async listExpiredLeases(): Promise<WorkerLease[]> {
-    const now = Date.now();
-    const rows: any[] = this.db.prepare('SELECT * FROM worker_leases WHERE expires_at <= ?').all(now);
-    return rows.map((r) => ({
-      resourceId: r.resource_id,
-      workerId: r.worker_id,
-      acquiredAt: r.acquired_at,
-      expiresAt: r.expires_at,
-      renewedAt: r.renewed_at
-    }));
+    return this.txCoordinator.withOperation('read', () => {
+      const now = Date.now();
+      const rows: any[] = this.db.prepare('SELECT * FROM worker_leases WHERE expires_at <= ?').all(now);
+      return rows.map((r) => ({
+        resourceId: r.resource_id,
+        workerId: r.worker_id,
+        acquiredAt: r.acquired_at,
+        expiresAt: r.expires_at,
+        renewedAt: r.renewed_at
+      }));
+    });
   }
 
   // ==========================================
   // Legacy Intent & Settlement CRUD
   // ==========================================
 
-  public async createIntent(intent: PersistentIntent): Promise<void> {
-    const existing = this.db.prepare('SELECT intent_id FROM intents WHERE intent_id = ?').get(intent.intentId);
-    if (existing) {
-      throw new Error(`[SQLiteRepo] Duplicate intent ID: ${intent.intentId}`);
-    }
-
-    const nonceCheck = this.db.prepare(
-      'SELECT intent_id FROM intents WHERE LOWER(user_address) = ? AND source_chain_id = ? AND destination_chain_id = ? AND nonce = ?'
-    ).get(intent.userAddress.toLowerCase(), intent.sourceChainId, intent.destinationChainId, intent.nonce);
-
-    if (nonceCheck) {
-      throw new Error(`[SQLiteRepo] Nonce replay detected for ${intent.userAddress} (nonce: ${intent.nonce})`);
-    }
-
-    const stmt = this.db.prepare(`
-      INSERT INTO intents (
-        intent_id, user_address, source_chain_id, destination_chain_id,
-        source_token_address, source_token_symbol, destination_token_address, destination_token_symbol,
-        amount_in_raw, expected_amount_out_raw, min_amount_out_raw,
-        provider, route_id, nonce, deadline, status,
-        source_tx_hash, destination_tx_hash, solver_id, lease_owner, lease_expires_at, error_message,
-        created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?
-      )
-    `);
-
-    stmt.run(
-      intent.intentId,
-      intent.userAddress,
-      intent.sourceChainId,
-      intent.destinationChainId,
-      intent.sourceTokenAddress,
-      intent.sourceTokenSymbol ?? null,
-      intent.destinationTokenAddress,
-      intent.destinationTokenSymbol ?? null,
-      intent.amountInRaw,
-      intent.expectedAmountOutRaw ?? null,
-      intent.minAmountOutRaw,
-      intent.provider ?? null,
-      intent.routeId ?? null,
-      intent.nonce ?? null,
-      intent.deadline,
-      intent.status,
-      intent.sourceTxHash || null,
-      intent.destinationTxHash || null,
-      intent.solverId || null,
-      intent.leaseOwner || null,
-      intent.leaseExpiresAt || null,
-      intent.errorMessage || null,
-      intent.createdAt || Date.now(),
-      intent.updatedAt || Date.now()
-    );
-  }
-
-  public async getIntent(intentId: string): Promise<PersistentIntent | null> {
+  private getIntentCore(intentId: string): PersistentIntent | null {
     const row: any = this.db.prepare('SELECT * FROM intents WHERE intent_id = ?').get(intentId);
     if (!row) return null;
     return this.mapRowToIntent(row);
   }
 
+  public async createIntent(intent: PersistentIntent): Promise<void> {
+    return this.txCoordinator.withOperation('write', () => {
+      const existing = this.db.prepare('SELECT intent_id FROM intents WHERE intent_id = ?').get(intent.intentId);
+      if (existing) {
+        throw new Error(`[SQLiteRepo] Duplicate intent ID: ${intent.intentId}`);
+      }
+
+      const nonceCheck = this.db.prepare(
+        'SELECT intent_id FROM intents WHERE LOWER(user_address) = ? AND source_chain_id = ? AND destination_chain_id = ? AND nonce = ?'
+      ).get(intent.userAddress.toLowerCase(), intent.sourceChainId, intent.destinationChainId, intent.nonce);
+
+      if (nonceCheck) {
+        throw new Error(`[SQLiteRepo] Nonce replay detected for ${intent.userAddress} (nonce: ${intent.nonce})`);
+      }
+
+      const stmt = this.db.prepare(`
+        INSERT INTO intents (
+          intent_id, user_address, source_chain_id, destination_chain_id,
+          source_token_address, source_token_symbol, destination_token_address, destination_token_symbol,
+          amount_in_raw, expected_amount_out_raw, min_amount_out_raw,
+          provider, route_id, nonce, deadline, status,
+          source_tx_hash, destination_tx_hash, solver_id, lease_owner, lease_expires_at, error_message,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?
+        )
+      `);
+
+      stmt.run(
+        intent.intentId,
+        intent.userAddress,
+        intent.sourceChainId,
+        intent.destinationChainId,
+        intent.sourceTokenAddress,
+        intent.sourceTokenSymbol ?? null,
+        intent.destinationTokenAddress,
+        intent.destinationTokenSymbol ?? null,
+        intent.amountInRaw,
+        intent.expectedAmountOutRaw ?? null,
+        intent.minAmountOutRaw,
+        intent.provider ?? null,
+        intent.routeId ?? null,
+        intent.nonce ?? null,
+        intent.deadline,
+        intent.status,
+        intent.sourceTxHash || null,
+        intent.destinationTxHash || null,
+        intent.solverId || null,
+        intent.leaseOwner || null,
+        intent.leaseExpiresAt || null,
+        intent.errorMessage || null,
+        intent.createdAt || Date.now(),
+        intent.updatedAt || Date.now()
+      );
+    });
+  }
+
+  public async getIntent(intentId: string): Promise<PersistentIntent | null> {
+    return this.txCoordinator.withOperation('read', () => this.getIntentCore(intentId));
+  }
+
   public async updateIntent(intentId: string, updates: Partial<PersistentIntent>): Promise<PersistentIntent> {
-    const current = await this.getIntent(intentId);
-    if (!current) {
-      throw new Error(`[SQLiteRepo] Intent ${intentId} not found`);
-    }
+    return this.txCoordinator.withOperation('write', () => {
+      const current = this.getIntentCore(intentId);
+      if (!current) {
+        throw new Error(`[SQLiteRepo] Intent ${intentId} not found`);
+      }
 
-    if (updates.status && updates.status !== current.status) {
-      validateSettlementStateTransition(current.status, updates.status);
-    }
+      if (updates.status && updates.status !== current.status) {
+        validateSettlementStateTransition(current.status, updates.status);
+      }
 
-    const updated: PersistentIntent = {
-      ...current,
-      ...updates,
-      updatedAt: Date.now()
-    };
+      const updated: PersistentIntent = {
+        ...current,
+        ...updates,
+        updatedAt: Date.now()
+      };
 
-    const stmt = this.db.prepare(`
-      UPDATE intents SET
-        status = ?,
-        source_tx_hash = ?,
-        destination_tx_hash = ?,
-        solver_id = ?,
-        lease_owner = ?,
-        lease_expires_at = ?,
-        error_message = ?,
-        updated_at = ?
-      WHERE intent_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        UPDATE intents SET
+          status = ?,
+          source_tx_hash = ?,
+          destination_tx_hash = ?,
+          solver_id = ?,
+          lease_owner = ?,
+          lease_expires_at = ?,
+          error_message = ?,
+          updated_at = ?
+        WHERE intent_id = ?
+      `);
 
-    stmt.run(
-      updated.status,
-      updated.sourceTxHash || null,
-      updated.destinationTxHash || null,
-      updated.solverId || null,
-      updated.leaseOwner || null,
-      updated.leaseExpiresAt || null,
-      updated.errorMessage || null,
-      updated.updatedAt,
-      intentId
-    );
+      stmt.run(
+        updated.status,
+        updated.sourceTxHash || null,
+        updated.destinationTxHash || null,
+        updated.solverId || null,
+        updated.leaseOwner || null,
+        updated.leaseExpiresAt || null,
+        updated.errorMessage || null,
+        updated.updatedAt,
+        intentId
+      );
 
-    return updated;
+      return updated;
+    });
   }
 
   public async listPendingIntents(): Promise<PersistentIntent[]> {
-    const rows: any[] = this.db.prepare(
-      "SELECT * FROM intents WHERE status IN ('CREATED', 'SIGNED', 'SUBMITTED', 'ACCEPTED', 'FULFILLING')"
-    ).all();
-    return rows.map((r) => this.mapRowToIntent(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare(
+        "SELECT * FROM intents WHERE status IN ('CREATED', 'SIGNED', 'SUBMITTED', 'ACCEPTED', 'FULFILLING')"
+      ).all();
+      return rows.map((r) => this.mapRowToIntent(r));
+    });
   }
 
   public async listRecoverableIntents(): Promise<PersistentIntent[]> {
-    const rows: any[] = this.db.prepare(
-      "SELECT * FROM intents WHERE status NOT IN ('SETTLED', 'FAILED', 'REFUNDED', 'CANCELLED')"
-    ).all();
-    return rows.map((r) => this.mapRowToIntent(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare(
+        "SELECT * FROM intents WHERE status NOT IN ('SETTLED', 'FAILED', 'REFUNDED', 'CANCELLED')"
+      ).all();
+      return rows.map((r) => this.mapRowToIntent(r));
+    });
   }
 
   public async claimIntentLease(intentId: string, workerId: string, leaseDurationMs: number): Promise<boolean> {
-    const now = Date.now();
-    const expiresAt = now + leaseDurationMs;
-    const stmt = this.db.prepare(`
-      UPDATE intents SET
-        lease_owner = ?,
-        lease_expires_at = ?,
-        updated_at = ?
-      WHERE intent_id = ?
-        AND (lease_owner IS NULL OR lease_expires_at <= ? OR lease_owner = ?)
-    `);
-    const result = stmt.run(workerId, expiresAt, now, intentId, now, workerId);
-    return Number(result.changes) > 0;
+    return this.txCoordinator.withOperation('write', () => {
+      const now = Date.now();
+      const expiresAt = now + leaseDurationMs;
+      const stmt = this.db.prepare(`
+        UPDATE intents SET
+          lease_owner = ?,
+          lease_expires_at = ?,
+          updated_at = ?
+        WHERE intent_id = ?
+          AND (lease_owner IS NULL OR lease_expires_at <= ? OR lease_owner = ?)
+      `);
+      const result = stmt.run(workerId, expiresAt, now, intentId, now, workerId);
+      return Number(result.changes) > 0;
+    });
   }
 
   public async releaseIntentLease(intentId: string, workerId: string): Promise<void> {
-    const stmt = this.db.prepare(
-      'UPDATE intents SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE intent_id = ? AND lease_owner = ?'
-    );
-    stmt.run(Date.now(), intentId, workerId);
+    return this.txCoordinator.withOperation('write', () => {
+      const stmt = this.db.prepare(
+        'UPDATE intents SET lease_owner = NULL, lease_expires_at = NULL, updated_at = ? WHERE intent_id = ? AND lease_owner = ?'
+      );
+      stmt.run(Date.now(), intentId, workerId);
+    });
   }
 
-  public async createStep(step: PersistentExecutionStep): Promise<void> {
-    const stmt = this.db.prepare(`
-      INSERT INTO execution_steps (
-        step_id, intent_id, step_index, type, chain_id, status,
-        depends_on, target_address, token_address, amount_raw, tx_hash, error,
-        created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?
-      )
-    `);
-
-    stmt.run(
-      step.stepId,
-      step.intentId,
-      step.stepIndex,
-      step.type,
-      step.chainId,
-      step.status,
-      JSON.stringify(step.dependsOn || []),
-      step.targetAddress || null,
-      step.tokenAddress || null,
-      step.amountRaw || null,
-      step.txHash || null,
-      step.error || null,
-      step.createdAt || Date.now(),
-      step.updatedAt || Date.now()
-    );
-  }
-
-  public async getStep(stepId: string): Promise<PersistentExecutionStep | null> {
+  private getStepCore(stepId: string): PersistentExecutionStep | null {
     const row: any = this.db.prepare('SELECT * FROM execution_steps WHERE step_id = ?').get(stepId);
     if (!row) return null;
     return this.mapRowToStep(row);
   }
 
+  public async createStep(step: PersistentExecutionStep): Promise<void> {
+    return this.txCoordinator.withOperation('write', () => {
+      const stmt = this.db.prepare(`
+        INSERT INTO execution_steps (
+          step_id, intent_id, step_index, type, chain_id, status,
+          depends_on, target_address, token_address, amount_raw, tx_hash, error,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?
+        )
+      `);
+
+      stmt.run(
+        step.stepId,
+        step.intentId,
+        step.stepIndex,
+        step.type,
+        step.chainId,
+        step.status,
+        JSON.stringify(step.dependsOn || []),
+        step.targetAddress || null,
+        step.tokenAddress || null,
+        step.amountRaw || null,
+        step.txHash || null,
+        step.error || null,
+        step.createdAt || Date.now(),
+        step.updatedAt || Date.now()
+      );
+    });
+  }
+
+  public async getStep(stepId: string): Promise<PersistentExecutionStep | null> {
+    return this.txCoordinator.withOperation('read', () => this.getStepCore(stepId));
+  }
+
   public async getStepsForIntent(intentId: string): Promise<PersistentExecutionStep[]> {
-    const rows: any[] = this.db.prepare(
-      'SELECT * FROM execution_steps WHERE intent_id = ? ORDER BY step_index ASC'
-    ).all(intentId);
-    return rows.map((r) => this.mapRowToStep(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare(
+        'SELECT * FROM execution_steps WHERE intent_id = ? ORDER BY step_index ASC'
+      ).all(intentId);
+      return rows.map((r) => this.mapRowToStep(r));
+    });
   }
 
   public async updateStep(stepId: string, updates: Partial<PersistentExecutionStep>): Promise<PersistentExecutionStep> {
-    const current = await this.getStep(stepId);
-    if (!current) {
-      throw new Error(`[SQLiteRepo] Step ${stepId} not found`);
-    }
+    return this.txCoordinator.withOperation('write', () => {
+      const current = this.getStepCore(stepId);
+      if (!current) {
+        throw new Error(`[SQLiteRepo] Step ${stepId} not found`);
+      }
 
-    const updated: PersistentExecutionStep = {
-      ...current,
-      ...updates,
-      updatedAt: Date.now()
-    };
+      const updated: PersistentExecutionStep = {
+        ...current,
+        ...updates,
+        updatedAt: Date.now()
+      };
 
-    const stmt = this.db.prepare(`
-      UPDATE execution_steps SET
-        status = ?,
-        tx_hash = ?,
-        error = ?,
-        updated_at = ?
-      WHERE step_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        UPDATE execution_steps SET
+          status = ?,
+          tx_hash = ?,
+          error = ?,
+          updated_at = ?
+        WHERE step_id = ?
+      `);
 
-    stmt.run(
-      updated.status,
-      updated.txHash || null,
-      updated.error || null,
-      updated.updatedAt,
-      stepId
-    );
+      stmt.run(
+        updated.status,
+        updated.txHash || null,
+        updated.error || null,
+        updated.updatedAt,
+        stepId
+      );
 
-    return updated;
+      return updated;
+    });
   }
 
-  public async createProviderOrder(order: PersistentProviderOrder): Promise<void> {
-    const stmt = this.db.prepare(`
-      INSERT INTO provider_orders (
-        order_id, intent_id, provider, source_chain_id, destination_chain_id,
-        source_tx_hash, destination_tx_hash, recipient, quote_json, status, error_message,
-        created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?,
-        ?, ?
-      )
-    `);
-
-    stmt.run(
-      order.orderId,
-      order.intentId,
-      order.provider,
-      order.sourceChainId,
-      order.destinationChainId,
-      order.sourceTxHash,
-      order.destinationTxHash || null,
-      order.recipient,
-      order.quoteJson,
-      order.status,
-      order.errorMessage || null,
-      order.createdAt || Date.now(),
-      order.updatedAt || Date.now()
-    );
-  }
-
-  public async getProviderOrder(orderId: string): Promise<PersistentProviderOrder | null> {
+  private getProviderOrderCore(orderId: string): PersistentProviderOrder | null {
     const row: any = this.db.prepare('SELECT * FROM provider_orders WHERE order_id = ?').get(orderId);
     if (!row) return null;
     return this.mapRowToOrder(row);
   }
 
+  public async createProviderOrder(order: PersistentProviderOrder): Promise<void> {
+    return this.txCoordinator.withOperation('write', () => {
+      const stmt = this.db.prepare(`
+        INSERT INTO provider_orders (
+          order_id, intent_id, provider, source_chain_id, destination_chain_id,
+          source_tx_hash, destination_tx_hash, recipient, quote_json, status, error_message,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?
+        )
+      `);
+
+      stmt.run(
+        order.orderId,
+        order.intentId,
+        order.provider,
+        order.sourceChainId,
+        order.destinationChainId,
+        order.sourceTxHash,
+        order.destinationTxHash || null,
+        order.recipient,
+        order.quoteJson,
+        order.status,
+        order.errorMessage || null,
+        order.createdAt || Date.now(),
+        order.updatedAt || Date.now()
+      );
+    });
+  }
+
+  public async getProviderOrder(orderId: string): Promise<PersistentProviderOrder | null> {
+    return this.txCoordinator.withOperation('read', () => this.getProviderOrderCore(orderId));
+  }
+
   public async getProviderOrderBySourceTx(sourceTxHash: string): Promise<PersistentProviderOrder | null> {
-    const row: any = this.db.prepare(
-      'SELECT * FROM provider_orders WHERE LOWER(source_tx_hash) = ?'
-    ).get(sourceTxHash.toLowerCase());
-    if (!row) return null;
-    return this.mapRowToOrder(row);
+    return this.txCoordinator.withOperation('read', () => {
+      const row: any = this.db.prepare(
+        'SELECT * FROM provider_orders WHERE LOWER(source_tx_hash) = ?'
+      ).get(sourceTxHash.toLowerCase());
+      if (!row) return null;
+      return this.mapRowToOrder(row);
+    });
   }
 
   public async updateProviderOrder(orderId: string, updates: Partial<PersistentProviderOrder>): Promise<PersistentProviderOrder> {
-    const current = await this.getProviderOrder(orderId);
-    if (!current) {
-      throw new Error(`[SQLiteRepo] Provider order ${orderId} not found`);
-    }
+    return this.txCoordinator.withOperation('write', () => {
+      const current = this.getProviderOrderCore(orderId);
+      if (!current) {
+        throw new Error(`[SQLiteRepo] Provider order ${orderId} not found`);
+      }
 
-    const updated: PersistentProviderOrder = {
-      ...current,
-      ...updates,
-      updatedAt: Date.now()
-    };
+      const updated: PersistentProviderOrder = {
+        ...current,
+        ...updates,
+        updatedAt: Date.now()
+      };
 
-    const stmt = this.db.prepare(`
-      UPDATE provider_orders SET
-        destination_tx_hash = ?,
-        status = ?,
-        error_message = ?,
-        updated_at = ?
-      WHERE order_id = ?
-    `);
+      const stmt = this.db.prepare(`
+        UPDATE provider_orders SET
+          destination_tx_hash = ?,
+          status = ?,
+          error_message = ?,
+          updated_at = ?
+        WHERE order_id = ?
+      `);
 
-    stmt.run(
-      updated.destinationTxHash || null,
-      updated.status,
-      updated.errorMessage || null,
-      updated.updatedAt,
-      orderId
-    );
+      stmt.run(
+        updated.destinationTxHash || null,
+        updated.status,
+        updated.errorMessage || null,
+        updated.updatedAt,
+        orderId
+      );
 
-    return updated;
+      return updated;
+    });
   }
 
   public async listActiveProviderOrders(): Promise<PersistentProviderOrder[]> {
-    const rows: any[] = this.db.prepare(
-      "SELECT * FROM provider_orders WHERE status IN ('ACCEPTED', 'FULFILLING', 'DESTINATION_FILLED', 'SETTLING')"
-    ).all();
-    return rows.map((r) => this.mapRowToOrder(r));
+    return this.txCoordinator.withOperation('read', () => {
+      const rows: any[] = this.db.prepare(
+        "SELECT * FROM provider_orders WHERE status IN ('ACCEPTED', 'FULFILLING', 'DESTINATION_FILLED', 'SETTLING')"
+      ).all();
+      return rows.map((r) => this.mapRowToOrder(r));
+    });
   }
 
   public async recordSettlement(settlement: PersistentSettlement): Promise<void> {
-    const now = settlement.verifiedAt || Date.now();
-    const stmt = this.db.prepare(`
-      INSERT INTO settlements (
-        intent_id, destination_tx_hash, destination_chain_id,
-        token_address, token_symbol, recipient,
-        expected_amount_raw, actual_amount_raw, verified, verified_at
-      ) VALUES (
-        ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?
-      )
-      ON CONFLICT(intent_id) DO UPDATE SET
-        destination_tx_hash = excluded.destination_tx_hash,
-        destination_chain_id = excluded.destination_chain_id,
-        token_address = excluded.token_address,
-        token_symbol = excluded.token_symbol,
-        recipient = excluded.recipient,
-        expected_amount_raw = excluded.expected_amount_raw,
-        actual_amount_raw = excluded.actual_amount_raw,
-        verified = CASE WHEN settlements.verified = 1 THEN 1 ELSE excluded.verified END,
-        verified_at = CASE WHEN settlements.verified = 1 THEN settlements.verified_at ELSE excluded.verified_at END
-      WHERE settlements.verified = 0 OR excluded.verified = 1
-    `);
+    return this.txCoordinator.withOperation('write', () => {
+      const now = settlement.verifiedAt || Date.now();
+      const stmt = this.db.prepare(`
+        INSERT INTO settlements (
+          intent_id, destination_tx_hash, destination_chain_id,
+          token_address, token_symbol, recipient,
+          expected_amount_raw, actual_amount_raw, verified, verified_at
+        ) VALUES (
+          ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?
+        )
+        ON CONFLICT(intent_id) DO UPDATE SET
+          destination_tx_hash = excluded.destination_tx_hash,
+          destination_chain_id = excluded.destination_chain_id,
+          token_address = excluded.token_address,
+          token_symbol = excluded.token_symbol,
+          recipient = excluded.recipient,
+          expected_amount_raw = excluded.expected_amount_raw,
+          actual_amount_raw = excluded.actual_amount_raw,
+          verified = CASE WHEN settlements.verified = 1 THEN 1 ELSE excluded.verified END,
+          verified_at = CASE WHEN settlements.verified = 1 THEN settlements.verified_at ELSE excluded.verified_at END
+        WHERE settlements.verified = 0 OR excluded.verified = 1
+      `);
 
-    stmt.run(
-      settlement.intentId,
-      settlement.destinationTxHash || null,
-      settlement.destinationChainId,
-      settlement.tokenAddress,
-      settlement.tokenSymbol ?? null,
-      settlement.recipient,
-      settlement.expectedAmountRaw,
-      settlement.actualAmountRaw,
-      settlement.verified ? 1 : 0,
-      now
-    );
+      stmt.run(
+        settlement.intentId,
+        settlement.destinationTxHash || null,
+        settlement.destinationChainId,
+        settlement.tokenAddress,
+        settlement.tokenSymbol ?? null,
+        settlement.recipient,
+        settlement.expectedAmountRaw,
+        settlement.actualAmountRaw,
+        settlement.verified ? 1 : 0,
+        now
+      );
+    });
   }
 
   public async getSettlement(intentId: string): Promise<PersistentSettlement | null> {
-    const row: any = this.db.prepare('SELECT * FROM settlements WHERE intent_id = ?').get(intentId);
-    if (!row) return null;
-    return {
-      intentId: row.intent_id,
-      destinationTxHash: row.destination_tx_hash,
-      destinationChainId: row.destination_chain_id,
-      tokenAddress: row.token_address,
-      tokenSymbol: row.token_symbol,
-      recipient: row.recipient,
-      expectedAmountRaw: row.expected_amount_raw,
-      actualAmountRaw: row.actual_amount_raw,
-      verified: Boolean(row.verified),
-      verifiedAt: row.verified_at
-    };
+    return this.txCoordinator.withOperation('read', () => {
+      const row: any = this.db.prepare('SELECT * FROM settlements WHERE intent_id = ?').get(intentId);
+      if (!row) return null;
+      return {
+        intentId: row.intent_id,
+        destinationTxHash: row.destination_tx_hash,
+        destinationChainId: row.destination_chain_id,
+        tokenAddress: row.token_address,
+        tokenSymbol: row.token_symbol,
+        recipient: row.recipient,
+        expectedAmountRaw: row.expected_amount_raw,
+        actualAmountRaw: row.actual_amount_raw,
+        verified: Boolean(row.verified),
+        verifiedAt: row.verified_at
+      };
+    });
+  }
+
+  public async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    return this.txCoordinator.runInTransaction<T, string>(
+      {
+        beginRoot: () => {
+          this.db.exec('BEGIN IMMEDIATE');
+          return 'ROOT';
+        },
+        commitRoot: () => {
+          this.db.exec('COMMIT');
+        },
+        rollbackRoot: () => {
+          this.db.exec('ROLLBACK');
+        },
+        beginNested: () => {
+          const spName = `elis_sp_${++this.savepointSeq}`;
+          this.db.exec(`SAVEPOINT ${spName}`);
+          return spName;
+        },
+        commitNested: (spName) => {
+          this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+        },
+        rollbackNested: (spName) => {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+          this.db.exec(`RELEASE SAVEPOINT ${spName}`);
+        }
+      },
+      fn
+    );
   }
 
   public async atomicRecordSourceSubmission(params: {
@@ -1131,11 +1244,26 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
     providerOrderId: string;
     order: PersistentProviderOrder;
   }): Promise<void> {
-    const { intentId, stepId, sourceTxHash, order } = params;
-    const now = Date.now();
+    await this.runInTransaction(async () => {
+      const { intentId, stepId, sourceTxHash, order } = params;
+      const paramOrderId = typeof params.providerOrderId === 'string' ? params.providerOrderId.trim() : '';
+      const resolvedOrderId = typeof order?.orderId === 'string' ? order.orderId.trim() : '';
+      if (!paramOrderId || !resolvedOrderId || paramOrderId !== resolvedOrderId) {
+        throw new Error(
+          `[SQLiteRepo] Provider order ID mismatch: params.providerOrderId (${String(params.providerOrderId)}) does not match order.orderId (${String(order?.orderId)})`
+        );
+      }
 
-    this.db.exec('BEGIN TRANSACTION');
-    try {
+      const terminalStates = ['SETTLED', 'REFUNDED', 'CANCELLED', 'FAILED'];
+      const existingOrderRow: any = this.db.prepare('SELECT status FROM provider_orders WHERE order_id = ?').get(order.orderId);
+      if (existingOrderRow && terminalStates.includes(existingOrderRow.status)) {
+        throw new Error(
+          `[SQLiteRepo] Cannot record submission for provider order ${order.orderId}: order is already in terminal status ${existingOrderRow.status}`
+        );
+      }
+
+      const now = Date.now();
+
       // 1. Update intent (must not be in terminal state)
       const intentRes = this.db.prepare(`
         UPDATE intents SET source_tx_hash = ?, status = 'FULFILLING', updated_at = ?
@@ -1151,7 +1279,7 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
         UPDATE execution_steps SET tx_hash = ?, status = 'ACTIVE', updated_at = ? WHERE step_id = ?
       `).run(sourceTxHash, now, stepId);
 
-      // 3. Register provider order with explicit conflict handling
+      // 3. Register provider order with explicit conflict and terminal-state protection
       this.db.prepare(`
         INSERT INTO provider_orders (
           order_id, intent_id, provider, source_chain_id, destination_chain_id,
@@ -1166,6 +1294,7 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
           source_tx_hash = excluded.source_tx_hash,
           status = excluded.status,
           updated_at = excluded.updated_at
+        WHERE provider_orders.status NOT IN ('SETTLED', 'REFUNDED', 'CANCELLED', 'FAILED')
       `).run(
         order.orderId,
         intentId,
@@ -1181,25 +1310,22 @@ export class SQLiteCrossChainStateRepository implements CrossChainStateRepositor
         now,
         now
       );
-
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   public async clearAll(): Promise<void> {
-    this.db.exec(`
-      DELETE FROM settlements;
-      DELETE FROM provider_orders;
-      DELETE FROM execution_steps;
-      DELETE FROM intents;
-      DELETE FROM transactions;
-      DELETE FROM plan_steps;
-      DELETE FROM execution_plans;
-      DELETE FROM worker_leases;
-    `);
+    return this.txCoordinator.withOperation('write', () => {
+      this.db.exec(`
+        DELETE FROM settlements;
+        DELETE FROM provider_orders;
+        DELETE FROM execution_steps;
+        DELETE FROM intents;
+        DELETE FROM transactions;
+        DELETE FROM plan_steps;
+        DELETE FROM execution_plans;
+        DELETE FROM worker_leases;
+      `);
+    });
   }
 
   private mapRowToPlanStep(row: any): ExecutionPlanStep {

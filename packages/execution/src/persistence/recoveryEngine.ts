@@ -1,9 +1,13 @@
 import { defaultChainRegistry } from '@elis/chains';
 import { defaultCrossChainAggregator, CrossChainAggregator } from '@elis/routing';
+import { PersistentIntent, PersistentProviderOrder } from '@elis/types';
 import { CrossChainStateRepository } from './repository';
 import { defaultEVMAdapter, EVMExecutionAdapter } from '../adapters/evmAdapter';
 import { MultiProviderRpcClient, defaultMultiProviderRpcClient } from '../providers/multiProviderRpcClient';
 import { CrossChainStatusReconciler } from '../reconciliation/statusReconciler';
+import { verifyDestinationSettlement } from '../crosschain/authoritativeDestinationVerifier';
+
+const EXACT_POSITIVE_INT_REGEX = /^[1-9][0-9]*$/;
 export interface RecoveryResult {
     entityId: string;
     intentId?: string;
@@ -349,6 +353,24 @@ export class CrossChainRecoveryEngine {
             const order = await this.repository.getProviderOrder(intentId);
             const steps = await this.repository.getStepsForIntent(intentId);
             const prevStatus = intent.status;
+            const existingSettlement = typeof this.repository.getSettlement === 'function'
+                ? await this.repository.getSettlement(intentId).catch(() => null)
+                : null;
+            if (intent.status === 'SETTLED' &&
+                existingSettlement?.verified &&
+                existingSettlement.destinationTxHash &&
+                EXACT_POSITIVE_INT_REGEX.test(existingSettlement.actualAmountRaw || '')) {
+                return {
+                    entityId: intentId,
+                    intentId,
+                    entityType: 'INTENT',
+                    previousStatus: prevStatus,
+                    reconciledStatus: 'SETTLED',
+                    actionTaken: 'ALREADY_SETTLED_PRESERVED',
+                    sourceTxHash: intent.sourceTxHash,
+                    destinationTxHash: existingSettlement.destinationTxHash
+                };
+            }
             if (intent.sourceTxHash) {
                 const sourceRpc = this.getRpcRunner(intent.sourceChainId);
                 const txState = await this.queryTransactionStatus(intent.sourceTxHash, sourceRpc);
@@ -393,37 +415,38 @@ export class CrossChainRecoveryEngine {
                         const providerStatus = await providerAdapter.getStatus(order.sourceTxHash, quote);
                         if (providerStatus.state === 'DESTINATION_FILLED' && providerStatus.destinationTxHash) {
                             const destRpc = this.getRpcRunner(intent.destinationChainId);
-                            const destTxState = await this.queryTransactionStatus(providerStatus.destinationTxHash, destRpc);
-                            if (destTxState.status === 'CONFIRMED' || destTxState.status === 'UNKNOWN_MOCKED') {
-                                await this.repository.updateProviderOrder(order.orderId, {
-                                    destinationTxHash: providerStatus.destinationTxHash,
-                                    status: 'SETTLED'
-                                });
-                                await this.repository.updateIntent(intentId, {
-                                    destinationTxHash: providerStatus.destinationTxHash,
-                                    status: 'SETTLED'
-                                });
-                                await this.repository.recordSettlement({
-                                    intentId,
-                                    destinationTxHash: providerStatus.destinationTxHash,
+                            const destTxState = await this.queryTransactionStatus(providerStatus.destinationTxHash, destRpc, intent.destinationChainId);
+                            if (destTxState.status === 'CONFIRMED' && destTxState.receipt) {
+                                const destVerification = verifyDestinationSettlement({
                                     destinationChainId: intent.destinationChainId,
-                                    tokenAddress: intent.destinationTokenAddress,
-                                    tokenSymbol: intent.destinationTokenSymbol,
-                                    recipient: intent.userAddress,
-                                    expectedAmountRaw: intent.expectedAmountOutRaw,
-                                    actualAmountRaw: intent.expectedAmountOutRaw,
-                                    verified: true,
-                                    verifiedAt: Date.now()
+                                    destinationTxHash: providerStatus.destinationTxHash,
+                                    expectedRecipient: intent.userAddress,
+                                    expectedToken: intent.destinationTokenAddress,
+                                    expectedMinAmountRaw: intent.minAmountOutRaw || '0',
+                                    receipt: destTxState.receipt,
+                                    intentId
                                 });
+                                if (destVerification.settlementStatus === 'DESTINATION_SETTLED' &&
+                                    EXACT_POSITIVE_INT_REGEX.test(destVerification.actualDeliveredAmountRaw || '')) {
+                                    return await this.commitVerifiedSettlement({
+                                        intent,
+                                        order,
+                                        destinationTxHash: providerStatus.destinationTxHash,
+                                        actualDeliveredAmountRaw: destVerification.actualDeliveredAmountRaw!,
+                                        prevStatus
+                                    });
+                                }
                                 return {
                                     entityId: intentId,
                                     intentId,
                                     entityType: 'INTENT',
                                     previousStatus: prevStatus,
-                                    reconciledStatus: 'SETTLED',
-                                    actionTaken: 'RECONCILED_SETTLED',
-                                    sourceTxHash: intent.sourceTxHash,
-                                    destinationTxHash: providerStatus.destinationTxHash
+                                    reconciledStatus: prevStatus,
+                                    actionTaken: destVerification.settlementStatus === 'STATUS_CONFLICT' || destVerification.settlementStatus === 'REORG_DETECTED'
+                                        ? 'DESTINATION_EVIDENCE_CONFLICT'
+                                        : 'DESTINATION_EVIDENCE_UNVERIFIED',
+                                    destinationTxHash: providerStatus.destinationTxHash,
+                                    error: destVerification.conflictReason || 'Destination receipt lacked verifiable delivered output.'
                                 };
                             }
                             else if (destTxState.status === 'REVERTED') {
@@ -470,33 +493,36 @@ export class CrossChainRecoveryEngine {
             }
             if (intent.destinationTxHash && intent.status !== 'SETTLED' && intent.status !== 'FAILED') {
                 const destRpc = this.getRpcRunner(intent.destinationChainId);
-                const destTxState = await this.queryTransactionStatus(intent.destinationTxHash, destRpc);
-                if (destTxState.status === 'CONFIRMED' || destTxState.status === 'UNKNOWN_MOCKED') {
-                    await this.repository.updateIntent(intentId, { status: 'SETTLED' });
-                    if (order) {
-                        await this.repository.updateProviderOrder(order.orderId, { status: 'SETTLED', destinationTxHash: intent.destinationTxHash });
-                    }
-                    await this.repository.recordSettlement({
-                        intentId,
-                        destinationTxHash: intent.destinationTxHash,
+                const destTxState = await this.queryTransactionStatus(intent.destinationTxHash, destRpc, intent.destinationChainId);
+                if (destTxState.status === 'CONFIRMED' && destTxState.receipt) {
+                    const destVerification = verifyDestinationSettlement({
                         destinationChainId: intent.destinationChainId,
-                        tokenAddress: intent.destinationTokenAddress,
-                        tokenSymbol: intent.destinationTokenSymbol,
-                        recipient: intent.userAddress,
-                        expectedAmountRaw: intent.expectedAmountOutRaw,
-                        actualAmountRaw: intent.expectedAmountOutRaw,
-                        verified: true,
-                        verifiedAt: Date.now()
+                        destinationTxHash: intent.destinationTxHash,
+                        expectedRecipient: intent.userAddress,
+                        expectedToken: intent.destinationTokenAddress,
+                        expectedMinAmountRaw: intent.minAmountOutRaw || '0',
+                        receipt: destTxState.receipt,
+                        intentId
                     });
+                    if (destVerification.settlementStatus === 'DESTINATION_SETTLED' &&
+                        EXACT_POSITIVE_INT_REGEX.test(destVerification.actualDeliveredAmountRaw || '')) {
+                        return await this.commitVerifiedSettlement({
+                            intent,
+                            order,
+                            destinationTxHash: intent.destinationTxHash,
+                            actualDeliveredAmountRaw: destVerification.actualDeliveredAmountRaw!,
+                            prevStatus
+                        });
+                    }
                     return {
                         entityId: intentId,
                         intentId,
                         entityType: 'INTENT',
                         previousStatus: prevStatus,
-                        reconciledStatus: 'SETTLED',
-                        actionTaken: 'RECONCILED_SETTLED',
-                        sourceTxHash: intent.sourceTxHash,
-                        destinationTxHash: intent.destinationTxHash
+                        reconciledStatus: prevStatus,
+                        actionTaken: 'DESTINATION_EVIDENCE_UNVERIFIED',
+                        destinationTxHash: intent.destinationTxHash,
+                        error: destVerification.conflictReason || 'Destination receipt lacked verifiable delivered output.'
                     };
                 }
                 else if (destTxState.status === 'REVERTED') {
@@ -528,6 +554,85 @@ export class CrossChainRecoveryEngine {
             await this.repository.releaseIntentLease(intentId, this.workerId);
         }
     }
+    private async commitVerifiedSettlement(params: {
+        intent: PersistentIntent;
+        order: PersistentProviderOrder | null;
+        destinationTxHash: string;
+        actualDeliveredAmountRaw: string;
+        prevStatus: string;
+    }): Promise<RecoveryResult> {
+        const { intent, order, destinationTxHash, actualDeliveredAmountRaw, prevStatus } = params;
+        const usesRepoTx = typeof this.repository.runInTransaction === 'function';
+        const runRepoTx = usesRepoTx
+            ? this.repository.runInTransaction!.bind(this.repository)
+            : async <T>(fn: () => Promise<T>) => fn();
+        let orderMarkedSettled = false;
+        try {
+            await runRepoTx(async () => {
+                const existingSettlement = typeof this.repository.getSettlement === 'function'
+                    ? await this.repository.getSettlement(intent.intentId)
+                    : null;
+                if (!existingSettlement?.verified) {
+                    await this.repository.recordSettlement({
+                        intentId: intent.intentId,
+                        destinationTxHash,
+                        destinationChainId: intent.destinationChainId,
+                        tokenAddress: intent.destinationTokenAddress,
+                        tokenSymbol: intent.destinationTokenSymbol,
+                        recipient: intent.userAddress,
+                        expectedAmountRaw: intent.expectedAmountOutRaw,
+                        actualAmountRaw: actualDeliveredAmountRaw,
+                        verified: true,
+                        verifiedAt: Date.now()
+                    });
+                }
+                const currentOrder = order ? await this.repository.getProviderOrder(order.orderId) : null;
+                if (currentOrder && currentOrder.status !== 'SETTLED') {
+                    await this.repository.updateProviderOrder(currentOrder.orderId, {
+                        destinationTxHash,
+                        status: 'SETTLED'
+                    });
+                    orderMarkedSettled = true;
+                }
+                const currentIntent = await this.repository.getIntent(intent.intentId);
+                if (currentIntent && currentIntent.status !== 'SETTLED') {
+                    await this.repository.updateIntent(intent.intentId, {
+                        destinationTxHash,
+                        status: 'SETTLED'
+                    });
+                }
+            });
+            return {
+                entityId: intent.intentId,
+                intentId: intent.intentId,
+                entityType: 'INTENT',
+                previousStatus: prevStatus,
+                reconciledStatus: 'SETTLED',
+                actionTaken: 'RECONCILED_SETTLED',
+                sourceTxHash: intent.sourceTxHash,
+                destinationTxHash
+            };
+        }
+        catch (persistErr: any) {
+            if (!usesRepoTx && orderMarkedSettled && order && order.status !== 'SETTLED') {
+                await this.repository.updateProviderOrder(order.orderId, {
+                    status: order.status,
+                    destinationTxHash: order.destinationTxHash
+                }).catch(() => { });
+            }
+            return {
+                entityId: intent.intentId,
+                intentId: intent.intentId,
+                entityType: 'INTENT',
+                previousStatus: prevStatus,
+                reconciledStatus: prevStatus === 'SETTLED' ? 'SETTLED' : prevStatus,
+                actionTaken: 'SETTLEMENT_PERSISTENCE_FAILED',
+                sourceTxHash: intent.sourceTxHash,
+                destinationTxHash,
+                error: persistErr?.message || String(persistErr)
+            };
+        }
+    }
     private getRpcRunner(chainId: string): any {
         if (this.rpcProviders[chainId])
             return this.rpcProviders[chainId];
@@ -535,14 +640,15 @@ export class CrossChainRecoveryEngine {
         return chain?.rpcEndpoints?.[0]?.url;
     }
     private async queryTransactionStatus(txHash: string, rpcRunner?: any, chainId?: string): Promise<{
-        status: 'CONFIRMED' | 'REVERTED' | 'PENDING' | 'NOT_FOUND' | 'UNKNOWN_MOCKED';
+        status: 'CONFIRMED' | 'REVERTED' | 'PENDING' | 'NOT_FOUND' | 'UNKNOWN';
+        receipt?: any;
     }> {
         if (typeof rpcRunner === 'object' && typeof rpcRunner.getTransactionReceipt === 'function') {
             try {
                 const receipt = await rpcRunner.getTransactionReceipt(txHash);
                 if (!receipt)
                     return { status: 'PENDING' };
-                return { status: receipt.status === 1 || receipt.status === '0x1' ? 'CONFIRMED' : 'REVERTED' };
+                return { status: receipt.status === 1 || receipt.status === '0x1' ? 'CONFIRMED' : 'REVERTED', receipt };
             }
             catch {
                 return { status: 'PENDING' };
@@ -565,7 +671,7 @@ export class CrossChainRecoveryEngine {
                     const json = await res.json();
                     if (json.result) {
                         const status = json.result.status;
-                        return { status: status === '0x1' || status === 1 ? 'CONFIRMED' : 'REVERTED' };
+                        return { status: status === '0x1' || status === 1 ? 'CONFIRMED' : 'REVERTED', receipt: json.result };
                     }
                     return { status: 'PENDING' };
                 }
@@ -577,7 +683,7 @@ export class CrossChainRecoveryEngine {
             try {
                 const receipt = await this.rpcClient.getTransactionReceipt(chainId, txHash);
                 if (receipt) {
-                    return { status: receipt.status === 1 || receipt.status === '0x1' ? 'CONFIRMED' : 'REVERTED' };
+                    return { status: receipt.status === 1 || receipt.status === '0x1' ? 'CONFIRMED' : 'REVERTED', receipt };
                 }
                 return { status: 'PENDING' };
             }
@@ -585,6 +691,6 @@ export class CrossChainRecoveryEngine {
                 return { status: 'PENDING' };
             }
         }
-        return { status: 'UNKNOWN_MOCKED' };
+        return { status: 'UNKNOWN' };
     }
 }

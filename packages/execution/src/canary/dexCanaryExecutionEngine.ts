@@ -2,10 +2,17 @@ import { Provider, Signer, ZeroAddress } from 'ethers';
 import type { ExecutionPlan, ExecutionPlanStep, AuthoritativeDexQuote, DexSwapTransaction, TokenIdentity } from '@elis/types';
 import { defaultAuthoritativeNetworkRegistry, AuthoritativeNetworkRegistry, AuthoritativeRpcProviderRegistry, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
 import { defaultAuthoritativeTokenRegistry, AuthoritativeTokenRegistry } from '@elis/tokens';
-import { LiveExecutionBlockedError, UnauthorizedExecutionError, SignerRequiredError, ReceiptRevertedError, EconomicSafetyBreachError, DexNetworkMismatchError, ConfigurationError, validateEvmAddress } from '@elis/contracts';
+import { LiveExecutionBlockedError, UnauthorizedExecutionError, SignerRequiredError, ReceiptRevertedError, EconomicSafetyBreachError, DexNetworkMismatchError, ConfigurationError, SourceSwapFailedError, StatusConflictError, BroadcastUncertainError, validateEvmAddress } from '@elis/contracts';
 import { defaultAuthoritativeDexRegistry, AuthoritativeDexRegistry, DexSimulationPipeline, RouteFreshnessValidator, isCapabilityAtLeast } from '@elis/routing';
-import { extractActualSourceSwapOutput } from '../crosschain/sourceSwapOutputExtractor';
+import { verifyAuthoritativeSourceSwapOutput, readVerifiedErc20Balance } from '../crosschain/sourceSwapOutputExtractor';
 import { assertPlanIntegrity, sealPlan } from '../executionPlanBuilder';
+import {
+    Q5_APPROVED_MAX_FRESHNESS_SECONDS,
+    Q5_APPROVED_MAX_NATIVE_PRINCIPAL_WEI,
+    Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI,
+    Q5_APPROVED_OPERATIONAL_GAS_RESERVE_WEI,
+    validateQ5ReserveAndWalletFloor
+} from '../signer/q5PolicyConstants';
 export function formatAmountHumanExact(amount: bigint, decimals: number): string {
     const divisor = 10n ** BigInt(decimals);
     const integerPart = amount / divisor;
@@ -166,21 +173,46 @@ export class DexCanaryExecutionEngine {
         if (!freshness.isFresh) {
             throw new EconomicSafetyBreachError(`CANARY_QUOTE_STALE: Quote is not fresh (${freshness.reason})`, 'quoteTimestamp', String(quote.quoteTimestamp), '<= freshnessLimit');
         }
-        const userAddr = config.userAddress || '0xd2206dB611d5677c8552A9DCBaDf3077aDB4Af88';
+        if (!config.userAddress) {
+            throw new ConfigurationError('Canary execution requires explicit userAddress (synthetic default prohibited)');
+        }
+        const userAddr = config.userAddress;
         validateEvmAddress(userAddr, 'userAddress');
         const recipientAddr = config.recipientAddress || userAddr;
         validateEvmAddress(recipientAddr, 'recipientAddress');
-        const txPayload: DexSwapTransaction = await adapter.buildSwapTransaction(quote, userAddr, recipientAddr, 300);
-        const userNativeBal = config.userNativeBalance ?? 1000000000000000000n;
-        const gasReserveMin = config.gasReserveMin ?? 10000000000000000n;
-        const userTokenBal = config.userTokenBalance ?? config.amountInRaw;
+        const txPayload: DexSwapTransaction = await adapter.buildSwapTransaction(quote, userAddr, recipientAddr, Q5_APPROVED_MAX_FRESHNESS_SECONDS);
+        let userNativeBal: bigint | undefined = config.userNativeBalance;
+        if (userNativeBal === undefined && config.provider && typeof config.provider.getBalance === 'function') {
+            userNativeBal = BigInt((await config.provider.getBalance(userAddr)).toString());
+        }
+        if (typeof userNativeBal !== 'bigint') {
+            throw new EconomicSafetyBreachError(
+                'CANARY_NATIVE_BALANCE_UNAVAILABLE: Authoritative observed userNativeBalance or provider.getBalance() is required (synthetic 1 ETH fallback prohibited)',
+                'userNativeBalance',
+                'MISSING',
+                `>= ${Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI}`
+            );
+        }
+        const gasReserveMin = config.gasReserveMin ?? Q5_APPROVED_OPERATIONAL_GAS_RESERVE_WEI;
+        let userTokenBal: bigint | undefined = config.userTokenBalance;
+        if (userTokenBal === undefined && config.provider && tokenIn.address) {
+            userTokenBal = await readVerifiedErc20Balance(tokenIn.address, userAddr, config.provider, chainId);
+        }
+        if (typeof userTokenBal !== 'bigint') {
+            throw new EconomicSafetyBreachError(
+                'CANARY_TOKEN_BALANCE_UNAVAILABLE: Authoritative userTokenBalance or on-chain ERC-20 balance check is required',
+                'userTokenBalance',
+                'MISSING',
+                `>= ${config.amountInRaw.toString()}`
+            );
+        }
         const simReport = await DexSimulationPipeline.execute(txPayload, quote, adapter, {
             userAddress: userAddr,
             userNativeBalance: userNativeBal,
             requiredGasReserve: gasReserveMin
         });
         let ethCallPassed = simReport.isAuthorized;
-        let ethEstimateGasPassed = true;
+        let ethEstimateGasPassed = false;
         let estimatedGasFromRpc: bigint | null = null;
         if (config.provider) {
             try {
@@ -424,14 +456,55 @@ export class DexCanaryExecutionEngine {
             let actualOutputVerified = false;
             let finalityVerified = false;
             let settlementVerified = false;
+            const balanceRunner = config.provider || (config.signer as any)?.provider || config.signer;
+            const outputBalanceBefore = tokenOut.address
+                ? await readVerifiedErc20Balance(tokenOut.address, recipientAddr, balanceRunner, chainId)
+                : undefined;
+            let submittedTxHash: string | null = null;
             let receipt = config.simulatedReceipt;
             if (!receipt && config.signer && typeof config.signer.sendTransaction === 'function') {
-                const feeData = await config.provider?.getFeeData();
-                const maxFeePerGas = ((feeData?.maxFeePerGas || 300000000000n) * 13n) / 10n;
-                const maxPriorityFeePerGas = ((feeData?.maxPriorityFeePerGas || 35000000000n) * 13n) / 10n;
-                const gasEstimatedBig = estimatedGasFromRpc ?? BigInt(txPayload.gasLimit || '500000');
-                const calculatedGasLimit = (gasEstimatedBig * 13n) / 10n;
-                const finalGasLimit = calculatedGasLimit > 650000n ? calculatedGasLimit : 650000n;
+                if (!config.provider || typeof config.provider.getFeeData !== 'function') {
+                    throw new EconomicSafetyBreachError(
+                        'CANARY_PROVIDER_FEE_DATA_UNAVAILABLE: Live canary broadcast requires authoritative provider.getFeeData()',
+                        'feeData',
+                        'UNAVAILABLE',
+                        'valid EIP-1559 FeeData'
+                    );
+                }
+                const feeData = await config.provider.getFeeData();
+                if (feeData?.maxFeePerGas == null || feeData.maxFeePerGas <= 0n) {
+                    throw new EconomicSafetyBreachError(
+                        'CANARY_MAX_FEE_UNAVAILABLE: Observed provider maxFeePerGas is required (synthetic 300 gwei fallback prohibited)',
+                        'maxFeePerGas',
+                        String(feeData?.maxFeePerGas ?? 'null'),
+                        '> 0'
+                    );
+                }
+                if (feeData?.maxPriorityFeePerGas == null || feeData.maxPriorityFeePerGas < 0n) {
+                    throw new EconomicSafetyBreachError(
+                        'CANARY_PRIORITY_FEE_UNAVAILABLE: Observed provider maxPriorityFeePerGas is required (synthetic 35 gwei fallback prohibited)',
+                        'maxPriorityFeePerGas',
+                        String(feeData?.maxPriorityFeePerGas ?? 'null'),
+                        '>= 0'
+                    );
+                }
+                if (estimatedGasFromRpc === null || estimatedGasFromRpc <= 0n || !ethEstimateGasPassed) {
+                    throw new EconomicSafetyBreachError(
+                        'CANARY_GAS_ESTIMATE_UNAVAILABLE: Live eth_estimateGas measurement is required (synthetic 500k/650k gas fallback prohibited)',
+                        'gasLimit',
+                        String(estimatedGasFromRpc ?? 'null'),
+                        '> 0'
+                    );
+                }
+                const maxFeePerGas = (feeData.maxFeePerGas * 13n) / 10n;
+                const maxPriorityFeePerGas = (feeData.maxPriorityFeePerGas * 13n) / 10n;
+                const finalGasLimit = (estimatedGasFromRpc * 12n) / 10n;
+                validateQ5ReserveAndWalletFloor({
+                    nativeBalanceWei: userNativeBal,
+                    nativePrincipalWei: BigInt(txPayload.value || '0'),
+                    gasLimit: finalGasLimit,
+                    maxFeePerGas
+                });
                 const tx = await config.signer.sendTransaction({
                     to: txPayload.router,
                     data: txPayload.calldata,
@@ -440,36 +513,73 @@ export class DexCanaryExecutionEngine {
                     maxFeePerGas,
                     maxPriorityFeePerGas
                 });
+                if (!tx || typeof tx.hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(tx.hash)) {
+                    throw new BroadcastUncertainError('Canary swap sendTransaction returned missing or invalid transaction hash.', {
+                        sender: derivedSignerAddress,
+                        chainId
+                    });
+                }
+                submittedTxHash = tx.hash;
                 transactionHash = tx.hash;
                 broadcastPerformed = true;
                 receipt = await tx.wait(2);
             }
-            if (receipt) {
-                broadcastPerformed = true;
-                transactionHash = receipt.transactionHash || receipt.hash || transactionHash;
-                blockNumber = receipt.blockNumber;
-                receiptStatus = receipt.status === 1 ? 'SUCCESS' : 'REVERTED';
-                gasUsed = BigInt(receipt.gasUsed || 150000n);
-                effectiveGasPrice = BigInt(receipt.effectiveGasPrice || receipt.gasPrice || 30000000000n);
-                if (receiptStatus === 'REVERTED') {
-                    throw new ReceiptRevertedError(transactionHash || '0x', blockNumber ?? undefined, 'Canary swap transaction reverted on-chain');
-                }
-                const extraction = extractActualSourceSwapOutput({
-                    receipt,
-                    expectedTokenOutAddress: tokenOut.address || ZeroAddress,
-                    recipientAddress: recipientAddr,
-                    minimumAmountOutRaw: quote.minimumAmountOut,
-                    sourceChainId: config.networkId,
-                    fallbackAmountRaw: quote.expectedAmountOut
-                });
-                actualAmountOutRaw = extraction.actualAmountBig;
-                actualOutputVerified = extraction.verified && actualAmountOutRaw >= quote.minimumAmountOut;
-                balanceBefore = config.userTokenBalance ?? 0n;
-                balanceAfter = balanceBefore + actualAmountOutRaw;
-                balanceDeltaVerified = (balanceAfter - balanceBefore) === actualAmountOutRaw;
-                finalityVerified = true;
-                settlementVerified = actualOutputVerified && balanceDeltaVerified && receiptStatus === 'SUCCESS';
+            if (!receipt || typeof receipt !== 'object') {
+                throw new SourceSwapFailedError('Canary live execution requires a mined transaction receipt.', submittedTxHash || undefined);
             }
+            broadcastPerformed = true;
+            const receiptTxHash = receipt.transactionHash || receipt.hash;
+            if (submittedTxHash) {
+                if (typeof receiptTxHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(receiptTxHash)) {
+                    throw new SourceSwapFailedError('Canary swap receipt is missing a valid transaction hash matching the broadcast transaction.', submittedTxHash);
+                }
+                if (receiptTxHash.toLowerCase() !== submittedTxHash.toLowerCase()) {
+                    throw new StatusConflictError(
+                        `Canary swap receipt txHash (${receiptTxHash}) does not match submitted txHash (${submittedTxHash}).`,
+                        submittedTxHash,
+                        receiptTxHash
+                    );
+                }
+            }
+            else if (receiptTxHash !== undefined && (typeof receiptTxHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(receiptTxHash))) {
+                throw new SourceSwapFailedError(`Canary swap receipt has malformed transaction hash: ${String(receiptTxHash)}`);
+            }
+            transactionHash = receiptTxHash || submittedTxHash || null;
+            blockNumber = typeof receipt.blockNumber === 'number' && Number.isInteger(receipt.blockNumber) && receipt.blockNumber >= 0
+                ? receipt.blockNumber
+                : null;
+            if (receipt.status === 0 || receipt.status === '0x0') {
+                receiptStatus = 'REVERTED';
+                throw new ReceiptRevertedError(transactionHash || '0x', blockNumber ?? undefined, 'Canary swap transaction reverted on-chain');
+            }
+            if (receipt.status !== 1) {
+                throw new SourceSwapFailedError(`Canary swap receipt did not succeed (status: ${String(receipt.status)})`, transactionHash || undefined);
+            }
+            receiptStatus = 'SUCCESS';
+            gasUsed = receipt.gasUsed != null ? BigInt(receipt.gasUsed.toString()) : null;
+            const resolvedGasPrice = receipt.effectiveGasPrice ?? receipt.gasPrice;
+            effectiveGasPrice = resolvedGasPrice != null ? BigInt(resolvedGasPrice.toString()) : null;
+            const outputBalanceAfter = tokenOut.address
+                ? await readVerifiedErc20Balance(tokenOut.address, recipientAddr, balanceRunner, chainId)
+                : undefined;
+            const hasVerifiedBalancePair = outputBalanceBefore !== undefined && outputBalanceAfter !== undefined;
+            const extraction = verifyAuthoritativeSourceSwapOutput({
+                receipt,
+                expectedTxHash: submittedTxHash || transactionHash,
+                expectedTokenOutAddress: tokenOut.address || ZeroAddress,
+                recipientAddress: recipientAddr,
+                minimumAmountOutRaw: quote.minimumAmountOut,
+                sourceChainId: config.networkId,
+                balanceBeforeRaw: hasVerifiedBalancePair ? outputBalanceBefore : undefined,
+                balanceAfterRaw: hasVerifiedBalancePair ? outputBalanceAfter : undefined
+            });
+            actualAmountOutRaw = extraction.actualAmountBig;
+            actualOutputVerified = extraction.verified && actualAmountOutRaw > 0n && actualAmountOutRaw >= quote.minimumAmountOut;
+            balanceBefore = hasVerifiedBalancePair ? outputBalanceBefore! : null;
+            balanceAfter = hasVerifiedBalancePair ? outputBalanceAfter! : null;
+            balanceDeltaVerified = hasVerifiedBalancePair && (outputBalanceAfter! - outputBalanceBefore!) === actualAmountOutRaw;
+            finalityVerified = receipt.status === 1 && blockNumber !== null;
+            settlementVerified = actualOutputVerified && finalityVerified && receiptStatus === 'SUCCESS';
             return {
                 success: settlementVerified,
                 taskId,
@@ -564,13 +674,25 @@ export class DexCanaryExecutionEngine {
         const tokenBalanceSufficient = userTokenBal >= config.amountInRaw;
         if (!tokenBalanceSufficient)
             blockingReasons.push(`Insufficient token balance: ${userTokenBal} < ${config.amountInRaw}`);
-        const nativeGasSufficient = userNativeBal >= gasReserveMin;
+        const nativePrincipalWei = BigInt(txPayload.value || '0');
+        const requiredWalletFloor =
+            nativePrincipalWei + gasReserveMin > Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI
+                ? nativePrincipalWei + gasReserveMin
+                : Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI;
+        const nativePrincipalSafe = nativePrincipalWei <= Q5_APPROVED_MAX_NATIVE_PRINCIPAL_WEI;
+        if (!nativePrincipalSafe) {
+            blockingReasons.push(`Transaction native principal ${nativePrincipalWei} exceeds approved 0.05 ETH cap`);
+        }
+        const nativeGasSufficient = nativePrincipalSafe && userNativeBal >= requiredWalletFloor;
         if (!nativeGasSufficient)
-            blockingReasons.push(`Insufficient native gas balance: ${userNativeBal} < ${gasReserveMin}`);
-        const currentAllowance = config.currentAllowance ?? config.amountInRaw;
-        const allowanceVerified = currentAllowance >= config.amountInRaw;
-        if (!allowanceVerified)
+            blockingReasons.push(`Insufficient native wallet floor: ${userNativeBal} < ${requiredWalletFloor} (principal + 0.17 ETH reserve / min 0.22 ETH)`);
+        const currentAllowance = config.currentAllowance;
+        const allowanceVerified = currentAllowance !== undefined && currentAllowance >= config.amountInRaw;
+        if (currentAllowance === undefined) {
+            blockingReasons.push('Allowance observation missing (authoritative currentAllowance required)');
+        } else if (!allowanceVerified) {
             blockingReasons.push(`Insufficient router allowance: ${currentAllowance} < ${config.amountInRaw}`);
+        }
         const freshQuote = Boolean(freshness && freshness.isFresh);
         if (!freshQuote)
             blockingReasons.push('Quote is not fresh or has expired');

@@ -106,4 +106,64 @@ describe('ELIS — Zero Legacy Residue Scanner Scope Regression Suite', () => {
       assert.ok(report.contentFindings.some((f) => f.filePath === 'README.md'));
     });
   });
+
+  it('5. Excludes generated Foundry cache/out/broadcast artifacts without masking real source or non-Foundry cache dirs', () => {
+    withTempGitRepo((repo) => {
+      fs.mkdirSync(path.join(repo, 'contracts', 'evm', 'cache'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'contracts', 'evm', 'out', 'ElisTreasury.sol'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'contracts', 'evm', 'broadcast'), { recursive: true });
+      fs.mkdirSync(path.join(repo, 'contracts', 'evm', 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, 'contracts', 'evm', 'src', 'ElisTreasury.sol'),
+        'pragma solidity 0.8.24;\ncontract ElisTreasury {}\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(repo, 'contracts', 'evm', 'cache', 'solidity-files-cache.json'),
+        JSON.stringify({
+          mocks: [`E:\\APEX\\${LEGACY_WORD.toUpperCase()}\\contracts\\evm\\test\\ElisTreasury.t.sol`]
+        }),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(repo, 'contracts', 'evm', 'out', 'ElisTreasury.sol', 'ElisTreasury.json'),
+        JSON.stringify({ metadata: { hostPath: `E:/APEX/${LEGACY_WORD.toUpperCase()}` } }),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(repo, 'contracts', 'evm', 'broadcast', 'run-latest.json'),
+        JSON.stringify({ workspace: LEGACY_WORD }),
+        'utf8'
+      );
+      execFileSync('git', ['add', '.gitignore', 'contracts/evm/src/ElisTreasury.sol'], { cwd: repo, stdio: 'ignore' });
+
+      const cleanReport = runZeroResidueAudit(repo);
+      assert.equal(
+        cleanReport.pass,
+        true,
+        `Expected generated Foundry cache/out/broadcast directories to be excluded, got ${JSON.stringify(cleanReport.contentFindings)}`
+      );
+      assert.equal(cleanReport.totalFindings, 0);
+
+      // Authoritative source files and same-named non-Foundry dirs must still fail loudly
+      fs.mkdirSync(path.join(repo, 'packages', 'core', 'src', 'cache'), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, 'packages', 'core', 'src', 'cache', 'adapter.ts'),
+        `export const legacyRef = '${LEGACY_WORD}';\n`,
+        'utf8'
+      );
+      const badContractFile = `${LEGACY_WORD}Leak.sol`;
+      fs.writeFileSync(
+        path.join(repo, 'contracts', 'evm', 'src', badContractFile),
+        `contract ${LEGACY_WORD}Leak {}\n`,
+        'utf8'
+      );
+
+      const leakyReport = runZeroResidueAudit(repo);
+      assert.equal(leakyReport.pass, false);
+      assert.ok(leakyReport.contentFindings.some((f) => f.filePath === 'packages/core/src/cache/adapter.ts'));
+      assert.ok(leakyReport.pathFindings.some((f) => f.filePath === `contracts/evm/src/${badContractFile}`));
+      assert.ok(leakyReport.contentFindings.some((f) => f.filePath === `contracts/evm/src/${badContractFile}`));
+    });
+  });
 });

@@ -12,7 +12,8 @@ export default defineConfig({
             '@elis/tokens': path.resolve(__dirname, '../../packages/tokens/src'),
             '@elis/security': path.resolve(__dirname, '../../packages/security/src'),
             '@elis/routing': path.resolve(__dirname, '../../packages/routing/src'),
-            '@elis/execution': path.resolve(__dirname, '../../packages/execution/src'),
+            '@elis/execution/browser': path.resolve(__dirname, '../../packages/execution/src/browser.ts'),
+            '@elis/execution': path.resolve(__dirname, '../../packages/execution/src/browser.ts'),
             '@elis/sdk': path.resolve(__dirname, '../../packages/sdk/src'),
             '@elis/ui': path.resolve(__dirname, '../../packages/ui/src'),
                                                                                                                         '@': path.resolve(__dirname, './src')

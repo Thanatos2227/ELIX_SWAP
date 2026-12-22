@@ -549,6 +549,32 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
         try {
             const repo = new SQLiteCrossChainStateRepository(dbPath);
             const plan = createMockGoldenPlan('plan-golden-recovery');
+            const swapStep = plan.steps.find((s) => s.id === 'step-1-source-swap');
+            if (swapStep)
+                swapStep.outputTokenAddress = POLYGON_USDC;
+            const approvalStep = plan.steps.find((s) => s.id === 'step-4-token-approval');
+            if (approvalStep)
+                approvalStep.approvalTarget = ACROSS_SPOKE_POOL;
+            await repo.createIntent({
+                intentId: plan.planId,
+                userAddress: OPERATOR_WALLET,
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTokenAddress: POLYGON_USDC,
+                sourceTokenSymbol: 'USDC',
+                destinationTokenAddress: ARBITRUM_USDC,
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: '5000000000000000000',
+                expectedAmountOutRaw: '542968',
+                minAmountOutRaw: '505151',
+                provider: 'ACROSS',
+                routeId: plan.routeId,
+                nonce: 'nonce-task8',
+                deadline: Math.floor(Date.now() / 1000) + 3600,
+                status: 'CREATED',
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
             await repo.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo.savePlanStep(plan.planId, s);
@@ -557,27 +583,32 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
             let depositCount = 0;
             const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
             const swapTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', OPERATOR_WALLET, 553197n]);
+            const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', OPERATOR_WALLET, 542968n]);
+            const sourceReceipt = {
+                status: 1,
+                transactionHash: MINED_SOURCE_SWAP_TX,
+                blockNumber: 94206631,
+                logs: [
+                    {
+                        address: POLYGON_USDC,
+                        topics: swapTransferLog.topics,
+                        data: swapTransferLog.data
+                    }
+                ]
+            };
             const adapter: GoldenPathAdapter = {
                 executeSourceSwap: async () => {
                     swapCount++;
                     return {
                         hash: MINED_SOURCE_SWAP_TX,
-                        receipt: {
-                            status: 1,
-                            blockNumber: 94206631,
-                            logs: [
-                                {
-                                    address: POLYGON_USDC,
-                                    topics: swapTransferLog.topics,
-                                    data: swapTransferLog.data
-                                }
-                            ]
-                        }
+                        receipt: sourceReceipt
                     };
                 },
+                fetchSourceReceipt: async () => sourceReceipt,
                 fetchFreshBridgeQuote: async () => ({
                     calldata: '0xmock_calldata',
-                    expectedOutput: '542968'
+                    expectedOutput: '542968',
+                    minDestinationAmountRaw: '505151'
                 }),
                 executeApproval: async () => {
                     approvalCount++;
@@ -588,10 +619,22 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
                     return { hash: MINED_BRIDGE_DEPOSIT_TX, receipt: { status: 1, blockNumber: 94206635 } };
                 },
                 pollAcrossRelay: async () => ({ fillTxHash: MINED_DESTINATION_FILL_TX, status: 'filled' }),
-                fetchDestinationReceipt: async () => ({ status: 1, blockNumber: 440381615, gasUsed: 89124n })
+                fetchDestinationReceipt: async () => ({
+                    status: 1,
+                    transactionHash: MINED_DESTINATION_FILL_TX,
+                    blockNumber: 440381615,
+                    gasUsed: 89124n,
+                    logs: [
+                        {
+                            address: ARBITRUM_USDC,
+                            topics: destTransferLog.topics,
+                            data: destTransferLog.data
+                        }
+                    ]
+                })
             };
             const coordinator = new GoldenPathCrashRecoveryCoordinator({ repository: repo, adapter });
-            const res1 = await coordinator.executeOrResume('plan-golden-recovery');
+            const res1 = await coordinator.executeOrResume('plan-golden-recovery', { recipientAddress: OPERATOR_WALLET });
             assert.equal(res1.status, 'DESTINATION_SETTLED');
             assert.equal(res1.sourceTxHash, MINED_SOURCE_SWAP_TX);
             assert.equal(res1.destinationTxHash, MINED_DESTINATION_FILL_TX);
