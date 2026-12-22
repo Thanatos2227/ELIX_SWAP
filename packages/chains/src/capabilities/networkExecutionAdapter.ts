@@ -91,18 +91,18 @@ export class EvmExecutionAdapter extends BaseExecutionAdapter {
     public async getBalance(address: string): Promise<bigint> {
         this.assertSupported('GET_BALANCE');
         this.validateAddress(address);
-        return 0n;
+        throw new Error('EvmExecutionAdapter.getBalance requires an active RPC provider connection; use @elis/execution MultiProviderRpcClient.');
     }
     public async getTokenBalance(address: string, tokenAddress: string): Promise<bigint> {
         this.assertSupported('GET_TOKEN_BALANCE');
         this.validateAddress(address);
         this.validateAddress(tokenAddress);
-        return 0n;
+        throw new Error('EvmExecutionAdapter.getTokenBalance requires an active RPC provider connection; use @elis/execution MultiProviderRpcClient.');
     }
     public async getNonce(address: string): Promise<bigint> {
         this.assertSupported('GET_NONCE');
         this.validateAddress(address);
-        return 0n;
+        throw new Error('EvmExecutionAdapter.getNonce requires an active RPC provider connection; use @elis/execution MultiProviderRpcClient.');
     }
     public async simulateTransaction(params: {
         to: string;
@@ -116,7 +116,7 @@ export class EvmExecutionAdapter extends BaseExecutionAdapter {
     }> {
         this.assertSupported('SIMULATE_TRANSACTION');
         this.validateAddress(params.to);
-        return { success: true, returnData: '0x' };
+        throw new Error('EvmExecutionAdapter.simulateTransaction requires an active RPC provider connection; use @elis/security SimulationEngine.');
     }
     public async estimateGas(params: {
         to: string;
@@ -126,7 +126,7 @@ export class EvmExecutionAdapter extends BaseExecutionAdapter {
     }): Promise<bigint> {
         this.assertSupported('ESTIMATE_GAS');
         this.validateAddress(params.to);
-        return 150000n;
+        throw new Error('EvmExecutionAdapter.estimateGas requires an active RPC provider connection; use @elis/execution EVMExecutionAdapter.');
     }
     public async buildTransaction(params: {
         to: string;
@@ -168,20 +168,20 @@ export class EvmExecutionAdapter extends BaseExecutionAdapter {
     public async getTransaction(txHash: string): Promise<unknown> {
         this.assertSupported('GET_TRANSACTION');
         this.validateTxHash(txHash);
-        return null;
+        throw new Error('EvmExecutionAdapter.getTransaction requires an active RPC provider connection; use @elis/execution MultiProviderRpcClient.');
     }
     public async getReceipt(txHash: string): Promise<unknown> {
         this.assertSupported('GET_RECEIPT');
         this.validateTxHash(txHash);
-        return null;
+        throw new Error('EvmExecutionAdapter.getReceipt requires an active RPC provider connection; use @elis/execution MultiProviderRpcClient.');
     }
-    public async verifyFinality(txHash: string, currentBlock: number, targetConfirmations: number): Promise<{
+    public async verifyFinality(txHash: string, _currentBlock: number, _targetConfirmations: number): Promise<{
         finalized: boolean;
         confirmations: number;
     }> {
         this.assertSupported('VERIFY_FINALITY');
         this.validateTxHash(txHash);
-        return { finalized: currentBlock >= targetConfirmations, confirmations: currentBlock };
+        throw new Error('EvmExecutionAdapter.verifyFinality requires an active RPC provider connection; use @elis/execution CrossChainStatusReconciler.');
     }
     public verifyTokenTransfer(receipt: any, expectedRecipient: string, expectedToken: string, minAmount: bigint): boolean {
         this.assertSupported('VERIFY_TOKEN_TRANSFER');

@@ -666,16 +666,16 @@ describe('ELIS — PHASE 2 TASK 36: MULTI-NETWORK CAPABILITY ARCHITECTURE CERTIF
                     id: 'route-unsupported-src',
                     sourceChainId: 'algorand',
                     destinationChainId: 42161,
-                    tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', chainId: 137, symbol: 'USDC', decimals: 6 },
-                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', chainId: 42161, symbol: 'USDC', decimals: 6 },
+                    tokenIn: { address: 'ALGO', chainId: 'algorand', symbol: 'ALGO', decimals: 6, isNative: true, verificationTier: 'VERIFIED_CANONICAL' },
+                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', chainId: 'arbitrum', symbol: 'USDC', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
                     steps: [],
                     execution: { target: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096', data: '0x12345678', value: '0' }
                 } as any,
                 request: {
                     sourceChainId: 'algorand',
                     destinationChainId: 42161,
-                    tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, isNative: false },
-                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, isNative: false },
+                    tokenIn: { address: 'ALGO', chainId: 'algorand', symbol: 'ALGO', decimals: 6, isNative: true, verificationTier: 'VERIFIED_CANONICAL' },
+                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', chainId: 'arbitrum', symbol: 'USDC', decimals: 6, isNative: false, verificationTier: 'VERIFIED_CANONICAL' },
                     amountInRaw: '100000000',
                     executionMode: 'LIVE_EXECUTION'
                 } as any
@@ -689,16 +689,16 @@ describe('ELIS — PHASE 2 TASK 36: MULTI-NETWORK CAPABILITY ARCHITECTURE CERTIF
                     id: 'route-unsupported-dst',
                     sourceChainId: 137,
                     destinationChainId: 'cardano',
-                    tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', chainId: 137, symbol: 'USDC', decimals: 6 },
-                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', chainId: 42161, symbol: 'USDC', decimals: 6 },
+                    tokenIn: { address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', chainId: 'polygon', symbol: 'USDC', decimals: 6, verificationTier: 'VERIFIED_CANONICAL' },
+                    tokenOut: { address: 'ADA', chainId: 'cardano', symbol: 'ADA', decimals: 6, isNative: true, verificationTier: 'VERIFIED_CANONICAL' },
                     steps: [],
                     execution: { target: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096', data: '0x12345678', value: '0' }
                 } as any,
                 request: {
                     sourceChainId: 137,
                     destinationChainId: 'cardano',
-                    tokenIn: { address: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174', symbol: 'USDC', decimals: 6, isNative: false },
-                    tokenOut: { address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', symbol: 'USDC', decimals: 6, isNative: false },
+                    tokenIn: { address: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', chainId: 'polygon', symbol: 'USDC', decimals: 6, isNative: false, verificationTier: 'VERIFIED_CANONICAL' },
+                    tokenOut: { address: 'ADA', chainId: 'cardano', symbol: 'ADA', decimals: 6, isNative: true, verificationTier: 'VERIFIED_CANONICAL' },
                     amountInRaw: '100000000',
                     executionMode: 'LIVE_EXECUTION'
                 } as any
@@ -725,7 +725,11 @@ describe('ELIS — PHASE 2 TASK 36: MULTI-NETWORK CAPABILITY ARCHITECTURE CERTIF
                     overallCapabilityLevel: assignedLevel,
                     capabilityRank: NETWORK_CAPABILITY_HIERARCHY[assignedLevel]
                 };
-                const reg = new NetworkCapabilityRegistry();
+                const reg = new NetworkCapabilityRegistry(undefined, {
+                    getEndpoints: () => [
+                        { id: `ep-${i}`, chainId: `fuzz-net-${i}`, numericChainId: 900000 + i, url: 'https://rpc.example', priority: 1, weight: 1, status: 'HEALTHY', circuitState: 'CLOSED' }
+                    ]
+                } as any);
                 reg.registerProfile(`fuzz-net-${i}`, tempProfile);
                 const execRes = reg.isExecutable(`fuzz-net-${i}`, mode);
                 const requiredRank = mode === 'LIVE_EXECUTION' ? 5 : mode === 'PREFLIGHT_ONLY' ? 4 : 2;

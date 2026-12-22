@@ -398,15 +398,25 @@ export class ExecutionPlanBuilder {
         let isPlanExecutable = true;
         let unexecutableReason: string | undefined = undefined;
         const sourceCap = defaultNetworkCapabilityRegistry.getExecutionCapability(request.sourceChainId);
+        const sourceHealth = defaultNetworkCapabilityRegistry.getNetworkHealth(request.sourceChainId);
         if (sourceCap === 'UNSUPPORTED') {
             isPlanExecutable = false;
             unexecutableReason = `Source network "${request.sourceChainId}" capability is UNSUPPORTED`;
         }
+        else if (sourceHealth === 'UNHEALTHY' || sourceHealth === 'CIRCUIT_OPEN') {
+            isPlanExecutable = false;
+            unexecutableReason = `Source network "${request.sourceChainId}" RPC health is "${sourceHealth}"`;
+        }
         else if (isCrossChain) {
             const destCap = defaultNetworkCapabilityRegistry.getExecutionCapability(request.destinationChainId);
+            const destHealth = defaultNetworkCapabilityRegistry.getNetworkHealth(request.destinationChainId);
             if (destCap === 'UNSUPPORTED') {
                 isPlanExecutable = false;
                 unexecutableReason = `Destination network "${request.destinationChainId}" capability is UNSUPPORTED`;
+            }
+            else if (destHealth === 'UNHEALTHY' || destHealth === 'CIRCUIT_OPEN') {
+                isPlanExecutable = false;
+                unexecutableReason = `Destination network "${request.destinationChainId}" RPC health is "${destHealth}"`;
             }
         }
         let compositeMode: 'ATOMIC' | 'SOLVER' | 'SEPARATE_DESTINATION_TX' | 'UNSUPPORTED' = 'ATOMIC';

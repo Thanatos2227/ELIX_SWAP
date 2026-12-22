@@ -10,6 +10,7 @@ import { getTreasuryInfo } from './treasury';
 export class ElisSDK {
     private router: ElisRouter;
     private providers: Map<number, Provider> = new Map();
+    private verifiedProviders: WeakMap<Provider, number> = new WeakMap();
     private defaultSlippageBps: number;
     public readonly referralAddress?: string;
     constructor(config?: ElisSDKConfig) {
@@ -23,20 +24,67 @@ export class ElisSDK {
         }
         else if (config?.rpcUrls) {
             for (const [chainIdStr, url] of Object.entries(config.rpcUrls)) {
+                let parsed: URL;
+                try {
+                    parsed = new URL(url);
+                }
+                catch {
+                    throw new Error(`Invalid custom RPC URL for chain ${chainIdStr}`);
+                }
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                    throw new Error(`Unsupported custom RPC URL protocol "${parsed.protocol}" for chain ${chainIdStr}; expected http: or https:`);
+                }
                 this.providers.set(Number(chainIdStr), new JsonRpcProvider(url));
             }
         }
     }
     public setProvider(chainId: number, provider: Provider): void {
+        this.verifiedProviders.delete(provider);
         this.providers.set(chainId, provider);
     }
     public getProvider(chainId: number): Provider | undefined {
         return this.providers.get(chainId);
     }
+    public async verifyProviderChainId(chainId: number, provider: Provider): Promise<void> {
+        if (this.verifiedProviders.get(provider) === chainId) {
+            return;
+        }
+        let reportedChainId: number;
+        if (typeof (provider as any).send === 'function') {
+            const rawHex = await (provider as any).send('eth_chainId', []);
+            if (typeof rawHex !== 'string' || !/^0x[0-9a-fA-F]+$/.test(rawHex)) {
+                throw new Error(`Malformed eth_chainId response from RPC provider for expected chain ${chainId}: ${String(rawHex)}`);
+            }
+            reportedChainId = Number.parseInt(rawHex, 16);
+        }
+        else if (typeof provider.getNetwork === 'function') {
+            const network = await provider.getNetwork();
+            reportedChainId = Number(network.chainId);
+        }
+        else {
+            throw new Error(`RPC provider for chain ${chainId} does not support chain identity verification (eth_chainId / getNetwork).`);
+        }
+        if (!Number.isSafeInteger(reportedChainId) || reportedChainId <= 0) {
+            throw new Error(`Invalid reported chain ID (${reportedChainId}) from RPC provider for expected chain ${chainId}.`);
+        }
+        if (reportedChainId !== chainId) {
+            throw new Error(`RPC chain identity mismatch: expected chainId ${chainId}, but endpoint reported ${reportedChainId}.`);
+        }
+        this.verifiedProviders.set(provider, chainId);
+    }
+    private async getVerifiedProvider(chainId: number): Promise<Provider> {
+        const provider = this.providers.get(chainId);
+        if (!provider) {
+            throw new Error(`Provider for chain ${chainId} not found in ElisSDK. Call setProvider() or supply rpcUrls.`);
+        }
+        await this.verifyProviderChainId(chainId, provider);
+        return provider;
+    }
     private async resolveToken(token: Token | string, chainId: number): Promise<Token> {
         if (typeof token === 'string') {
             const provider = this.providers.get(chainId);
             if (provider) {
+                await this.verifyProviderChainId(chainId, provider);
                 return fetchTokenDetails(provider, token, chainId);
             }
             return {
@@ -179,31 +227,19 @@ export class ElisSDK {
         return buildLiquidityTransaction(params);
     }
     public async getPool(chainId: number, address: string, protocol: DEXProtocol = 'ELIS_V3'): Promise<ElisPoolInfo> {
-        const provider = this.providers.get(chainId);
-        if (!provider) {
-            throw new Error(`Provider for chain ${chainId} not found in ElisSDK. Call setProvider() or supply rpcUrls.`);
-        }
+        const provider = await this.getVerifiedProvider(chainId);
         return getPool(provider, chainId, address, protocol);
     }
     public async getPools(chainId: number, protocol?: DEXProtocol): Promise<ElisPoolInfo[]> {
-        const provider = this.providers.get(chainId);
-        if (!provider) {
-            throw new Error(`Provider for chain ${chainId} not found in ElisSDK. Call setProvider() or supply rpcUrls.`);
-        }
+        const provider = await this.getVerifiedProvider(chainId);
         return getPools(provider, chainId, protocol);
     }
     public async getPosition(chainId: number, tokenId: string | bigint): Promise<ElisV3PositionInfo> {
-        const provider = this.providers.get(chainId);
-        if (!provider) {
-            throw new Error(`Provider for chain ${chainId} not found in ElisSDK. Call setProvider() or supply rpcUrls.`);
-        }
+        const provider = await this.getVerifiedProvider(chainId);
         return getElisV3Position(provider, chainId, tokenId);
     }
     public async getTreasuryInfo(chainId: number): Promise<ElisTreasuryInfo> {
-        const provider = this.providers.get(chainId);
-        if (!provider) {
-            throw new Error(`Provider for chain ${chainId} not found in ElisSDK. Call setProvider() or supply rpcUrls.`);
-        }
+        const provider = await this.getVerifiedProvider(chainId);
         return getTreasuryInfo(provider, chainId);
     }
 }

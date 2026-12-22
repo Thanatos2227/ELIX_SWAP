@@ -184,28 +184,43 @@ const cleanupWalletListeners = () => {
     activeAccountsChangedListener = null;
     activeChainChangedListener = null;
 };
-const getChainRpcProvider = (chainIdStr: string, activeChainId: number | null, injectedProvider: BrowserProvider | null): Provider => {
+export const getChainRpcProvider = async (chainIdStr: string, activeChainId: number | null, injectedProvider: BrowserProvider | null, rpcManager = defaultMultiProviderRpcManager): Promise<Provider> => {
     const chain = defaultChainRegistry.getChain(chainIdStr);
     if (!chain) {
-        return injectedProvider || new JsonRpcProvider('https://eth.llamarpc.com');
+        throw new Error(`Unknown network "${chainIdStr}": no authoritative RPC provider available`);
     }
     if (injectedProvider && activeChainId !== null && chain.chainId === activeChainId) {
         return injectedProvider;
     }
-    try {
-        let rpcUrl: string;
-        try {
-            rpcUrl = defaultMultiProviderRpcManager.getHealthyRpcUrl(chain.id);
-        }
-        catch {
-            rpcUrl = defaultChainRegistry.getHealthyRPC(chain.id);
-        }
-        return new JsonRpcProvider(rpcUrl, chain.chainId ? { chainId: chain.chainId, name: chain.id } : undefined);
+    const endpoints = rpcManager.selectEligibleEndpoints(chain.id);
+    if (endpoints.length === 0) {
+        throw new Error(`No healthy RPC provider available for ${chain.id}`);
     }
-    catch (err) {
-        console.warn(`[useElisStore] Fallback to default RPC for ${chainIdStr}:`, err);
-        return injectedProvider || new JsonRpcProvider('https://eth.llamarpc.com');
+    let lastError: Error | null = null;
+    for (const ep of endpoints) {
+        const candidate = new JsonRpcProvider(ep.url, chain.chainId ? { chainId: chain.chainId, name: chain.id } : undefined, chain.chainId ? { staticNetwork: true } : undefined);
+        if (chain.chainId) {
+            try {
+                const rawHex = await candidate.send('eth_chainId', []);
+                if (typeof rawHex !== 'string' || !/^0x[0-9a-fA-F]+$/.test(rawHex)) {
+                    throw new Error(`Malformed eth_chainId response: ${String(rawHex)}`);
+                }
+                const reportedChainId = Number.parseInt(rawHex, 16);
+                if (reportedChainId !== chain.chainId) {
+                    rpcManager.recordFailure(ep.id, false, 'NON_RETRYABLE');
+                    throw new Error(`RPC chain ID mismatch for ${chain.id}: expected ${chain.chainId}, got ${reportedChainId}`);
+                }
+                return candidate;
+            }
+            catch (err: any) {
+                lastError = err instanceof Error ? err : new Error(String(err));
+                rpcManager.recordFailure(ep.id, false, 'RETRYABLE');
+                continue;
+            }
+        }
+        return candidate;
     }
+    throw lastError || new Error(`No healthy RPC provider available for ${chain.id}`);
 };
 export const resolveTokenLivePrice = (token: Token, marketDataRecord: Record<string, LiveMarketData>): number => {
     if (!token)
@@ -838,7 +853,11 @@ export const useElisStore = create<ElisState>((set, get) => {
             set({ isBalanceLoading: true });
             const newBalances: Record<string, string> = { ...get().walletBalances };
             try {
-                const chainProvider = getChainRpcProvider(sourceChain.id, chainId, provider);
+                const targetSourceChainId = sourceChain.id;
+                const chainProvider = await getChainRpcProvider(targetSourceChainId, chainId, provider);
+                if (get().sourceChain.id !== targetSourceChainId) {
+                    return;
+                }
                 const nativeToken = defaultTokenService.getNativeToken(sourceChain.id);
                 if (nativeToken) {
                     try {
