@@ -86,7 +86,12 @@ export class RouteCapabilityFilter {
             }
         }
         else if (route.sourceDex) {
-            if (mode === 'LIVE_EXECUTION' || mode === 'LIVE_ONCHAIN') {
+            const isSimLiquidity = route.liquiditySource === 'SIMULATION' || route.liquiditySource === 'TEST_FIXTURE';
+            if ((mode === 'LIVE_EXECUTION' || mode === 'LIVE_ONCHAIN' || mode === 'PREFLIGHT_ONLY') && isSimLiquidity) {
+                capPassed = false;
+                capReason = `LIVE_DEX_LIQUIDITY_UNAVAILABLE: DEX ${route.sourceDex} quote uses non-live liquidity source "${route.liquiditySource}" in ${mode}.`;
+            }
+            else if (mode === 'LIVE_EXECUTION' || mode === 'LIVE_ONCHAIN') {
                 if (route.capabilityLevel !== 'LIVE_VERIFIED' && route.capabilityLevel !== 'EXECUTION_AVAILABLE') {
                     capPassed = false;
                     capReason = `DEX_CAPABILITY_MISMATCH: DEX ${route.sourceDex} level "${route.capabilityLevel}" is not executable for LIVE_EXECUTION.`;

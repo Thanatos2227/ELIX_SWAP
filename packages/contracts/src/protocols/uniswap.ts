@@ -51,12 +51,13 @@ export const UNISWAP_V3_SWAP_ROUTER_ABI = [
 ];
 export const UNISWAP_V3_QUOTER_V2_ABI = [
     'function quoteExactInputSingle((address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96)) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
-    'function quoteExactInput(bytes path, uint256 amountIn) external returns (uint256 amountOut, uint160[] sqrtPriceX96AfterList, uint32[] initializedTicksCrossedList, uint256 gasEstimate)'
+    'function quoteExactInput(bytes path, uint256 amountIn) external returns (uint256 amountOut, uint160[] sqrtPriceX96AfterList, uint32[] initializedTicksCrossedList, uint256 gasEstimate)',
+    'function quoteExactOutputSingle((address tokenIn, address tokenOut, uint256 amount, uint24 fee, uint160 sqrtPriceLimitX96)) external returns (uint256 amountIn, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
+    'function quoteExactOutput(bytes path, uint256 amountOut) external returns (uint256 amountIn, uint160[] sqrtPriceX96AfterList, uint32[] initializedTicksCrossedList, uint256 gasEstimate)'
 ];
 export const UNISWAP_UNIVERSAL_ROUTERS: Record<number, string> = {
     1: '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD',
     10: '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD',
-    56: '0x13f4EA83D0bd40E75C8222255bc855a974568Dd4',
     137: '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD',
     8453: '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD',
     42161: '0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD',

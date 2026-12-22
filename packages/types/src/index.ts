@@ -241,7 +241,10 @@ export interface DEXQuote {
     quoteBlockNumber?: number;
     poolAddress?: string;
     expiration: number;
+    tradeType?: TradeType;
+    maximumAmountIn?: bigint;
     routePath?: string[];
+    routeHops?: Array<{ tokenIn: string; tokenOut: string; feeTierBps: number }>;
     execution?: DEXExecution;
     liquiditySource?: 'LIVE_ON_CHAIN' | 'LIVE_RPC' | 'SIMULATION' | 'TEST_FIXTURE';
 }
@@ -251,6 +254,8 @@ export interface DEXQuoteParams {
     tokenOut: Token;
     amountIn: bigint;
     slippageToleranceBps: number;
+    tradeType?: TradeType;
+    amountOut?: bigint;
     feeTierBps?: number;
     recipient?: string;
     provider?: any;
@@ -1244,6 +1249,7 @@ export interface NormalizedRoute {
     valueWei?: string;
     providerHealth?: ProviderHealthStatus;
     freshnessState?: RouteFreshnessState;
+    liquiditySource?: 'LIVE_ON_CHAIN' | 'LIVE_RPC' | 'SIMULATION' | 'TEST_FIXTURE';
     normalizedCostUSD?: string;
     approvalTxns?: CrossChainApprovalTx[];
     crossChainQuote?: CrossChainQuote;
