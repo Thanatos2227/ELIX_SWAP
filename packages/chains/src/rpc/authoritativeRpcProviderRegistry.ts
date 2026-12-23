@@ -1,12 +1,34 @@
 import type { ProviderHealthStatus, RpcCapabilityType, RpcErrorType, RpcProviderProfile, RpcMetricsSnapshot } from '@elis/types';
 import { ELIS_AUTHORITATIVE_NETWORKS } from '../authoritative/networkRegistry.data';
 import { defaultAuthoritativeNetworkRegistry } from '../authoritative/authoritativeNetworkRegistry';
-function deepClone<T>(obj: T): T {
-    if (typeof structuredClone === 'function') {
-        return structuredClone(obj);
-    }
-    return JSON.parse(JSON.stringify(obj));
+function cloneProviderProfile(p: RpcProviderProfile): RpcProviderProfile {
+    return {
+        ...p,
+        expectedChainIdentity: p.expectedChainIdentity ? { ...p.expectedChainIdentity } : p.expectedChainIdentity,
+        rateLimitPolicy: p.rateLimitPolicy ? { ...p.rateLimitPolicy } : p.rateLimitPolicy,
+        retryPolicy: p.retryPolicy ? { ...p.retryPolicy } : p.retryPolicy
+    };
 }
+function hasCapability(p: RpcProviderProfile, operation: RpcCapabilityType): boolean {
+    if (operation === 'READ_ONLY')
+        return p.readCapability;
+    if (operation === 'PREFLIGHT')
+        return p.preflightCapability;
+    if (operation === 'BROADCAST') {
+        if ((p.environment === 'TESTNET' || p.environment === 'DEVNET') && p.endpointClass === 'PUBLIC') {
+            return false;
+        }
+        return p.broadcastCapability;
+    }
+    return false;
+}
+const PROVIDER_HEALTH_RANK: Record<ProviderHealthStatus, number> = {
+    HEALTHY: 1,
+    DEGRADED: 2,
+    RECOVERING: 3,
+    UNHEALTHY: 4,
+    CIRCUIT_OPEN: 5
+};
 export interface ProviderRegistryConfig {
     failureThreshold?: number;
     successThreshold?: number;
@@ -115,7 +137,7 @@ export class AuthoritativeRpcProviderRegistry {
         if (!canonicalNetworkId) {
             throw new Error(`Provider ${profile.providerId} attached to unknown or uncertified network: "${profile.networkId}"`);
         }
-        const cloned = deepClone(profile);
+        const cloned = cloneProviderProfile(profile);
         cloned.networkId = canonicalNetworkId;
         if ((cloned.environment === 'TESTNET' || cloned.environment === 'DEVNET') && cloned.endpointClass === 'PUBLIC') {
             cloned.broadcastCapability = false;
@@ -147,7 +169,7 @@ export class AuthoritativeRpcProviderRegistry {
     }
     public getProvider(providerId: string): RpcProviderProfile | undefined {
         const p = this.providers.get(providerId);
-        return p ? deepClone(p) : undefined;
+        return p ? cloneProviderProfile(p) : undefined;
     }
     public getProviders(networkIdOrAlias: string | number): RpcProviderProfile[] {
         const canonicalId = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(networkIdOrAlias);
@@ -160,76 +182,77 @@ export class AuthoritativeRpcProviderRegistry {
         for (const id of ids) {
             const p = this.providers.get(id);
             if (p)
-                result.push(deepClone(p));
+                result.push(cloneProviderProfile(p));
         }
         return result;
     }
-    public getHealthyProviders(networkIdOrAlias: string | number): RpcProviderProfile[] {
-        const all = this.getProviders(networkIdOrAlias);
-        const now = Date.now();
-        return all.filter((p) => {
+    private collectHealthyProviderRefs(canonicalId: string, operation?: RpcCapabilityType): RpcProviderProfile[] {
+        const ids = this.networkToProviderIds.get(canonicalId);
+        if (!ids || ids.size === 0)
+            return [];
+        const healthy: RpcProviderProfile[] = [];
+        let now: number | undefined;
+        for (const id of ids) {
+            const p = this.providers.get(id);
+            if (!p)
+                continue;
+            if (operation !== undefined && !hasCapability(p, operation))
+                continue;
             if (p.healthState === 'CIRCUIT_OPEN') {
+                if (now === undefined) {
+                    now = Date.now();
+                }
                 const cooldown = this.circuitCooldownUntil.get(p.providerId) || 0;
                 if (now >= cooldown) {
                     p.healthState = 'RECOVERING';
-                    return true;
+                    this.consecutiveSuccesses.set(p.providerId, 0);
+                    healthy.push(p);
                 }
-                return false;
+                continue;
             }
-            return p.healthState === 'HEALTHY' || p.healthState === 'DEGRADED' || p.healthState === 'RECOVERING';
-        });
+            if (p.healthState === 'HEALTHY' || p.healthState === 'DEGRADED' || p.healthState === 'RECOVERING') {
+                healthy.push(p);
+            }
+        }
+        return healthy;
+    }
+    public getHealthyProviders(networkIdOrAlias: string | number): RpcProviderProfile[] {
+        const canonicalId = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(networkIdOrAlias);
+        if (!canonicalId)
+            return [];
+        return this.collectHealthyProviderRefs(canonicalId).map((p) => cloneProviderProfile(p));
     }
     public getBestProvider(networkIdOrAlias: string | number, operation: RpcCapabilityType): RpcProviderProfile | undefined {
         const canonicalId = defaultAuthoritativeNetworkRegistry.resolveNetworkIdentity(networkIdOrAlias);
         if (!canonicalId)
             return undefined;
-        const available = this.getHealthyProviders(canonicalId);
-        if (available.length === 0)
-            return undefined;
-        const capable = available.filter((p) => {
-            if (operation === 'READ_ONLY')
-                return p.readCapability;
-            if (operation === 'PREFLIGHT')
-                return p.preflightCapability;
-            if (operation === 'BROADCAST') {
-                if ((p.environment === 'TESTNET' || p.environment === 'DEVNET') && p.endpointClass === 'PUBLIC') {
-                    return false;
-                }
-                return p.broadcastCapability;
-            }
-            return false;
-        });
+        const capable = this.collectHealthyProviderRefs(canonicalId, operation);
         if (capable.length === 0)
             return undefined;
-        const healthRank: Record<ProviderHealthStatus, number> = {
-            HEALTHY: 1,
-            DEGRADED: 2,
-            RECOVERING: 3,
-            UNHEALTHY: 4,
-            CIRCUIT_OPEN: 5
-        };
-        capable.sort((a, b) => {
-            if (a.priority !== b.priority) {
-                return a.priority - b.priority;
-            }
-            const rankA = healthRank[a.healthState] || 99;
-            const rankB = healthRank[b.healthState] || 99;
-            if (rankA !== rankB) {
-                return rankA - rankB;
-            }
-            const latA = this.providerLatencies.get(a.providerId) || 0;
-            const latB = this.providerLatencies.get(b.providerId) || 0;
-            if (latA !== latB && latA > 0 && latB > 0) {
-                return latA - latB;
-            }
-            const errA = this.providerErrorCounts.get(a.providerId) || 0;
-            const errB = this.providerErrorCounts.get(b.providerId) || 0;
-            if (errA !== errB) {
-                return errA - errB;
-            }
-            return a.providerId.localeCompare(b.providerId);
-        });
-        return capable[0];
+        if (capable.length > 1) {
+            capable.sort((a, b) => {
+                if (a.priority !== b.priority) {
+                    return a.priority - b.priority;
+                }
+                const rankA = PROVIDER_HEALTH_RANK[a.healthState] || 99;
+                const rankB = PROVIDER_HEALTH_RANK[b.healthState] || 99;
+                if (rankA !== rankB) {
+                    return rankA - rankB;
+                }
+                const latA = this.providerLatencies.get(a.providerId) || 0;
+                const latB = this.providerLatencies.get(b.providerId) || 0;
+                if (latA !== latB && latA > 0 && latB > 0) {
+                    return latA - latB;
+                }
+                const errA = this.providerErrorCounts.get(a.providerId) || 0;
+                const errB = this.providerErrorCounts.get(b.providerId) || 0;
+                if (errA !== errB) {
+                    return errA - errB;
+                }
+                return a.providerId.localeCompare(b.providerId);
+            });
+        }
+        return cloneProviderProfile(capable[0]);
     }
     public async verifyProviderIdentity(providerId: string, probeFn: () => Promise<string | number>): Promise<boolean> {
         const p = this.providers.get(providerId);

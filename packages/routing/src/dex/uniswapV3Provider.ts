@@ -14,9 +14,10 @@ import {
   UNISWAP_V3_QUOTER_V2_ABI
 } from '@elis/contracts';
 import { DEXProvider, DEXQuote, DEXExecution, DEXQuoteParams } from './types';
-import { calculateDEXLiquidityOutput, calculateDEXLiquidityInput, isNativeToken, resolvePoolTokenAddress } from './dexMath';
+import { calculateDEXLiquidityOutput, calculateDEXLiquidityInput, isDeterministicQuoteTestMode, isNativeToken, isRpcTimeoutError, resolvePoolTokenAddress, withRpcTimeout } from './dexMath';
 
 export class UniswapV3Provider implements DEXProvider {
+    private static readonly RPC_TIMEOUT_MS = 3500;
     public readonly id: DEXProtocol = 'UNISWAP_V3';
     public readonly protocol: DEXProtocol = 'UNISWAP_V3';
     public readonly name = 'Uniswap V3';
@@ -39,6 +40,39 @@ export class UniswapV3Provider implements DEXProvider {
         }
         return routerAddress;
     }
+    private async queryCandidateProviders<T>(
+        params: DEXQuoteParams,
+        executeQuery: (provider: any) => Promise<T | null>
+    ): Promise<T | null> {
+        const targets: Array<{ sharedProvider?: any; rpcUrl?: string }> = params.provider
+            ? [{ sharedProvider: params.provider }]
+            : (!params.rpcUrl && isDeterministicQuoteTestMode())
+                ? []
+                : (params.rpcUrl
+                    ? [params.rpcUrl]
+                    : (defaultChainRegistry.getChain(params.chainId)?.rpcEndpoints || []).slice(0, 3).map((e) => e.url)
+                ).map((rpcUrl) => ({ rpcUrl }));
+
+        for (const target of targets) {
+            const ephemeralProvider = target.sharedProvider
+                ? null
+                : new JsonRpcProvider(target.rpcUrl!, params.chainId, { staticNetwork: true });
+            const provider = target.sharedProvider || ephemeralProvider!;
+            try {
+                const res = await executeQuery(provider);
+                if (res !== null) {
+                    return res;
+                }
+            } catch {
+                // Try next RPC endpoint
+            } finally {
+                if (ephemeralProvider) {
+                    ephemeralProvider.destroy();
+                }
+            }
+        }
+        return null;
+    }
     public async getQuote(params: DEXQuoteParams): Promise<DEXQuote | null> {
         if (!this.supportedChainIds.includes(params.chainId)) {
             return null;
@@ -49,14 +83,6 @@ export class UniswapV3Provider implements DEXProvider {
             const routerAddress = (isNative && universalRouter) ? universalRouter : getUniswapV3Router(params.chainId);
             const quoterAddress = getUniswapV3Quoter(params.chainId);
 
-            // 1. Attempt Live On-Chain QuoterV2 Quoting via RPC (with resilient endpoint failover)
-            const candidateUrls = params.rpcUrl
-                ? [params.rpcUrl]
-                : (defaultChainRegistry.getChain(params.chainId)?.rpcEndpoints || []).slice(0, 3).map((e) => e.url);
-            const candidateProviders = params.provider
-                ? [params.provider]
-                : candidateUrls.map((url) => new JsonRpcProvider(url, params.chainId, { staticNetwork: true }));
-
             const isExactOutput = params.tradeType === 'EXACT_OUTPUT' && params.amountOut !== undefined && params.amountOut > 0n;
             const feeTiers = params.feeTierBps !== undefined
                 ? [params.feeTierBps * 100]
@@ -64,86 +90,91 @@ export class UniswapV3Provider implements DEXProvider {
 
             if (isExactOutput) {
                 const targetAmountOut = params.amountOut!;
-                if (quoterAddress && candidateProviders.length > 0) {
+                if (quoterAddress) {
                     const tokenInAddr = resolvePoolTokenAddress(params.tokenIn, params.chainId);
                     const tokenOutAddr = resolvePoolTokenAddress(params.tokenOut, params.chainId);
-                    for (const provider of candidateProviders) {
-                        try {
-                            const quoter = new Contract(quoterAddress, UNISWAP_V3_QUOTER_V2_ABI, provider);
-                            let bestInResult: { amountIn: bigint; fee: number; gasEstimate: bigint } | null = null;
-                            for (const fee of feeTiers) {
-                                try {
-                                    const res = await quoter.quoteExactOutputSingle.staticCall({
+                    const liveExactOut = await this.queryCandidateProviders(params, async (provider) => {
+                        const quoter = new Contract(quoterAddress, UNISWAP_V3_QUOTER_V2_ABI, provider);
+                        let bestInResult: { amountIn: bigint; fee: number; gasEstimate: bigint } | null = null;
+                        let endpointTimedOut = false;
+                        for (const fee of feeTiers) {
+                            try {
+                                const res = await withRpcTimeout<any>(
+                                    quoter.quoteExactOutputSingle.staticCall({
                                         tokenIn: tokenInAddr,
                                         tokenOut: tokenOutAddr,
                                         amount: targetAmountOut,
                                         fee,
                                         sqrtPriceLimitX96: 0n
-                                    });
-                                    if (res && res[0] > 0n) {
-                                        const quotedIn = BigInt(res[0].toString());
-                                        if (!bestInResult || quotedIn < bestInResult.amountIn) {
-                                            bestInResult = {
-                                                amountIn: quotedIn,
-                                                fee,
-                                                gasEstimate: res[3] ? BigInt(res[3].toString()) : 195000n
-                                            };
-                                        }
+                                    }),
+                                    UniswapV3Provider.RPC_TIMEOUT_MS
+                                );
+                                if (res && res[0] > 0n) {
+                                    const quotedIn = BigInt(res[0].toString());
+                                    if (!bestInResult || quotedIn < bestInResult.amountIn) {
+                                        bestInResult = {
+                                            amountIn: quotedIn,
+                                            fee,
+                                            gasEstimate: res[3] ? BigInt(res[3].toString()) : 195000n
+                                        };
                                     }
                                 }
-                                catch {
-                                    // fee tier not available or transient RPC error
+                            } catch (feeErr) {
+                                if (isRpcTimeoutError(feeErr)) {
+                                    endpointTimedOut = true;
+                                    break;
                                 }
-                            }
-                            if (bestInResult && bestInResult.amountIn > 0n) {
-                                const quoteTimestamp = Date.now();
-                                let blockNumber: number | undefined = undefined;
-                                try {
-                                    blockNumber = await provider.getBlockNumber();
-                                }
-                                catch {
-                                    // ignore block number error
-                                }
-                                const safeSlippage = params.slippageToleranceBps !== undefined && !isNaN(params.slippageToleranceBps)
-                                    ? Math.max(0, params.slippageToleranceBps)
-                                    : 50;
-                                const maximumAmountIn = (bestInResult.amountIn * (10000n + BigInt(safeSlippage))) / 10000n;
-                                const feeTierBps = bestInResult.fee / 100;
-                                const feeAmount = (bestInResult.amountIn * BigInt(feeTierBps)) / 10000n;
-                                return {
-                                    provider: this.protocol,
-                                    providerName: this.name,
-                                    chainId: params.chainId,
-                                    tradeType: 'EXACT_OUTPUT',
-                                    tokenIn: params.tokenIn,
-                                    tokenOut: params.tokenOut,
-                                    amountIn: bestInResult.amountIn,
-                                    maximumAmountIn,
-                                    amountOut: targetAmountOut,
-                                    minimumAmountOut: targetAmountOut,
-                                    amountInRaw: bestInResult.amountIn.toString(),
-                                    amountOutRaw: targetAmountOut.toString(),
-                                    minimumOutRaw: targetAmountOut.toString(),
-                                    feeAmount,
-                                    feeAmountRaw: feeAmount.toString(),
-                                    feeTierBps,
-                                    priceImpactPercent: 0.05,
-                                    executionTarget: routerAddress,
-                                    approvalTarget: this.resolveApprovalTarget(params.chainId, params.tokenIn, params.tokenOut, routerAddress, universalRouter),
-                                    gasEstimate: bestInResult.gasEstimate,
-                                    gasEstimateUnits: bestInResult.gasEstimate,
-                                    gasCostUSD: 0.05,
-                                    quoteTimestamp,
-                                    quoteBlockNumber: blockNumber,
-                                    expiration: quoteTimestamp + 15000,
-                                    routePath: [params.tokenIn.address, params.tokenOut.address],
-                                    liquiditySource: 'LIVE_RPC'
-                                };
+                                // fee tier not available or transient RPC error
                             }
                         }
-                        catch {
-                            // Try next RPC endpoint
+                        if (!endpointTimedOut && bestInResult && bestInResult.amountIn > 0n) {
+                            const quoteTimestamp = Date.now();
+                            let blockNumber: number | undefined = undefined;
+                            try {
+                                blockNumber = await withRpcTimeout<number>(provider.getBlockNumber(), UniswapV3Provider.RPC_TIMEOUT_MS);
+                            } catch {
+                                // ignore block number error
+                            }
+                            const safeSlippage = params.slippageToleranceBps !== undefined && !isNaN(params.slippageToleranceBps)
+                                ? Math.max(0, params.slippageToleranceBps)
+                                : 50;
+                            const maximumAmountIn = (bestInResult.amountIn * (10000n + BigInt(safeSlippage))) / 10000n;
+                            const feeTierBps = bestInResult.fee / 100;
+                            const feeAmount = (bestInResult.amountIn * BigInt(feeTierBps)) / 10000n;
+                            return {
+                                provider: this.protocol,
+                                providerName: this.name,
+                                chainId: params.chainId,
+                                tradeType: 'EXACT_OUTPUT' as const,
+                                tokenIn: params.tokenIn,
+                                tokenOut: params.tokenOut,
+                                amountIn: bestInResult.amountIn,
+                                maximumAmountIn,
+                                amountOut: targetAmountOut,
+                                minimumAmountOut: targetAmountOut,
+                                amountInRaw: bestInResult.amountIn.toString(),
+                                amountOutRaw: targetAmountOut.toString(),
+                                minimumOutRaw: targetAmountOut.toString(),
+                                feeAmount,
+                                feeAmountRaw: feeAmount.toString(),
+                                feeTierBps,
+                                priceImpactPercent: 0.05,
+                                executionTarget: routerAddress,
+                                approvalTarget: this.resolveApprovalTarget(params.chainId, params.tokenIn, params.tokenOut, routerAddress, universalRouter),
+                                gasEstimate: bestInResult.gasEstimate,
+                                gasEstimateUnits: bestInResult.gasEstimate,
+                                gasCostUSD: 0.05,
+                                quoteTimestamp,
+                                quoteBlockNumber: blockNumber,
+                                expiration: quoteTimestamp + 15000,
+                                routePath: [params.tokenIn.address, params.tokenOut.address],
+                                liquiditySource: 'LIVE_RPC' as const
+                            };
                         }
+                        return null;
+                    });
+                    if (liveExactOut) {
+                        return liveExactOut;
                     }
                 }
                 const calcIn = calculateDEXLiquidityInput({
@@ -188,90 +219,98 @@ export class UniswapV3Provider implements DEXProvider {
                 };
             }
 
-            if (quoterAddress && candidateProviders.length > 0 && params.amountIn > 0n) {
+            if (quoterAddress && params.amountIn > 0n) {
                 const tokenInAddr = resolvePoolTokenAddress(params.tokenIn, params.chainId);
                 const tokenOutAddr = resolvePoolTokenAddress(params.tokenOut, params.chainId);
-                for (const provider of candidateProviders) {
-                    try {
-                        const quoter = new Contract(quoterAddress, UNISWAP_V3_QUOTER_V2_ABI, provider);
+                const liveExactIn = await this.queryCandidateProviders(params, async (provider) => {
+                    const quoter = new Contract(quoterAddress, UNISWAP_V3_QUOTER_V2_ABI, provider);
 
-                        let bestResult: {
-                            amountOut: bigint;
-                            fee: number;
-                            gasEstimate: bigint;
-                        } | null = null;
+                    let bestResult: {
+                        amountOut: bigint;
+                        fee: number;
+                        gasEstimate: bigint;
+                    } | null = null;
+                    let endpointTimedOut = false;
 
-                        for (const fee of feeTiers) {
-                            try {
-                                const res = await quoter.quoteExactInputSingle.staticCall({
+                    for (const fee of feeTiers) {
+                        try {
+                            const res = await withRpcTimeout<any>(
+                                quoter.quoteExactInputSingle.staticCall({
                                     tokenIn: tokenInAddr,
                                     tokenOut: tokenOutAddr,
                                     amountIn: params.amountIn,
                                     fee,
                                     sqrtPriceLimitX96: 0n
-                                });
-                                if (res && res[0] > 0n) {
-                                    if (!bestResult || res[0] > bestResult.amountOut) {
-                                        bestResult = {
-                                            amountOut: BigInt(res[0].toString()),
-                                            fee,
-                                            gasEstimate: res[3] ? BigInt(res[3].toString()) : 185000n
-                                        };
-                                    }
+                                }),
+                                UniswapV3Provider.RPC_TIMEOUT_MS
+                            );
+                            if (res && res[0] > 0n) {
+                                if (!bestResult || res[0] > bestResult.amountOut) {
+                                    bestResult = {
+                                        amountOut: BigInt(res[0].toString()),
+                                        fee,
+                                        gasEstimate: res[3] ? BigInt(res[3].toString()) : 185000n
+                                    };
                                 }
-                            } catch {
-                                // fee tier not available or transient RPC error
                             }
-                        }
-
-                        if (bestResult && bestResult.amountOut > 0n) {
-                            const quoteTimestamp = Date.now();
-                            let blockNumber: number | undefined = undefined;
-                            try {
-                                blockNumber = await provider.getBlockNumber();
-                            } catch {
-                                // ignore block number error
+                        } catch (feeErr) {
+                            if (isRpcTimeoutError(feeErr)) {
+                                endpointTimedOut = true;
+                                break;
                             }
-
-                            const safeSlippage = params.slippageToleranceBps !== undefined && !isNaN(params.slippageToleranceBps)
-                                ? params.slippageToleranceBps
-                                : 50;
-                            const slippageMultiplier = 10000n - BigInt(Math.max(0, safeSlippage));
-                            const minimumAmountOut = (bestResult.amountOut * slippageMultiplier) / 10000n;
-                            const feeTierBps = bestResult.fee / 100;
-                            const feeAmount = (params.amountIn * BigInt(feeTierBps)) / 10000n;
-
-                            return {
-                                provider: this.protocol,
-                                providerName: this.name,
-                                chainId: params.chainId,
-                                tokenIn: params.tokenIn,
-                                tokenOut: params.tokenOut,
-                                amountIn: params.amountIn,
-                                amountOut: bestResult.amountOut,
-                                minimumAmountOut: minimumAmountOut === 0n ? 1n : minimumAmountOut,
-                                amountInRaw: params.amountIn.toString(),
-                                amountOutRaw: bestResult.amountOut.toString(),
-                                minimumOutRaw: (minimumAmountOut === 0n ? 1n : minimumAmountOut).toString(),
-                                feeAmount,
-                                feeAmountRaw: feeAmount.toString(),
-                                feeTierBps,
-                                priceImpactPercent: 0.05,
-                                executionTarget: routerAddress,
-                                approvalTarget: this.resolveApprovalTarget(params.chainId, params.tokenIn, params.tokenOut, routerAddress, universalRouter),
-                                gasEstimate: bestResult.gasEstimate,
-                                gasEstimateUnits: bestResult.gasEstimate,
-                                gasCostUSD: 0.05,
-                                quoteTimestamp,
-                                quoteBlockNumber: blockNumber,
-                                expiration: quoteTimestamp + 15000,
-                                routePath: [params.tokenIn.address, params.tokenOut.address],
-                                liquiditySource: 'LIVE_RPC'
-                            };
+                            // fee tier not available or transient RPC error
                         }
-                    } catch {
-                        // Try next RPC endpoint
                     }
+
+                    if (!endpointTimedOut && bestResult && bestResult.amountOut > 0n) {
+                        const quoteTimestamp = Date.now();
+                        let blockNumber: number | undefined = undefined;
+                        try {
+                            blockNumber = await withRpcTimeout<number>(provider.getBlockNumber(), UniswapV3Provider.RPC_TIMEOUT_MS);
+                        } catch {
+                            // ignore block number error
+                        }
+
+                        const safeSlippage = params.slippageToleranceBps !== undefined && !isNaN(params.slippageToleranceBps)
+                            ? params.slippageToleranceBps
+                            : 50;
+                        const slippageMultiplier = 10000n - BigInt(Math.max(0, safeSlippage));
+                        const minimumAmountOut = (bestResult.amountOut * slippageMultiplier) / 10000n;
+                        const feeTierBps = bestResult.fee / 100;
+                        const feeAmount = (params.amountIn * BigInt(feeTierBps)) / 10000n;
+
+                        return {
+                            provider: this.protocol,
+                            providerName: this.name,
+                            chainId: params.chainId,
+                            tokenIn: params.tokenIn,
+                            tokenOut: params.tokenOut,
+                            amountIn: params.amountIn,
+                            amountOut: bestResult.amountOut,
+                            minimumAmountOut: minimumAmountOut === 0n ? 1n : minimumAmountOut,
+                            amountInRaw: params.amountIn.toString(),
+                            amountOutRaw: bestResult.amountOut.toString(),
+                            minimumOutRaw: (minimumAmountOut === 0n ? 1n : minimumAmountOut).toString(),
+                            feeAmount,
+                            feeAmountRaw: feeAmount.toString(),
+                            feeTierBps,
+                            priceImpactPercent: 0.05,
+                            executionTarget: routerAddress,
+                            approvalTarget: this.resolveApprovalTarget(params.chainId, params.tokenIn, params.tokenOut, routerAddress, universalRouter),
+                            gasEstimate: bestResult.gasEstimate,
+                            gasEstimateUnits: bestResult.gasEstimate,
+                            gasCostUSD: 0.05,
+                            quoteTimestamp,
+                            quoteBlockNumber: blockNumber,
+                            expiration: quoteTimestamp + 15000,
+                            routePath: [params.tokenIn.address, params.tokenOut.address],
+                            liquiditySource: 'LIVE_RPC' as const
+                        };
+                    }
+                    return null;
+                });
+                if (liveExactIn) {
+                    return liveExactIn;
                 }
             }
 

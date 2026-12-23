@@ -74,7 +74,7 @@ jobs:
         run: npm run lint
 
       - name: Protocol Deterministic Test Suite
-        run: npm test
+        run: ELIS_DETERMINISTIC_QUOTE_TESTS=1 npm test
 
       - name: Optional Read-Only Live Integration Suite (No Signer / No Broadcast)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_integration == 'true' }}
