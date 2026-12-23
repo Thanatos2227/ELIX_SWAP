@@ -105,6 +105,8 @@ describe('ELIS SWAP — Phase 3 Task 55 Production Infrastructure & KMS Test Sui
             requireOperatorConfirmation: true,
             confirmationTokenHmacSecret: TEST_KMS_HMAC_SECRET,
             allowUnboundedApprovals: false,
+            // Explicit opt-out for non-Q5 AWS KMS signature/format unit tests (Task 164CQ / TS-M-01)
+            enforceApprovedQ5ReserveBounds: false,
             tokenCapPolicies: {
                 [`137:${mockSpokePool.toLowerCase()}`]: {
                     chainId: 137,
@@ -257,7 +259,8 @@ describe('ELIS SWAP — Phase 3 Task 55 Production Infrastructure & KMS Test Sui
                 destinationAllowlist: ['0x5ef6C01E11889d86803e0B23e3cB3F9E9d97B662'],
                 requireOperatorConfirmation: true,
                 confirmationTokenHmacSecret: TEST_KMS_HMAC_SECRET,
-                allowUnboundedApprovals: false
+                allowUnboundedApprovals: false,
+                enforceApprovedQ5ReserveBounds: false
             };
             const testnetProvider = createDeterministicKmsProvider(testnetPolicy);
 

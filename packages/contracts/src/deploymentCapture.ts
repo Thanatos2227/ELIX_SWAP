@@ -1064,6 +1064,8 @@ export async function reconcileDeploymentCaptureWithRpc(
     bootstrapHandoff: input.bootstrapHandoff,
     onChainHandoffEvidence: input.onChainHandoffEvidence,
     requireBootstrapHandoffVerification: input.requireBootstrapHandoffVerification,
+    requireDeployerAddress: true,
+    requireMultiTxHandoff: true,
     nowMs: input.nowMs,
     maxEvidenceAgeMs: input.maxEvidenceAgeMs
   });

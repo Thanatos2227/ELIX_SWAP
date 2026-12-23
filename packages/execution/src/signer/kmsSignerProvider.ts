@@ -705,6 +705,13 @@ function validateSwapLikeCalldata(data: string, selector: string, ctx: CalldataV
         assertAuthorizedRecipient(String(decoded[3]), ctx, 'ElisV2.swapExactETHForTokens recipient');
         validateDeadlineAgainstQ5(BigInt(decoded[4] as bigint), ctx, 'ElisV2.swapExactETHForTokens');
         validateMinimumOutAndIntent(minOut, ctx, 'ElisV2.swapExactETHForTokens');
+        // Task 164CP (TS-M-02): Bind canonical WETH9 & reject zero-address hops
+        assertCanonicalWrappedNativeToken(path[0], ctx.request.chainId, 'ElisV2.swapExactETHForTokens');
+        for (let i = 1; i < path.length; i++) {
+            if (!path[i] || path[i].toLowerCase() === ZERO_ADDRESS.toLowerCase()) {
+                throw new SecurityPolicyViolationError('KMS Signer Policy Breach: Zero address in swap path', ['calldata']);
+            }
+        }
         return true;
     }
 
@@ -730,8 +737,10 @@ function validateSwapLikeCalldata(data: string, selector: string, ctx: CalldataV
         validateDeadlineAgainstQ5(BigInt(p.deadline), ctx, 'ElisV3.exactInputSingle');
         validateMinimumOutAndIntent(BigInt(p.amountOutMinimum), ctx, 'ElisV3.exactInputSingle');
         if (ctx.request.value > 0n) {
-            if (BigInt(p.amountIn) > ctx.request.value) {
-                throw new SecurityPolicyViolationError('KMS Signer Policy Breach: V3 swap amountIn > tx.value', ['calldata', 'value']);
+            // Task 164CP (TS-M-02): Canonical wrapped native + exact msg.value parity
+            assertCanonicalWrappedNativeToken(p.tokenIn, ctx.request.chainId, 'ElisV3.exactInputSingle');
+            if (BigInt(p.amountIn) !== ctx.request.value) {
+                throw new SecurityPolicyViolationError('KMS Signer Policy Breach: V3 swap native amountIn != tx.value', ['calldata', 'value']);
             }
         } else {
             assertBoundedTokenTransfer(p.tokenIn, BigInt(p.amountIn), ctx, 'ElisV3.exactInputSingle');
@@ -787,6 +796,9 @@ function validateSwapLikeCalldata(data: string, selector: string, ctx: CalldataV
                 throw new SecurityPolicyViolationError('KMS Signer Policy Breach: CrossChain native amountIn != tx.value', ['calldata', 'value']);
             }
         } else {
+            if (ctx.request.value > 0n) {
+                throw new SecurityPolicyViolationError('KMS Signer Policy Breach: Unexpected native tx.value on ERC-20 cross-chain swap', ['calldata', 'value']);
+            }
             assertBoundedTokenTransfer(p.sourceToken, amountIn, ctx, 'ElisCrossChainRouter.initiateCrossChainSwap');
         }
         return true;
@@ -799,7 +811,15 @@ function validateSwapLikeCalldata(data: string, selector: string, ctx: CalldataV
         const inputToken = String(decoded[2]);
         const inputAmount = BigInt(decoded[4] as bigint);
         const outputAmount = BigInt(decoded[5] as bigint);
+        const destinationChainId = BigInt(decoded[6] as bigint);
+        const quoteTimestamp = BigInt(decoded[8] as bigint);
         const fillDeadline = BigInt(decoded[9] as bigint);
+        if (destinationChainId <= 0n || destinationChainId === BigInt(ctx.request.chainId)) {
+            throw new SecurityPolicyViolationError('KMS Signer Policy Breach: Invalid Across.depositV3 destinationChainId', ['calldata']);
+        }
+        if (quoteTimestamp <= 0n || quoteTimestamp > BigInt(ctx.nowSec)) {
+            throw new SecurityPolicyViolationError('KMS Signer Policy Breach: Invalid or future Across.depositV3 quoteTimestamp', ['calldata']);
+        }
         validateDeadlineAgainstQ5(fillDeadline, ctx, 'Across.depositV3');
         validateMinimumOutAndIntent(outputAmount, ctx, 'Across.depositV3');
         if (ctx.request.value > 0n) {
@@ -1045,6 +1065,19 @@ export class KmsSignerProvider implements ISecureSignerProvider {
         };
     }
 
+    private isApprovedQ5ReserveBoundsEnforced(): boolean {
+        if (
+            this.policy.enforceApprovedQ5ReserveBounds !== undefined &&
+            typeof this.policy.enforceApprovedQ5ReserveBounds !== 'boolean'
+        ) {
+            throw new SecurityPolicyViolationError(
+                'KMS Signer Policy Breach: enforceApprovedQ5ReserveBounds must be a boolean when provided',
+                ['policy.enforceApprovedQ5ReserveBounds']
+            );
+        }
+        return this.policy.enforceApprovedQ5ReserveBounds !== false;
+    }
+
     private assertEmergencyNotRevoked(): void {
         const evalEnv = this.policy.runtimeEnv ?? process.env;
         const rev = evaluateTurnkeyEmergencyRevocation(evalEnv);
@@ -1052,7 +1085,7 @@ export class KmsSignerProvider implements ISecureSignerProvider {
             throw new AuthorizationBoundaryBreachError('SIGNING_AUTHORIZATION', `${rev.reasonCode}: ${rev.reason}`);
         }
         if (
-            (this.providerType === 'TURNKEY_KMS' || this.policy.enforceEmergencyRevocation || this.policy.enforceApprovedQ5ReserveBounds) &&
+            (this.providerType === 'TURNKEY_KMS' || this.policy.enforceEmergencyRevocation || this.isApprovedQ5ReserveBoundsEnforced()) &&
             rev.revoked
         ) {
             throw new AuthorizationBoundaryBreachError('SIGNING_AUTHORIZATION', `${rev.reasonCode}: ${rev.reason}`);
@@ -1073,6 +1106,7 @@ export class KmsSignerProvider implements ISecureSignerProvider {
                 'policy.maxSlippageBps'
             );
         }
+        this.isApprovedQ5ReserveBoundsEnforced();
         if (typeof this.policy.maxTransactionValueWei !== 'bigint' || this.policy.maxTransactionValueWei < 0n) {
             throw new SecurityPolicyViolationError(
                 'KMS Signer Policy Breach: maxTransactionValueWei must be a non-negative bigint',
@@ -1121,7 +1155,7 @@ export class KmsSignerProvider implements ISecureSignerProvider {
         if (!Number.isFinite(nowMs) || nowMs <= 0) {
             throw new QuoteFreshnessExpiredError(0, Q5_APPROVED_MAX_FRESHNESS_MS, 'Invalid currentTimestampMs observation');
         }
-        if (this.policy.enforceApprovedQ5ReserveBounds) {
+        if (this.isApprovedQ5ReserveBoundsEnforced()) {
             if (request.quoteTimestampMs === undefined) {
                 throw new QuoteFreshnessExpiredError(
                     0,
@@ -1406,6 +1440,7 @@ export class KmsSignerProvider implements ISecureSignerProvider {
 
     public validatePolicy(request: KmsSigningRequest, resolvedSignerAddress?: string): void {
         const policyBounds = this.validatePolicyConfiguration();
+        this.assertEmergencyNotRevoked();
 
         if (!Number.isSafeInteger(request.chainId) || request.chainId <= 0 || !this.policy.allowedChainIds.includes(request.chainId)) {
             throw new ChainIdMismatchError(
@@ -1545,7 +1580,7 @@ export class KmsSignerProvider implements ISecureSignerProvider {
 
         const isApprovalOrCancel = request.isApprovalOrCancel ?? calldataCtx.aggregate.hasApprovalOrCancel;
 
-        if (this.policy.enforceApprovedQ5ReserveBounds && typeof request.observedNativeBalanceWei !== 'bigint') {
+        if (this.isApprovedQ5ReserveBoundsEnforced() && typeof request.observedNativeBalanceWei !== 'bigint') {
             throw new InsufficientNativeReserveError(
                 Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI.toString(),
                 'MISSING',

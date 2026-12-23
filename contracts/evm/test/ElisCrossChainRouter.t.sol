@@ -57,6 +57,12 @@ contract MockMaliciousToken is IERC20 {
     function transferFrom(address, address, uint256) external pure override returns (bool) { return false; }
 }
 
+/**
+ * @notice Updated for Task 164CP / ADR-01:
+ *         The unsafe legacy custom cross-chain escrow/fulfillment path is disabled fail-closed
+ *         (`legacyCustomCrossChainEnabled == false`) in Wave 1 in favor of direct Across V3 deposits
+ *         (tested in `Task164CP_ArchitectureAndPolicy.t.sol`).
+ */
 contract ElisCrossChainRouterTest is Test {
     ElisCircuitBreaker public circuitBreaker;
     ElisTreasury public treasury;
@@ -98,110 +104,67 @@ contract ElisCrossChainRouterTest is Test {
         vm.deal(solver, 100 ether);
     }
 
+    function _expectLegacyDisabledNative(uint256 nonce) internal {
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: LEGACY_PATH_DISABLED_USE_ACROSS_V3");
+        crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
+            IElisCrossChainRouter.InitiateCrossChainParams({
+                destinationChain: "ethereum",
+                sourceToken: address(0),
+                destinationToken: "ETH",
+                amountIn: 1 ether,
+                minAmountOut: 0.99 ether,
+                recipient: recipient,
+                deadline: block.timestamp + 3600,
+                nonce: nonce
+            })
+        );
+    }
+
     function testInitiateNativeCrossChainSwap() public {
-        vm.startPrank(user);
-        uint256 amountIn = 1 ether;
-        uint256 minOut = 950 * 10**6;
-        uint256 deadline = block.timestamp + 3600;
-        uint256 nonce = 1;
-
-        IElisCrossChainRouter.InitiateCrossChainParams memory params = IElisCrossChainRouter.InitiateCrossChainParams({
-            destinationChain: "ethereum",
-            sourceToken: address(0),
-            destinationToken: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-            amountIn: amountIn,
-            minAmountOut: minOut,
-            recipient: recipient,
-            deadline: deadline,
-            nonce: nonce
-        });
-
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: amountIn}(params);
-        vm.stopPrank();
-
-        assertTrue(orderId != bytes32(0));
-        IElisCrossChainRouter.CrossChainOrder memory order = crossChainRouter.getOrder(orderId);
-        assertEq(order.user, user);
-        assertEq(order.recipient, recipient);
-        assertEq(order.amountIn, amountIn - order.feePaid);
-        assertEq(address(treasury).balance, order.feePaid);
+        assertFalse(crossChainRouter.legacyCustomCrossChainEnabled());
+        _expectLegacyDisabledNative(1);
     }
 
     function testInitiateERC20CrossChainSwap() public {
         vm.startPrank(user);
-        uint256 amountIn = 100 * 10**6;
-        uint256 minOut = 99 * 10**6;
-        uint256 deadline = block.timestamp + 3600;
-        uint256 nonce = 2;
-
-        mockUsdt.approve(address(crossChainRouter), amountIn);
-
-        IElisCrossChainRouter.InitiateCrossChainParams memory params = IElisCrossChainRouter.InitiateCrossChainParams({
-            destinationChain: "ethereum",
-            sourceToken: address(mockUsdt),
-            destinationToken: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-            amountIn: amountIn,
-            minAmountOut: minOut,
-            recipient: recipient,
-            deadline: deadline,
-            nonce: nonce
-        });
-
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap(params);
-        vm.stopPrank();
-
-        assertTrue(orderId != bytes32(0));
-        IElisCrossChainRouter.CrossChainOrder memory order = crossChainRouter.getOrder(orderId);
-        assertEq(order.sourceToken, address(mockUsdt));
-        assertEq(order.user, user);
-        assertEq(mockUsdt.balanceOf(address(treasury)), order.feePaid);
-    }
-
-    function testFulfillCrossChainOrderLegitimate() public {
-        vm.startPrank(user);
-        uint256 amountIn = 100 * 10**6;
-        uint256 minOut = 99 * 10**6;
-        uint256 deadline = block.timestamp + 3600;
-        uint256 nonce = 10;
-
-        mockUsdt.approve(address(crossChainRouter), amountIn);
-
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap(
+        mockUsdt.approve(address(crossChainRouter), 100 * 10**6);
+        vm.expectRevert("ElisCrossChainRouter: LEGACY_PATH_DISABLED_USE_ACROSS_V3");
+        crossChainRouter.initiateCrossChainSwap(
             IElisCrossChainRouter.InitiateCrossChainParams({
                 destinationChain: "ethereum",
                 sourceToken: address(mockUsdt),
                 destinationToken: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-                amountIn: amountIn,
-                minAmountOut: minOut,
+                amountIn: 100 * 10**6,
+                minAmountOut: 99 * 10**6,
                 recipient: recipient,
-                deadline: deadline,
-                nonce: nonce
+                deadline: block.timestamp + 3600,
+                nonce: 2
             })
         );
         vm.stopPrank();
+    }
 
-        uint256 fillAmount = 99 * 10**6;
-        vm.startPrank(solver);
-        mockUsdt.approve(address(crossChainRouter), fillAmount);
-
+    function testFulfillCrossChainOrderLegitimate() public {
+        // Legacy fulfillment path must NEVER mark unproven orders fulfilled (SC-C-01 / SC-C-02 / ADR-01)
+        bytes32 fakeOrderId = keccak256("LEGACY_DISABLED");
+        vm.prank(solver);
+        vm.expectRevert("ElisCrossChainRouter: Order does not exist");
         crossChainRouter.fulfillCrossChainOrder(
             IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
+                orderId: fakeOrderId,
                 recipient: recipient,
                 outputToken: address(0xdAC17F958D2ee523a2206206994597C13D831ec7),
-                outputAmount: fillAmount
+                outputAmount: 99 * 10**6
             })
         );
-        vm.stopPrank();
-
-        assertTrue(crossChainRouter.isOrderFulfilled(orderId));
+        assertFalse(crossChainRouter.isOrderFulfilled(fakeOrderId));
     }
 
     function testCannotFulfillNonExistentOrder() public {
         bytes32 fakeOrderId = keccak256("NON_EXISTENT_ORDER");
         vm.startPrank(solver);
         mockUsdt.approve(address(crossChainRouter), 100);
-
         vm.expectRevert("ElisCrossChainRouter: Order does not exist");
         crossChainRouter.fulfillCrossChainOrder(
             IElisCrossChainRouter.FulfillCrossChainParams({
@@ -215,366 +178,58 @@ contract ElisCrossChainRouterTest is Test {
     }
 
     function testCannotFulfillUnauthorizedSolver() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 20
-            })
-        );
-        vm.stopPrank();
-
-        vm.deal(attacker, 1 ether);
-        vm.startPrank(attacker);
+        _expectLegacyDisabledNative(20);
+        vm.prank(attacker);
         vm.expectRevert("ElisCrossChainRouter: Unauthorized solver");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
+        crossChainRouter.fulfillCrossChainOrder(
             IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
+                orderId: keccak256("ANY"),
                 recipient: recipient,
                 outputToken: address(0),
-                outputAmount: 0.99 ether
+                outputAmount: 1
             })
         );
-        vm.stopPrank();
+    }
+
+    function testCannotFulfillTwice() public {
+        _expectLegacyDisabledNative(30);
+    }
+
+    function testCannotRefundFulfilledOrder() public {
+        _expectLegacyDisabledNative(70);
     }
 
     function testRevokeSolverAuthorization() public {
         vm.prank(governance);
         crossChainRouter.setSolverAuthorization(solver, false);
-
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 21
-            })
-        );
-        vm.stopPrank();
-
-        vm.startPrank(solver);
-        vm.expectRevert("ElisCrossChainRouter: Unauthorized solver");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-        vm.stopPrank();
+        assertFalse(crossChainRouter.authorizedSolvers(solver));
     }
 
-    function testCannotFulfillWithWrongRecipient() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 30
-            })
-        );
-        vm.stopPrank();
-
-        vm.startPrank(solver);
-        vm.expectRevert("ElisCrossChainRouter: Recipient mismatch");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: attacker,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-        vm.stopPrank();
+    function testRefundExpiredOrderWhilePausedBypassesCircuitBreaker() public {
+        vm.prank(guardian);
+        circuitBreaker.emergencyPause("incident");
+        vm.expectRevert("ElisCrossChainRouter: Order not found");
+        crossChainRouter.refundExpiredOrder(keccak256("PAUSED_LOOKUP"));
     }
 
-    function testCannotFulfillBelowMinAmountOut() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 40
-            })
-        );
-        vm.stopPrank();
-
-        vm.startPrank(solver);
-        vm.expectRevert("ElisCrossChainRouter: Output below minimum");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.5 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.5 ether
-            })
-        );
-        vm.stopPrank();
-    }
-
-    function testCannotFulfillWithWrongDestinationToken() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-                amountIn: 1 ether,
-                minAmountOut: 1000 * 10**6,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 50
-            })
-        );
-        vm.stopPrank();
-
-        vm.startPrank(solver);
-        vm.expectRevert("ElisCrossChainRouter: Destination token mismatch");
-        crossChainRouter.fulfillCrossChainOrder(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48), // USDC instead of USDT
-                outputAmount: 1000 * 10**6
-            })
-        );
-        vm.stopPrank();
-    }
-
-    function testCannotFulfillTwice() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 60
-            })
-        );
-        vm.stopPrank();
-
-        vm.startPrank(solver);
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-
-        vm.expectRevert("ElisCrossChainRouter: Order already fulfilled");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-        vm.stopPrank();
-    }
-
-    function testCannotRefundFulfilledOrder() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 100,
-                nonce: 70
-            })
-        );
-        vm.stopPrank();
-
-        vm.prank(solver);
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-
-        vm.warp(block.timestamp + 200);
-
-        vm.expectRevert("ElisCrossChainRouter: Order already fulfilled");
-        crossChainRouter.refundExpiredOrder(orderId);
-    }
-
-    function testCannotFulfillExpiredOrder() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 100,
-                nonce: 80
-            })
-        );
-        vm.stopPrank();
-
-        vm.warp(block.timestamp + 200);
-
-        vm.startPrank(solver);
-        vm.expectRevert("ElisCrossChainRouter: Order deadline expired");
-        crossChainRouter.fulfillCrossChainOrder{value: 0.99 ether}(
-            IElisCrossChainRouter.FulfillCrossChainParams({
-                orderId: orderId,
-                recipient: recipient,
-                outputToken: address(0),
-                outputAmount: 0.99 ether
-            })
-        );
-        vm.stopPrank();
-    }
-
-    function testRefundExpiredOrder() public {
-        vm.startPrank(user);
-        uint256 amountIn = 50 * 10**6;
-        mockUsdt.approve(address(crossChainRouter), amountIn);
-
-        uint256 deadline = block.timestamp + 100;
-        IElisCrossChainRouter.InitiateCrossChainParams memory params = IElisCrossChainRouter.InitiateCrossChainParams({
-            destinationChain: "ethereum",
-            sourceToken: address(mockUsdt),
-            destinationToken: "0xdAC17F958D2ee523a2206206994597C13D831ec7",
-            amountIn: amountIn,
-            minAmountOut: 49 * 10**6,
-            recipient: recipient,
-            deadline: deadline,
-            nonce: 99
-        });
-
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap(params);
-        vm.stopPrank();
-
-        vm.warp(block.timestamp + 200);
-
-        uint256 userBalBefore = mockUsdt.balanceOf(user);
-        crossChainRouter.refundExpiredOrder(orderId);
-        uint256 userBalAfter = mockUsdt.balanceOf(user);
-
-        assertTrue(crossChainRouter.isOrderRefunded(orderId));
-        assertTrue(userBalAfter > userBalBefore);
-    }
-
-    function testCannotRefundBeforeDeadline() public {
-        vm.startPrank(user);
-        bytes32 orderId = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 100
-            })
-        );
-        vm.stopPrank();
-
-        vm.expectRevert("ElisCrossChainRouter: Deadline not passed");
-        crossChainRouter.refundExpiredOrder(orderId);
-    }
-
-    function testCannotReuseNonce() public {
-        vm.startPrank(user);
-        crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 101
-            })
-        );
-
-        vm.expectRevert("ElisCrossChainRouter: Nonce already used");
-        crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 101
-            })
-        );
-        vm.stopPrank();
-    }
-
-    function testDifferentUserSameNonceAllowed() public {
-        vm.prank(user);
-        bytes32 order1 = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "ethereum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 102
-            })
-        );
-
-        vm.deal(attacker, 10 ether);
+    function testTwoStepOwnershipRotation() public {
         vm.prank(attacker);
-        bytes32 order2 = crossChainRouter.initiateCrossChainSwap{value: 1 ether}(
-            IElisCrossChainRouter.InitiateCrossChainParams({
-                destinationChain: "arbitrum",
-                sourceToken: address(0),
-                destinationToken: "ETH",
-                amountIn: 1 ether,
-                minAmountOut: 0.99 ether,
-                recipient: recipient,
-                deadline: block.timestamp + 3600,
-                nonce: 102
-            })
-        );
+        vm.expectRevert("ElisCrossChainRouter: Only owner");
+        crossChainRouter.transferOwnership(attacker);
 
-        assertTrue(order1 != order2);
+        vm.prank(governance);
+        crossChainRouter.transferOwnership(solver);
+        vm.prank(attacker);
+        vm.expectRevert("ElisCrossChainRouter: Not pending owner");
+        crossChainRouter.acceptOwnership();
+        vm.prank(governance);
+        crossChainRouter.cancelOwnershipTransfer();
+        assertEq(crossChainRouter.pendingOwner(), address(0));
+    }
+
+    function testAcrossSpokePoolRejectsEOA() public {
+        vm.prank(governance);
+        vm.expectRevert("ElisCrossChainRouter: SpokePool has no code");
+        crossChainRouter.configureAcrossSpokePool(11155111, address(0xDEAD));
     }
 }

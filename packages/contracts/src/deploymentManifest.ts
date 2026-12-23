@@ -2286,6 +2286,10 @@ export interface GovernanceDeployerValidationInput {
   bootstrapHandoff?: BootstrapHandoffEvidence | null;
   onChainHandoffEvidence?: Partial<OnChainBootstrapHandoffVerificationResult> | null;
   requireBootstrapHandoffVerification?: boolean;
+  /** Task 164CQ / GOV-L-02: Require explicit non-empty deployerAddress (fail closed when omitted). */
+  requireDeployerAddress?: boolean;
+  /** Task 164CQ / GOV-L-02: Require structured handoffTransactions covering both treasury & feeController. */
+  requireMultiTxHandoff?: boolean;
   nowMs?: number;
   maxEvidenceAgeMs?: number;
 }
@@ -2422,7 +2426,7 @@ function inspectSafeExecutionLogs(
     if (topic0 === SAFE_EXECUTION_SUCCESS_EVENT_TOPIC) {
       const rawData = typeof log?.data === 'string' ? log.data.trim().toLowerCase() : '';
       if (topics.length === 2) {
-        // Safe v1.4.1+: event ExecutionSuccess(bytes32 indexed txHash, uint256 payment)
+        // Safe v1.4.1+ and v1.5.0: event ExecutionSuccess(bytes32 indexed txHash, uint256 payment)
         const safeTxHash = typeof topics[1] === 'string' ? topics[1].trim().toLowerCase() : '';
         if (!TX_OR_BYTES32_HASH_REGEX.test(safeTxHash) || safeTxHash === ZERO_BYTES32_HEX) {
           return { ok: false, reason: 'Safe ExecutionSuccess event missing canonical non-zero indexed txHash topic' };
@@ -2430,7 +2434,7 @@ function inspectSafeExecutionLogs(
         if (!/^0x[0-9a-f]{64}$/.test(rawData)) {
           return {
             ok: false,
-            reason: 'Safe ExecutionSuccess (v1.4.1+) event data must encode canonical 32-byte uint256 payment word'
+            reason: 'Safe ExecutionSuccess (v1.4.1+/v1.5.0) event data must encode canonical 32-byte uint256 payment word'
           };
         }
         safeSuccessMatches.push({ safeTxHash, abiLayout: 'v1.4.1+' });
@@ -3683,7 +3687,7 @@ export function validateGovernanceAndDeployerConfig(
   }
 
   let deployerLower: string | null = null;
-  if (input.deployerAddress !== undefined) {
+  if (input.deployerAddress !== undefined || input.requireDeployerAddress === true) {
     deployerLower = checkAddress(
       input.deployerAddress,
       'deployerAddress',
@@ -3729,7 +3733,13 @@ export function validateGovernanceAndDeployerConfig(
           message: 'bootstrapHandoff.handoffTargetGovernance must match governanceMultisig'
         });
       }
-      if (Array.isArray(handoff.handoffTransactions)) {
+      if (input.requireMultiTxHandoff === true && !Array.isArray(handoff.handoffTransactions)) {
+        violations.push({
+          code: 'BOOTSTRAP_HANDOFF_MULTI_TX_REQUIRED',
+          field: 'bootstrapHandoff.handoffTransactions',
+          message: 'Strict governance verification requires structured handoffTransactions covering both treasury and feeController targets'
+        });
+      } else if (Array.isArray(handoff.handoffTransactions)) {
         if (handoff.handoffTransactions.length !== 2) {
           violations.push({
             code: 'BOOTSTRAP_HANDOFF_INCOMPLETE',
@@ -3927,7 +3937,13 @@ export function validateGovernanceAndDeployerConfig(
             message: `Bootstrap handoff receiptTxHash ${String(handoffEv.receiptTxHash)} does not match handoffTxHash ${handoff.handoffTxHash}`
           });
         }
-        if (Array.isArray(handoff.handoffTransactions)) {
+        if (input.requireMultiTxHandoff === true && !Array.isArray(handoff.handoffTransactions)) {
+        violations.push({
+          code: 'BOOTSTRAP_HANDOFF_MULTI_TX_REQUIRED',
+          field: 'bootstrapHandoff.handoffTransactions',
+          message: 'Strict governance verification requires structured handoffTransactions covering both treasury and feeController targets'
+        });
+      } else if (Array.isArray(handoff.handoffTransactions)) {
           const evList = Array.isArray(handoffEv.verifiedHandoffs) ? handoffEv.verifiedHandoffs : [];
           if (handoff.handoffTransactions.length !== 2 || evList.length !== 2) {
             violations.push({
@@ -4699,14 +4715,22 @@ export interface SafeGovernanceRpcReader {
   getCode: (address: string) => Promise<string | null>;
   getSafeOwners: (address: string) => Promise<string[] | null>;
   getSafeThreshold: (address: string) => Promise<number | null>;
+  getSafeVersion?: (address: string) => Promise<string | null>;
+  getSafeModules?: (address: string) => Promise<string[] | null>;
+  getSafeGuard?: (address: string) => Promise<string | null>;
+  getSafeModuleGuard?: (address: string) => Promise<string | null>;
 }
 
 export interface VerifySafeGovernanceInput {
   expectedChainId: number;
   safeAddress?: string | null;
   emergencyGuardian?: string | null;
+  deployerAddress?: string | null;
   expectedSafeOwners?: readonly string[] | null;
   expectedSafeThreshold?: number | null;
+  expectedSafeVersion?: string | null;
+  expectedOwnerCount?: number | null;
+  requireZeroModulesAndGuards?: boolean;
   environment?: ManifestEnvironment;
   primaryReader: SafeGovernanceRpcReader | null | undefined;
   secondaryReader?: SafeGovernanceRpcReader | null | undefined;
@@ -4854,12 +4878,37 @@ export async function verifySafeGovernanceOnChain(
     }
   }
 
-  if (normalizedSafeAddr && normalizedGuardian && normalizedSafeAddr === normalizedGuardian) {
-    guardianDistinct = false;
-    pushFailure(
-      'DUPLICATE_GOVERNANCE_AND_GUARDIAN',
-      'EMERGENCY_GUARDIAN must not equal GOVERNANCE_MULTISIG Safe address'
-    );
+    if (normalizedSafeAddr && normalizedGuardian && normalizedSafeAddr === normalizedGuardian) {
+      guardianDistinct = false;
+      pushFailure(
+        'DUPLICATE_GOVERNANCE_AND_GUARDIAN',
+        'EMERGENCY_GUARDIAN must not equal GOVERNANCE_MULTISIG Safe address'
+      );
+    }
+
+  let normalizedDeployer: string | null = null;
+  if (typeof input.deployerAddress === 'string' && input.deployerAddress.trim().length > 0) {
+    const trimmedDep = input.deployerAddress.trim();
+    const depV: ManifestValidationViolation[] = [];
+    if (isLocal) {
+      try {
+        validateEvmAddress(trimmedDep, 'deployerAddress');
+      } catch (err: unknown) {
+        pushFailure('INVALID_DEPLOYER_ADDRESS', (err as Error)?.message || 'Invalid deployerAddress');
+      }
+    } else {
+      validateNonPlaceholderTestnetAddress(trimmedDep, 'deployerAddress', depV);
+      for (const item of depV) pushFailure('INVALID_DEPLOYER_ADDRESS', item.message);
+    }
+    if (depV.length === 0 && !codeSet.has('INVALID_DEPLOYER_ADDRESS')) {
+      normalizedDeployer = trimmedDep.toLowerCase();
+      if (normalizedSafeAddr && normalizedDeployer === normalizedSafeAddr) {
+        pushFailure('DEPLOYER_SAFE_ADDRESS_OVERLAP', 'DEPLOYER_ADDRESS must differ from GOVERNANCE_MULTISIG Safe address');
+      }
+      if (normalizedGuardian && normalizedDeployer === normalizedGuardian) {
+        pushFailure('GUARDIAN_DEPLOYER_OVERLAP', 'DEPLOYER_ADDRESS must differ from EMERGENCY_GUARDIAN');
+      }
+    }
   }
 
   const expectedOwnersParsed =
@@ -5111,6 +5160,99 @@ export async function verifySafeGovernanceOnChain(
           }
         }
       }
+
+      // Task 164CN (GOV-L-03): Optional strict deployer/owner-count/version/modules/guards checks
+      if (normalizedDeployer && observedSafeOwners && observedSafeOwners.includes(normalizedDeployer)) {
+        pushFailure('DEPLOYER_SAFE_OWNER_OVERLAP', 'DEPLOYER_ADDRESS matches an observed on-chain Governance Safe owner');
+      }
+      if (
+        typeof input.expectedOwnerCount === 'number' &&
+        observedSafeOwners &&
+        observedSafeOwners.length !== input.expectedOwnerCount
+      ) {
+        ownerSetMatched = false;
+        pushFailure(
+          'SAFE_OWNER_COUNT_MISMATCH',
+          `Observed Safe owner count (${observedSafeOwners.length}) mismatches expected (${input.expectedOwnerCount})`
+        );
+      }
+      if (typeof input.expectedSafeVersion === 'string' && input.expectedSafeVersion.trim().length > 0) {
+        const expVer = input.expectedSafeVersion.trim();
+        if (typeof input.primaryReader.getSafeVersion !== 'function') {
+          pushFailure('MISSING_SAFE_VERSION_READER', 'primaryReader.getSafeVersion is required when expectedSafeVersion is set');
+        } else {
+          const pVer = (await input.primaryReader.getSafeVersion(normalizedSafeAddr))?.trim() ?? null;
+          if (s && input.secondaryReader) {
+            if (typeof input.secondaryReader.getSafeVersion !== 'function') {
+              rpcQuorumAgreed = false;
+              pushFailure('MISSING_SAFE_VERSION_READER', 'secondaryReader.getSafeVersion is required for dual-RPC version verification');
+            } else {
+              const sVer = (await input.secondaryReader.getSafeVersion(normalizedSafeAddr))?.trim() ?? null;
+              if (pVer !== sVer) {
+                rpcQuorumAgreed = false;
+                pushFailure('RPC_QUORUM_DISAGREEMENT', `Safe VERSION disagreement: primary=${String(pVer)} secondary=${String(sVer)}`);
+              }
+            }
+          }
+          if (!pVer || pVer !== expVer) {
+            pushFailure('SAFE_VERSION_MISMATCH', `Observed Safe VERSION (${String(pVer)}) mismatches expected (${expVer})`);
+          }
+        }
+      }
+      if (input.requireZeroModulesAndGuards) {
+        const checkAddrZero = (v: string | null | undefined) =>
+          typeof v === 'string' && /^0x0{40}$/i.test(v.trim());
+        const checkEmptyModules = (m: string[] | null | undefined) => Array.isArray(m) && m.length === 0;
+        if (
+          typeof input.primaryReader.getSafeModules !== 'function' ||
+          typeof input.primaryReader.getSafeGuard !== 'function' ||
+          typeof input.primaryReader.getSafeModuleGuard !== 'function'
+        ) {
+          pushFailure(
+            'MISSING_SAFE_SECURITY_READER',
+            'primaryReader must implement getSafeModules, getSafeGuard, and getSafeModuleGuard when requireZeroModulesAndGuards=true'
+          );
+        } else {
+          const pMods = await input.primaryReader.getSafeModules(normalizedSafeAddr);
+          const pGuard = await input.primaryReader.getSafeGuard(normalizedSafeAddr);
+          const pModGuard = await input.primaryReader.getSafeModuleGuard(normalizedSafeAddr);
+          if (!checkEmptyModules(pMods)) {
+            pushFailure('UNEXPECTED_SAFE_MODULES', `Observed Safe has non-empty or invalid enabled modules: ${JSON.stringify(pMods)}`);
+          }
+          if (!checkAddrZero(pGuard)) {
+            pushFailure('UNEXPECTED_SAFE_GUARD', `Observed Safe transaction guard is non-zero: ${String(pGuard)}`);
+          }
+          if (!checkAddrZero(pModGuard)) {
+            pushFailure('UNEXPECTED_SAFE_MODULE_GUARD', `Observed Safe module guard is non-zero: ${String(pModGuard)}`);
+          }
+          if (s && input.secondaryReader) {
+            if (
+              typeof input.secondaryReader.getSafeModules !== 'function' ||
+              typeof input.secondaryReader.getSafeGuard !== 'function' ||
+              typeof input.secondaryReader.getSafeModuleGuard !== 'function'
+            ) {
+              rpcQuorumAgreed = false;
+              pushFailure(
+                'MISSING_SAFE_SECURITY_READER',
+                'secondaryReader must implement getSafeModules, getSafeGuard, and getSafeModuleGuard when requireZeroModulesAndGuards=true'
+              );
+            } else {
+              const sMods = await input.secondaryReader.getSafeModules(normalizedSafeAddr);
+              const sGuard = await input.secondaryReader.getSafeGuard(normalizedSafeAddr);
+              const sModGuard = await input.secondaryReader.getSafeModuleGuard(normalizedSafeAddr);
+              if (
+                JSON.stringify((pMods ?? []).map((x) => x.toLowerCase()).sort()) !==
+                  JSON.stringify((sMods ?? []).map((x) => x.toLowerCase()).sort()) ||
+                (pGuard ?? '').toLowerCase() !== (sGuard ?? '').toLowerCase() ||
+                (pModGuard ?? '').toLowerCase() !== (sModGuard ?? '').toLowerCase()
+              ) {
+                rpcQuorumAgreed = false;
+                pushFailure('RPC_QUORUM_DISAGREEMENT', 'Safe modules/guard/moduleGuard disagreement between primary and secondary RPCs');
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -5149,6 +5291,7 @@ export interface EmergencyGuardianAttestationInput {
   safeAddress?: string | null;
   safeOwners?: readonly string[] | null;
   deployerAddress?: string | null;
+  requireSeparationInputs?: boolean;
   environment?: ManifestEnvironment;
   chainId?: number;
   toChecksumAddress?: (address: string) => string;
@@ -5285,6 +5428,17 @@ export function validateEmergencyGuardianAttestation(
   }
   if (!namedResponder) {
     pushViolation('MISSING_NAMED_RESPONDER', 'emergencyGuardian.namedResponder', 'namedResponder is required');
+  }
+  if (input.requireSeparationInputs) {
+    if (typeof input.safeAddress !== 'string' || input.safeAddress.trim().length === 0) {
+      pushViolation('MISSING_SAFE_ADDRESS_FOR_SEPARATION', 'emergencyGuardian.safeAddress', 'safeAddress is required when requireSeparationInputs=true');
+    }
+    if (!Array.isArray(input.safeOwners) || input.safeOwners.length === 0) {
+      pushViolation('MISSING_SAFE_OWNERS_FOR_SEPARATION', 'emergencyGuardian.safeOwners', 'safeOwners array is required when requireSeparationInputs=true');
+    }
+    if (typeof input.deployerAddress !== 'string' || input.deployerAddress.trim().length === 0) {
+      pushViolation('MISSING_DEPLOYER_FOR_SEPARATION', 'emergencyGuardian.deployerAddress', 'deployerAddress is required when requireSeparationInputs=true');
+    }
   }
 
   const valid = violations.length === 0 && normalizedAddress !== null;

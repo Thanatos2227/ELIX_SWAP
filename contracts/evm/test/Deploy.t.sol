@@ -64,6 +64,7 @@ contract DeployTest is Test {
             deployer: vm.addr(deployerKey),
             governancePrivateKey: govKey,
             bootstrapGovernanceHandoff: bootstrapHandoff,
+            deployCustomV3: false,
             governance: governance,
             emergencyGuardian: EMERGENCY_GUARDIAN,
             wethAddress: DUMMY_WETH,
@@ -212,6 +213,7 @@ contract DeployTest is Test {
             deployer: vm.addr(NON_ANVIL_DEPLOYER_KEY),
             governancePrivateKey: 0,
             bootstrapGovernanceHandoff: true,
+            deployCustomV3: false,
             governance: NON_ANVIL_GOV,
             emergencyGuardian: NON_ANVIL_GUARDIAN,
             wethAddress: NON_ANVIL_WETH,
@@ -397,11 +399,9 @@ contract DeployTest is Test {
         assertEq(ElisV2Router(payable(d.v2RouterAddr)).factory(), d.v2FactoryAddr);
         assertEq(ElisV2Router(payable(d.v2RouterAddr)).WETH(), cfg.wethAddress);
 
-        assertEq(ElisV3Factory(d.v3FactoryAddr).owner(), cfg.governance);
-        assertEq(ElisV3Router(payable(d.v3RouterAddr)).factory(), d.v3FactoryAddr);
-        assertEq(ElisV3Router(payable(d.v3RouterAddr)).WETH9(), cfg.wethAddress);
-        assertEq(ElisV3PositionManager(d.v3PositionManagerAddr).factory(), d.v3FactoryAddr);
-        assertEq(ElisV3PositionManager(d.v3PositionManagerAddr).WETH9(), cfg.wethAddress);
+        assertEq(d.v3FactoryAddr, address(0));
+        assertEq(d.v3RouterAddr, address(0));
+        assertEq(d.v3PositionManagerAddr, address(0));
 
         assertEq(ElisRouter(payable(d.unifiedRouterAddr)).governance(), cfg.governance);
         assertEq(ElisRouter(payable(d.unifiedRouterAddr)).WETH9(), cfg.wethAddress);
@@ -409,7 +409,7 @@ contract DeployTest is Test {
         assertEq(address(ElisRouter(payable(d.unifiedRouterAddr)).feeController()), d.feeControllerAddr);
         assertEq(address(ElisRouter(payable(d.unifiedRouterAddr)).v1Router()), d.v1RouterAddr);
         assertEq(address(ElisRouter(payable(d.unifiedRouterAddr)).v2Router()), d.v2RouterAddr);
-        assertEq(address(ElisRouter(payable(d.unifiedRouterAddr)).v3Router()), d.v3RouterAddr);
+        assertEq(address(ElisRouter(payable(d.unifiedRouterAddr)).v3Router()), address(0));
 
         assertEq(ElisCrossChainRouter(payable(d.crossChainRouterAddr)).owner(), cfg.governance);
         assertEq(address(ElisCrossChainRouter(payable(d.crossChainRouterAddr)).treasury()), d.treasuryAddr);
@@ -436,14 +436,18 @@ contract DeployTest is Test {
         ElisCircuitBreaker(d.circuitBreakerAddr).updateGuardian(cfg.emergencyGuardian);
         harness.verifyPostDeploymentState(cfg, d, true);
 
-        // 2. Incorrect ElisV1Factory.feeToSetter()
+        // 2. Incorrect ElisV1Factory.feeToSetter() via two-step rotation (ADR-04)
         vm.prank(cfg.governance);
         ElisV1Factory(d.v1FactoryAddr).setFeeToSetter(rogueActor);
+        vm.prank(rogueActor);
+        ElisV1Factory(d.v1FactoryAddr).acceptFeeToSetter();
         vm.expectRevert("DeployElis: V1Factory feeToSetter mismatch");
         harness.verifyPostDeploymentState(cfg, d, true);
 
         vm.prank(rogueActor);
         ElisV1Factory(d.v1FactoryAddr).setFeeToSetter(cfg.governance);
+        vm.prank(cfg.governance);
+        ElisV1Factory(d.v1FactoryAddr).acceptFeeToSetter();
         harness.verifyPostDeploymentState(cfg, d, true);
 
         // 3. Incorrect ElisV2Factory.governance()
@@ -455,11 +459,11 @@ contract DeployTest is Test {
         d.v2FactoryAddr = savedV2Factory;
         harness.verifyPostDeploymentState(cfg, d, true);
 
-        // 4. Incorrect ElisV3Factory.owner()
-        vm.prank(cfg.governance);
-        ElisV3Factory(d.v3FactoryAddr).setOwner(rogueActor);
-        vm.expectRevert("DeployElis: V3Factory owner mismatch");
-        harness.verifyPostDeploymentState(cfg, d, true);
+        // 4. ADR-02: Non-zero custom V3 rejected on Sepolia
+        DeployElis.DeploymentConfig memory badV3Cfg = _nonLocalConfig(address(0));
+        badV3Cfg.deployCustomV3 = true;
+        vm.expectRevert("DeployElis: CUSTOM_V3_NOT_DEPLOYABLE");
+        harness.validateConfig(badV3Cfg);
     }
 
     function test_14_PostDeploymentVerificationFailsOnZeroCriticalAddresses() public {

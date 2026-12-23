@@ -78,9 +78,13 @@ contract ElisV3PositionManager is IElisV3MintCallback {
         if (amount1Owed > 0) _safeTransferFrom(token1, payer, msg.sender, amount1Owed);
     }
 
+    function _toUint128(uint256 value) private pure returns (uint128) {
+        require(value <= type(uint128).max, "ElisV3PositionManager: UINT128_OVERFLOW");
+        return uint128(value);
+    }
+
     function mint(MintParams calldata params)
         external
-        payable
         ensure(params.deadline)
         returns (
             uint256 tokenId,
@@ -89,13 +93,19 @@ contract ElisV3PositionManager is IElisV3MintCallback {
             uint256 amount1
         )
     {
-        uint128 liquidityDesired = uint128(
-            (params.amount0Desired > params.amount1Desired ? params.amount0Desired : params.amount1Desired) / 2
-        );
-        if (liquidityDesired == 0) liquidityDesired = 1000;
+        require(params.token0 < params.token1, "ElisV3PositionManager: UNSORTED_TOKENS");
+        uint256 maxDesired = params.amount0Desired > params.amount1Desired
+            ? params.amount0Desired
+            : params.amount1Desired;
+        uint128 liquidityDesired = _toUint128(maxDesired / 2);
+        require(liquidityDesired > 0, "ElisV3PositionManager: ZERO_LIQUIDITY");
 
         (amount0, amount1) = _executeMint(params, liquidityDesired);
 
+        require(
+            amount0 <= params.amount0Desired && amount1 <= params.amount1Desired,
+            "ElisV3PositionManager: AMOUNT_EXCEEDS_DESIRED"
+        );
         require(amount0 >= params.amount0Min && amount1 >= params.amount1Min, "ElisV3PositionManager: SLIPPAGE");
 
         tokenId = _nextId++;
@@ -150,8 +160,8 @@ contract ElisV3PositionManager is IElisV3MintCallback {
         require(amount0 >= amount0Min && amount1 >= amount1Min, "ElisV3PositionManager: SLIPPAGE");
 
         pos.liquidity -= liquidity;
-        pos.tokensOwed0 += uint128(amount0);
-        pos.tokensOwed1 += uint128(amount1);
+        pos.tokensOwed0 += _toUint128(amount0);
+        pos.tokensOwed1 += _toUint128(amount1);
 
         emit DecreaseLiquidity(tokenId, liquidity, amount0, amount1);
     }
@@ -163,15 +173,19 @@ contract ElisV3PositionManager is IElisV3MintCallback {
         uint128 amount1Max
     ) external returns (uint256 amount0, uint256 amount1) {
         require(ownerOf[tokenId] == msg.sender, "ElisV3PositionManager: NOT_OWNER");
+        require(recipient != address(0), "ElisV3PositionManager: ZERO_RECIPIENT");
         Position storage pos = positions[tokenId];
         address pool = ElisV3Factory(factory).getPool(pos.token0, pos.token1, pos.fee);
+
+        uint128 amount0Collect = amount0Max > pos.tokensOwed0 ? pos.tokensOwed0 : amount0Max;
+        uint128 amount1Collect = amount1Max > pos.tokensOwed1 ? pos.tokensOwed1 : amount1Max;
 
         (uint128 collected0, uint128 collected1) = ElisV3Pool(pool).collect(
             recipient,
             pos.tickLower,
             pos.tickUpper,
-            amount0Max,
-            amount1Max
+            amount0Collect,
+            amount1Collect
         );
 
         pos.tokensOwed0 -= collected0;

@@ -14,6 +14,7 @@
  * 7. Fail-closed: Any parameter divergence halts progression and revokes authorization.
  */
 
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { ethers, keccak256, getAddress } from 'ethers';
 import { AuthorizationBoundaryBreachError } from '@elis/contracts';
 import { resolveDefaultDurableReplayStore, SingleUseReplayStore } from './durableReplayStore';
@@ -71,6 +72,7 @@ export interface BroadcastAuthorization {
   gasLimit?: string;
   maxFeePerGas?: string;
   maxPriorityFeePerGas?: string;
+  integrityMac?: string;
 }
 
 export interface BroadcastExecutionContext {
@@ -193,12 +195,102 @@ export class BroadcastAuthorizationGate {
       };
     }
 
+    // Task 164CO (TS-H-02 residual): Do not report all prerequisites verified when simulation failed/unavailable
+    if (params.simulationExecution !== 'SUCCESS' || params.simulationClassification !== 'SIMULATION_PASS') {
+      return {
+        state: 'SIGNER_CONFIGURED_EXECUTION_READY',
+        authorized: false,
+        reason: `Simulation did not succeed (status=${params.simulationExecution}, classification=${params.simulationClassification}).`
+      };
+    }
+
     // All on-chain and architectural prerequisites met -> requires explicit authorization
     return {
       state: 'BROADCAST_AUTHORIZATION_REQUIRED',
       authorized: false,
       reason: 'All technical prerequisites verified. Explicit operator authorization required before broadcast.'
     };
+  }
+
+  /**
+   * Task 164CN (TS-H-02): Fail-closed assertion that simulation and all readiness
+   * gates explicitly passed before issuing or verifying a BroadcastAuthorization.
+   */
+  private static assertSimulationAndReadinessPassed(params: {
+    simulationStatus: SimulationExecutionStatus;
+    simulationClassification: SimulationClassification;
+    gasReadiness: 'READY' | 'INSUFFICIENT_FUNDS' | 'NOT_CHECKED';
+    balanceReadiness: 'SUFFICIENT' | 'INSUFFICIENT' | 'NOT_CHECKED';
+    allowanceReadiness: 'SUFFICIENT' | 'INSUFFICIENT' | 'NOT_CHECKED';
+  }): void {
+    if (params.simulationStatus !== 'SUCCESS') {
+      throw new BroadcastAuthorizationError(
+        'SIMULATION_NOT_SUCCESS',
+        `Broadcast blocked: simulationStatus must be "SUCCESS" (got "${String(params.simulationStatus)}").`
+      );
+    }
+    if (params.simulationClassification !== 'SIMULATION_PASS') {
+      throw new BroadcastAuthorizationError(
+        'SIMULATION_CLASSIFICATION_NOT_PASS',
+        `Broadcast blocked: simulationClassification must be "SIMULATION_PASS" (got "${String(params.simulationClassification)}").`
+      );
+    }
+    if (params.gasReadiness !== 'READY') {
+      throw new BroadcastAuthorizationError(
+        'GAS_READINESS_FAILED',
+        `Broadcast blocked: gasReadiness must be "READY" (got "${String(params.gasReadiness)}").`
+      );
+    }
+    if (params.balanceReadiness !== 'SUFFICIENT') {
+      throw new BroadcastAuthorizationError(
+        'BALANCE_READINESS_FAILED',
+        `Broadcast blocked: balanceReadiness must be "SUFFICIENT" (got "${String(params.balanceReadiness)}").`
+      );
+    }
+    if (params.allowanceReadiness !== 'SUFFICIENT') {
+      throw new BroadcastAuthorizationError(
+        'ALLOWANCE_READINESS_FAILED',
+        `Broadcast blocked: allowanceReadiness must be "SUFFICIENT" (got "${String(params.allowanceReadiness)}").`
+      );
+    }
+  }
+
+  /**
+   * Deterministic canonical payload digest for optional HMAC-SHA256 integrity binding.
+   */
+  public static computeAuthorizationPayloadDigest(auth: Omit<BroadcastAuthorization, 'integrityMac'>): string {
+    const canonical = JSON.stringify({
+      authorizationId: auth.authorizationId,
+      sourceChainId: auth.sourceChainId,
+      destinationChainId: auth.destinationChainId,
+      signerAddress: auth.signerAddress,
+      recipientAddress: auth.recipientAddress,
+      sourceToken: auth.sourceToken,
+      destinationToken: auth.destinationToken,
+      sourceSpokePool: auth.sourceSpokePool,
+      destinationSpokePool: auth.destinationSpokePool,
+      inputAmountRaw: auth.inputAmountRaw,
+      quotedOutputAmountRaw: auth.quotedOutputAmountRaw,
+      minimumOutputAmountRaw: auth.minimumOutputAmountRaw,
+      quoteTimestamp: auth.quoteTimestamp,
+      quoteExpiry: auth.quoteExpiry,
+      routeId: auth.routeId,
+      calldataHash: auth.calldataHash,
+      simulationStatus: auth.simulationStatus,
+      simulationClassification: auth.simulationClassification,
+      gasReadiness: auth.gasReadiness,
+      balanceReadiness: auth.balanceReadiness,
+      allowanceReadiness: auth.allowanceReadiness,
+      simulationTimestamp: auth.simulationTimestamp,
+      authorizedAt: auth.authorizedAt,
+      validUntil: auth.validUntil,
+      authorizedBy: auth.authorizedBy,
+      nonce: auth.nonce ?? null,
+      gasLimit: auth.gasLimit ?? null,
+      maxFeePerGas: auth.maxFeePerGas ?? null,
+      maxPriorityFeePerGas: auth.maxPriorityFeePerGas ?? null
+    });
+    return keccak256(ethers.toUtf8Bytes(canonical));
   }
 
   /**
@@ -233,6 +325,7 @@ export class BroadcastAuthorizationGate {
     gasLimit?: bigint | string;
     maxFeePerGas?: bigint | string;
     maxPriorityFeePerGas?: bigint | string;
+    integritySecret?: string | Buffer;
   }): BroadcastAuthorization {
     const now = Date.now();
     const validity = params.validityMs ?? this.AUTHORIZATION_VALIDITY_MS;
@@ -260,6 +353,7 @@ export class BroadcastAuthorizationGate {
         `Simulation age (${now - params.simulationTimestamp}ms) exceeds max ${this.MAX_SIMULATION_AGE_MS}ms.`
       );
     }
+    this.assertSimulationAndReadinessPassed(params);
     const simulationTimestamp = params.simulationTimestamp;
 
     // Zero key validation (prevent any accidental key passing)
@@ -281,9 +375,10 @@ export class BroadcastAuthorizationGate {
     const normalizedDestSpokePool = getAddress(params.destinationSpokePool);
 
     const calldataHash = this.computeCalldataHash(params.calldata);
-    const authEntropy = keccak256(ethers.toUtf8Bytes(`${params.signerAddress}-${params.calldata}-${now}`)).slice(2, 10);
+    // Task 164CN (TS-H-03): Use full 128-bit CSPRNG hex entropy (lossless, non-predictable)
+    const authEntropy = randomBytes(16).toString('hex');
 
-    return {
+    const payload: Omit<BroadcastAuthorization, 'integrityMac'> = {
       authorizationId: `AUTH-${params.sourceChainId}-${params.destinationChainId}-${now}-${authEntropy}`,
       sourceChainId: params.sourceChainId,
       destinationChainId: params.destinationChainId,
@@ -314,6 +409,23 @@ export class BroadcastAuthorizationGate {
       maxFeePerGas: params.maxFeePerGas !== undefined ? String(params.maxFeePerGas) : undefined,
       maxPriorityFeePerGas: params.maxPriorityFeePerGas !== undefined ? String(params.maxPriorityFeePerGas) : undefined
     };
+
+    if (params.integritySecret !== undefined) {
+      const secretBuf = typeof params.integritySecret === 'string'
+        ? Buffer.from(params.integritySecret, 'utf8')
+        : params.integritySecret;
+      if (secretBuf.length < 16) {
+        throw new BroadcastAuthorizationError(
+          'WEAK_INTEGRITY_SECRET',
+          'integritySecret must be at least 16 bytes for HMAC-SHA256 binding.'
+        );
+      }
+      const digest = this.computeAuthorizationPayloadDigest(payload);
+      const mac = createHmac('sha256', secretBuf).update(digest).digest('hex');
+      return { ...payload, integrityMac: mac };
+    }
+
+    return payload;
   }
 
   /**
@@ -323,11 +435,50 @@ export class BroadcastAuthorizationGate {
   public static verifyAuthorization(
     auth: BroadcastAuthorization | null | undefined,
     context: BroadcastExecutionContext,
-    replayStore?: SingleUseReplayStore
+    replayStore?: SingleUseReplayStore,
+    integritySecret?: string | Buffer
   ): { authorized: true; calldataHash: string; authorizedAt: number } {
     if (!auth) {
       throw new BroadcastAuthorizationError('NO_AUTHORIZATION_PROVIDED', 'Broadcast blocked: No BroadcastAuthorization provided.');
     }
+
+    // Task 164CN (TS-H-03): Optional/bound HMAC-SHA256 verification using timingSafeEqual
+    if (integritySecret !== undefined || auth.integrityMac !== undefined) {
+      if (integritySecret === undefined) {
+        throw new BroadcastAuthorizationError(
+          'MISSING_INTEGRITY_SECRET',
+          'BroadcastAuthorization carries integrityMac, but integritySecret was not supplied for verification.'
+        );
+      }
+      if (typeof auth.integrityMac !== 'string' || !/^[0-9a-f]{64}$/i.test(auth.integrityMac)) {
+        throw new BroadcastAuthorizationError(
+          'INVALID_INTEGRITY_MAC',
+          'BroadcastAuthorization is missing or carries a malformed HMAC-SHA256 integrityMac.'
+        );
+      }
+      const secretBuf = typeof integritySecret === 'string'
+        ? Buffer.from(integritySecret, 'utf8')
+        : integritySecret;
+      if (secretBuf.length < 16) {
+        throw new BroadcastAuthorizationError(
+          'WEAK_INTEGRITY_SECRET',
+          'integritySecret must be at least 16 bytes for HMAC-SHA256 verification.'
+        );
+      }
+      const { integrityMac, ...payload } = auth;
+      const digest = this.computeAuthorizationPayloadDigest(payload);
+      const expectedMac = createHmac('sha256', secretBuf).update(digest).digest();
+      const actualMac = Buffer.from(integrityMac, 'hex');
+      if (expectedMac.length !== actualMac.length || !timingSafeEqual(expectedMac, actualMac)) {
+        throw new BroadcastAuthorizationError(
+          'INTEGRITY_MAC_MISMATCH',
+          'BroadcastAuthorization integrityMac failed HMAC-SHA256 verification (tampered payload).'
+        );
+      }
+    }
+
+    // Task 164CN (TS-H-02): Re-enforce simulation and readiness terminal pass states on verification
+    this.assertSimulationAndReadinessPassed(auth);
 
     const store = replayStore ?? resolveDefaultDurableReplayStore({ scope: 'broadcast-authorizations' });
     let alreadyConsumed = false;
@@ -441,17 +592,51 @@ export class BroadcastAuthorizationGate {
     if (contextCalldataHash !== auth.calldataHash) {
       throw new BroadcastAuthorizationError('CALLDATA_HASH_MISMATCH', `Calldata has been modified post-authorization! (Expected: ${auth.calldataHash}, Actual: ${contextCalldataHash})`);
     }
-    if (auth.nonce !== undefined && context.nonce !== undefined && auth.nonce !== context.nonce) {
-      throw new BroadcastAuthorizationError('NONCE_MISMATCH', `Context nonce (${context.nonce}) does not match authorized (${auth.nonce}).`);
+    // Task 164CN (TS-H-01): Fail-closed symmetric parity for nonce, gasLimit, maxFeePerGas, maxPriorityFeePerGas.
+    // If either auth or context supplies a parameter, the counterpart MUST also supply it and match exactly.
+    if (auth.nonce !== undefined || context.nonce !== undefined) {
+      if (auth.nonce === undefined || context.nonce === undefined || auth.nonce !== context.nonce) {
+        throw new BroadcastAuthorizationError(
+          'NONCE_MISMATCH',
+          `Context nonce (${String(context.nonce)}) does not match authorized (${String(auth.nonce)}).`
+        );
+      }
     }
-    if (auth.gasLimit !== undefined && context.gasLimit !== undefined && String(context.gasLimit) !== auth.gasLimit) {
-      throw new BroadcastAuthorizationError('GAS_LIMIT_MISMATCH', `Context gasLimit (${context.gasLimit}) does not match authorized (${auth.gasLimit}).`);
+    if (auth.gasLimit !== undefined || context.gasLimit !== undefined) {
+      if (
+        auth.gasLimit === undefined ||
+        context.gasLimit === undefined ||
+        String(context.gasLimit) !== auth.gasLimit
+      ) {
+        throw new BroadcastAuthorizationError(
+          'GAS_LIMIT_MISMATCH',
+          `Context gasLimit (${String(context.gasLimit)}) does not match authorized (${String(auth.gasLimit)}).`
+        );
+      }
     }
-    if (auth.maxFeePerGas !== undefined && context.maxFeePerGas !== undefined && String(context.maxFeePerGas) !== auth.maxFeePerGas) {
-      throw new BroadcastAuthorizationError('MAX_FEE_MISMATCH', `Context maxFeePerGas (${context.maxFeePerGas}) does not match authorized (${auth.maxFeePerGas}).`);
+    if (auth.maxFeePerGas !== undefined || context.maxFeePerGas !== undefined) {
+      if (
+        auth.maxFeePerGas === undefined ||
+        context.maxFeePerGas === undefined ||
+        String(context.maxFeePerGas) !== auth.maxFeePerGas
+      ) {
+        throw new BroadcastAuthorizationError(
+          'MAX_FEE_MISMATCH',
+          `Context maxFeePerGas (${String(context.maxFeePerGas)}) does not match authorized (${String(auth.maxFeePerGas)}).`
+        );
+      }
     }
-    if (auth.maxPriorityFeePerGas !== undefined && context.maxPriorityFeePerGas !== undefined && String(context.maxPriorityFeePerGas) !== auth.maxPriorityFeePerGas) {
-      throw new BroadcastAuthorizationError('MAX_PRIORITY_FEE_MISMATCH', `Context maxPriorityFeePerGas (${context.maxPriorityFeePerGas}) does not match authorized (${auth.maxPriorityFeePerGas}).`);
+    if (auth.maxPriorityFeePerGas !== undefined || context.maxPriorityFeePerGas !== undefined) {
+      if (
+        auth.maxPriorityFeePerGas === undefined ||
+        context.maxPriorityFeePerGas === undefined ||
+        String(context.maxPriorityFeePerGas) !== auth.maxPriorityFeePerGas
+      ) {
+        throw new BroadcastAuthorizationError(
+          'MAX_PRIORITY_FEE_MISMATCH',
+          `Context maxPriorityFeePerGas (${String(context.maxPriorityFeePerGas)}) does not match authorized (${String(auth.maxPriorityFeePerGas)}).`
+        );
+      }
     }
 
     return {
@@ -468,10 +653,11 @@ export class BroadcastAuthorizationGate {
   public static consumeAuthorization(
     auth: BroadcastAuthorization | null | undefined,
     context: BroadcastExecutionContext,
-    replayStore?: SingleUseReplayStore
+    replayStore?: SingleUseReplayStore,
+    integritySecret?: string | Buffer
   ): { authorized: true; calldataHash: string; authorizedAt: number } {
     const store = replayStore ?? resolveDefaultDurableReplayStore({ scope: 'broadcast-authorizations' });
-    const verified = this.verifyAuthorization(auth, context, store);
+    const verified = this.verifyAuthorization(auth, context, store, integritySecret);
     const now = context.currentTimeMs ?? Date.now();
 
     try {
@@ -511,9 +697,10 @@ export class BroadcastAuthorizationGate {
     auth: BroadcastAuthorization | null | undefined,
     context: BroadcastExecutionContext,
     broadcastFn: () => Promise<T>,
-    replayStore?: SingleUseReplayStore
+    replayStore?: SingleUseReplayStore,
+    integritySecret?: string | Buffer
   ): Promise<T> {
-    this.consumeAuthorization(auth, context, replayStore);
+    this.consumeAuthorization(auth, context, replayStore, integritySecret);
     return await broadcastFn();
   }
 }

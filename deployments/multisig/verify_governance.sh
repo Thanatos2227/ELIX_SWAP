@@ -148,10 +148,30 @@ assert_eq_addr "ElisCrossChainRouter.feeController" "$(cast call "$ELIS_CROSS_CH
 assert_eq_addr "ElisCrossChainRouter.circuitBreaker" "$(cast call "$ELIS_CROSS_CHAIN_ROUTER_ADDRESS" "circuitBreaker()(address)" --rpc-url "$RPC_URL")" "$ELIS_CIRCUIT_BREAKER_ADDRESS"
 assert_eq_addr "ElisCrossChainRouter.permit2" "$(cast call "$ELIS_CROSS_CHAIN_ROUTER_ADDRESS" "permit2()(address)" --rpc-url "$RPC_URL")" "$ZERO_ADDR"
 
-# 13. Optional direct Safe multisig introspection (getOwners / getThreshold) & dual-RPC agreement
-if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || -n "${OWNER_1_ADDRESS:-}" || -n "${SECONDARY_RPC_URL:-}" ]]; then
+# 13. Direct Safe multisig introspection (getOwners / getThreshold / VERSION / modules / guards) & dual-RPC agreement
+# Task 164CN (GOV-L-01): Reject partial OWNER_1..OWNER_4 sets; require all 4 when VERIFY_SAFE_CONFIG=1;
+# verify zero enabled modules, zero guard/moduleGuard, Safe VERSION, and DEPLOYER_ADDRESS separation when supplied.
+OWNER_SET_COUNT=0
+for var_name in OWNER_1_ADDRESS OWNER_2_ADDRESS OWNER_3_ADDRESS OWNER_4_ADDRESS; do
+  if [[ -n "${!var_name:-}" ]]; then
+    OWNER_SET_COUNT=$((OWNER_SET_COUNT + 1))
+  fi
+done
+if [[ "$OWNER_SET_COUNT" -gt 0 && "$OWNER_SET_COUNT" -lt 4 ]]; then
+  echo "ERROR: PARTIAL_OWNER_SET: Supply all four OWNER_1_ADDRESS..OWNER_4_ADDRESS or none (got $OWNER_SET_COUNT)" >&2
+  exit 1
+fi
+if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" && "$OWNER_SET_COUNT" -ne 4 ]]; then
+  echo "ERROR: VERIFY_SAFE_CONFIG=1 requires all four OWNER_1_ADDRESS..OWNER_4_ADDRESS" >&2
+  exit 1
+fi
+
+if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || "$OWNER_SET_COUNT" -eq 4 || -n "${SECONDARY_RPC_URL:-}" ]]; then
   EXPECTED_COUNT="${EXPECTED_SAFE_OWNER_COUNT:-4}"
   EXPECTED_THRESH="${EXPECTED_SAFE_THRESHOLD:-3}"
+  SAFE_GUARD_SLOT="0x4a204f620c8c5ccdca3fd54d003badd85ba500436a431f0cbda4f558c93c34c8"
+  SAFE_MODULE_GUARD_SLOT="0xb104e0b93118902c651344349b610029d6f7f01a852b05a0c42a32aa0a2a988b"
+  ZERO_WORD="0x$(printf '0%.0s' {1..64})"
 
   SAFE_CODE="$(cast code "$GOVERNANCE_MULTISIG" --rpc-url "$RPC_URL")"
   if [[ -z "$SAFE_CODE" || "$SAFE_CODE" == "0x" ]]; then
@@ -163,6 +183,11 @@ if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || -n "${OWNER_1_ADDRESS:-}" || -n "${SE
   PRIMARY_OWNERS_RAW="$(cast call "$GOVERNANCE_MULTISIG" "getOwners()(address[])" --rpc-url "$RPC_URL")"
   PRIMARY_OWNERS_SORTED="$(echo "$PRIMARY_OWNERS_RAW" | grep -oE '0x[0-9a-fA-F]{40}' | tr '[:upper:]' '[:lower:]' | sort -u)"
   PRIMARY_OWNER_COUNT="$(echo "$PRIMARY_OWNERS_SORTED" | grep -c '^0x' || true)"
+  PRIMARY_VERSION="$(cast call "$GOVERNANCE_MULTISIG" "VERSION()(string)" --rpc-url "$RPC_URL" | tr -d '"[:space:]')"
+  PRIMARY_GUARD_SLOT="$(cast storage "$GOVERNANCE_MULTISIG" "$SAFE_GUARD_SLOT" --rpc-url "$RPC_URL" | tr '[:upper:]' '[:lower:]')"
+  PRIMARY_MOD_GUARD_SLOT="$(cast storage "$GOVERNANCE_MULTISIG" "$SAFE_MODULE_GUARD_SLOT" --rpc-url "$RPC_URL" | tr '[:upper:]' '[:lower:]')"
+  PRIMARY_MODULES_RAW="$(cast call "$GOVERNANCE_MULTISIG" "getModulesPaginated(address,uint256)(address[],address)" "0x0000000000000000000000000000000000000001" 10 --rpc-url "$RPC_URL")"
+  PRIMARY_MODULE_COUNT="$(echo "$PRIMARY_MODULES_RAW" | grep -oE '0x[0-9a-fA-F]{40}' | { grep -viE '^0x0{39}1$' || true; } | wc -l | tr -d '[:space:]')"
 
   if [[ "$PRIMARY_THRESHOLD" != "$EXPECTED_THRESH" ]]; then
     echo "MISMATCH [Safe.getThreshold]: actual=$PRIMARY_THRESHOLD expected=$EXPECTED_THRESH" >&2
@@ -172,6 +197,22 @@ if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || -n "${OWNER_1_ADDRESS:-}" || -n "${SE
     echo "MISMATCH [Safe.getOwners count]: actual=$PRIMARY_OWNER_COUNT expected=$EXPECTED_COUNT" >&2
     exit 1
   fi
+  if [[ -n "${EXPECTED_SAFE_VERSION:-}" && "$PRIMARY_VERSION" != "$EXPECTED_SAFE_VERSION" ]]; then
+    echo "MISMATCH [Safe.VERSION]: actual=$PRIMARY_VERSION expected=$EXPECTED_SAFE_VERSION" >&2
+    exit 1
+  fi
+  if [[ "$PRIMARY_GUARD_SLOT" != "$ZERO_WORD" ]]; then
+    echo "ERROR: UNEXPECTED_SAFE_GUARD: slot=$PRIMARY_GUARD_SLOT" >&2
+    exit 1
+  fi
+  if [[ "$PRIMARY_MOD_GUARD_SLOT" != "$ZERO_WORD" ]]; then
+    echo "ERROR: UNEXPECTED_SAFE_MODULE_GUARD: slot=$PRIMARY_MOD_GUARD_SLOT" >&2
+    exit 1
+  fi
+  if [[ "$PRIMARY_MODULE_COUNT" != "0" ]]; then
+    echo "ERROR: UNEXPECTED_SAFE_MODULES: count=$PRIMARY_MODULE_COUNT" >&2
+    exit 1
+  fi
 
   # Ensure EMERGENCY_GUARDIAN does not overlap any on-chain Safe owner
   if echo "$PRIMARY_OWNERS_SORTED" | grep -qx "${EMERGENCY_GUARDIAN,,}"; then
@@ -179,8 +220,22 @@ if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || -n "${OWNER_1_ADDRESS:-}" || -n "${SE
     exit 1
   fi
 
+  # Ensure DEPLOYER_ADDRESS (when supplied) is distinct from Safe, Guardian, and all Safe owners
+  if [[ -n "${DEPLOYER_ADDRESS:-}" ]]; then
+    reject_invalid_addr "DEPLOYER_ADDRESS" "$DEPLOYER_ADDRESS"
+    if [[ "${DEPLOYER_ADDRESS,,}" == "${GOVERNANCE_MULTISIG,,}" || "${DEPLOYER_ADDRESS,,}" == "${EMERGENCY_GUARDIAN,,}" ]]; then
+      echo "ERROR: DEPLOYER_ROLE_OVERLAP: DEPLOYER_ADDRESS must differ from GOVERNANCE_MULTISIG and EMERGENCY_GUARDIAN" >&2
+      exit 1
+    fi
+    if echo "$PRIMARY_OWNERS_SORTED" | grep -qx "${DEPLOYER_ADDRESS,,}"; then
+      echo "ERROR: DEPLOYER_SAFE_OWNER_OVERLAP: DEPLOYER_ADDRESS matches an on-chain Safe owner" >&2
+      exit 1
+    fi
+    echo "OK [DEPLOYER_ADDRESS separation]: distinct from Safe, Guardian, and owners"
+  fi
+
   # Exact expected owner set comparison when OWNER_1..OWNER_4 are supplied
-  if [[ -n "${OWNER_1_ADDRESS:-}" && -n "${OWNER_2_ADDRESS:-}" && -n "${OWNER_3_ADDRESS:-}" && -n "${OWNER_4_ADDRESS:-}" ]]; then
+  if [[ "$OWNER_SET_COUNT" -eq 4 ]]; then
     for pair in \
       "OWNER_1_ADDRESS:$OWNER_1_ADDRESS" \
       "OWNER_2_ADDRESS:$OWNER_2_ADDRESS" \
@@ -206,11 +261,17 @@ if [[ "${VERIFY_SAFE_CONFIG:-0}" == "1" || -n "${OWNER_1_ADDRESS:-}" || -n "${SE
     SEC_THRESHOLD="$(cast call "$GOVERNANCE_MULTISIG" "getThreshold()(uint256)" --rpc-url "$SECONDARY_RPC_URL")"
     SEC_OWNERS_RAW="$(cast call "$GOVERNANCE_MULTISIG" "getOwners()(address[])" --rpc-url "$SECONDARY_RPC_URL")"
     SEC_OWNERS_SORTED="$(echo "$SEC_OWNERS_RAW" | grep -oE '0x[0-9a-fA-F]{40}' | tr '[:upper:]' '[:lower:]' | sort -u)"
-    if [[ "$SEC_THRESHOLD" != "$PRIMARY_THRESHOLD" || "$SEC_OWNERS_SORTED" != "$PRIMARY_OWNERS_SORTED" ]]; then
+    SEC_VERSION="$(cast call "$GOVERNANCE_MULTISIG" "VERSION()(string)" --rpc-url "$SECONDARY_RPC_URL" | tr -d '"[:space:]')"
+    SEC_GUARD_SLOT="$(cast storage "$GOVERNANCE_MULTISIG" "$SAFE_GUARD_SLOT" --rpc-url "$SECONDARY_RPC_URL" | tr '[:upper:]' '[:lower:]')"
+    SEC_MOD_GUARD_SLOT="$(cast storage "$GOVERNANCE_MULTISIG" "$SAFE_MODULE_GUARD_SLOT" --rpc-url "$SECONDARY_RPC_URL" | tr '[:upper:]' '[:lower:]')"
+    SEC_MODULES_RAW="$(cast call "$GOVERNANCE_MULTISIG" "getModulesPaginated(address,uint256)(address[],address)" "0x0000000000000000000000000000000000000001" 10 --rpc-url "$SECONDARY_RPC_URL")"
+    SEC_MODULE_COUNT="$(echo "$SEC_MODULES_RAW" | grep -oE '0x[0-9a-fA-F]{40}' | { grep -viE '^0x0{39}1$' || true; } | wc -l | tr -d '[:space:]')"
+    if [[ "$SEC_THRESHOLD" != "$PRIMARY_THRESHOLD" || "$SEC_OWNERS_SORTED" != "$PRIMARY_OWNERS_SORTED" || "$SEC_VERSION" != "$PRIMARY_VERSION" || "$SEC_GUARD_SLOT" != "$PRIMARY_GUARD_SLOT" || "$SEC_MOD_GUARD_SLOT" != "$PRIMARY_MOD_GUARD_SLOT" || "$SEC_MODULE_COUNT" != "$PRIMARY_MODULE_COUNT" ]]; then
       echo "ERROR: RPC_QUORUM_DISAGREEMENT [Safe config]: primary and secondary RPCs disagree" >&2
       exit 1
     fi
     echo "OK [Safe dual-RPC quorum]: 2/2 agreement verified"
   fi
-  echo "OK [Safe.getThreshold]: $PRIMARY_THRESHOLD-of-$PRIMARY_OWNER_COUNT"
+  echo "OK [Safe.VERSION]: $PRIMARY_VERSION"
+  echo "OK [Safe.getThreshold]: $PRIMARY_THRESHOLD-of-$PRIMARY_OWNER_COUNT (0 modules, guard=0x0, moduleGuard=0x0)"
 fi

@@ -2,7 +2,14 @@ pragma solidity 0.8.24;
 
 import "./ElisV3Pool.sol";
 
+/**
+ * @notice STATUS: CUSTOM_V3_NOT_DEPLOYABLE (Task 164CP / ADR-02).
+ *         Deferred from Wave 1 due to AMM-C-02 (unimplemented fee-growth accounting),
+ *         AMM-H-02 (naive PositionManager liquidity math), and AMM-H-04 (incomplete ERC-721).
+ *         Source code and findings are intentionally preserved for post-audit reconsideration.
+ */
 contract ElisV3Factory {
+    bool public constant CUSTOM_V3_NOT_DEPLOYABLE = true;
     address public owner;
     mapping(uint24 => int24) public feeAmountTickSpacing;
     mapping(address => mapping(address => mapping(uint24 => address))) public getPool;

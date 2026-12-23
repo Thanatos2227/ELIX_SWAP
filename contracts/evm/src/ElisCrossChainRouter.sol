@@ -3,6 +3,8 @@ pragma solidity 0.8.24;
 import "./interfaces/IERC20.sol";
 import "./interfaces/IElisCrossChainRouter.sol";
 import "./interfaces/IPermit2.sol";
+import "./interfaces/IAcrossV3SpokePool.sol";
+import "./security/ElisTokenPolicy.sol";
 import "./treasury/ElisTreasury.sol";
 import "./treasury/ElisFeeController.sol";
 import "./ElisCircuitBreaker.sol";
@@ -16,7 +18,14 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     ElisFeeController public immutable feeController;
     ElisCircuitBreaker public immutable circuitBreaker;
     IPermit2 public immutable permit2;
-    address public immutable owner;
+    address public owner;
+    address public pendingOwner;
+
+    // Task 164CP / ADR-01: Wave 1 Across V3 direct configuration & legacy fail-closed gate
+    bool public legacyCustomCrossChainEnabled = false;
+    mapping(uint256 => address) public acrossSpokePools;
+    mapping(uint256 => bool) public supportedDestinationChains;
+    mapping(address => bool) public supportedAcrossTokens;
 
     uint256 private _status;
     uint256 private constant _NOT_ENTERED = 1;
@@ -29,6 +38,25 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     mapping(address => bool) public authorizedSolvers;
 
     event SolverAuthorizationUpdated(address indexed solver, bool isAuthorized);
+    event OwnershipTransferInitiated(address indexed currentOwner, address indexed pendingOwner);
+    event OwnershipTransferCancelled(address indexed currentOwner, address indexed cancelledPendingOwner);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event AcrossSpokePoolConfigured(uint256 indexed chainId, address indexed spokePool);
+    event DestinationChainConfigured(uint256 indexed chainId, bool supported);
+    event AcrossTokenConfigured(address indexed token, bool supported);
+    event AcrossV3DepositInitiated(
+        bytes32 indexed depositKey,
+        address indexed user,
+        address indexed recipient,
+        address spokePool,
+        address inputToken,
+        address outputToken,
+        uint256 inputAmount,
+        uint256 outputAmount,
+        uint256 destinationChainId,
+        uint32 quoteTimestamp,
+        uint32 fillDeadline
+    );
 
     modifier nonReentrant() {
         require(_status != _ENTERED, "ElisCrossChainRouter: Reentrant call");
@@ -78,32 +106,184 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         emit SolverAuthorizationUpdated(solver, isAuthorized);
     }
 
-    function _safeTransfer(address token, address to, uint256 value) internal {
-        require(token != address(0), "ElisCrossChainRouter: Zero token");
-        require(to != address(0), "ElisCrossChainRouter: Zero recipient");
-        (bool success, bytes memory data) = token.call(
-            abi.encodeWithSelector(IERC20.transfer.selector, to, value)
+    // Task 164CP / ADR-04: Two-step ownership rotation
+    function transferOwnership(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "ElisCrossChainRouter: Zero owner");
+        require(newOwner != owner, "ElisCrossChainRouter: Same owner");
+        pendingOwner = newOwner;
+        emit OwnershipTransferInitiated(owner, newOwner);
+    }
+
+    function cancelOwnershipTransfer() external onlyOwner {
+        address cancelled = pendingOwner;
+        require(cancelled != address(0), "ElisCrossChainRouter: No pending transfer");
+        pendingOwner = address(0);
+        emit OwnershipTransferCancelled(owner, cancelled);
+    }
+
+    function acceptOwnership() external {
+        address pending = pendingOwner;
+        require(pending != address(0) && msg.sender == pending, "ElisCrossChainRouter: Not pending owner");
+        address prev = owner;
+        owner = pending;
+        pendingOwner = address(0);
+        emit OwnershipTransferred(prev, pending);
+    }
+
+    // Task 164CP / ADR-01: Across V3 direct configuration (strictly owner-gated)
+    function configureAcrossSpokePool(uint256 chainId, address spokePool) external onlyOwner {
+        require(chainId != 0, "ElisCrossChainRouter: Invalid chainId");
+        if (spokePool != address(0)) {
+            require(spokePool.code.length > 0, "ElisCrossChainRouter: SpokePool has no code");
+        }
+        acrossSpokePools[chainId] = spokePool;
+        emit AcrossSpokePoolConfigured(chainId, spokePool);
+    }
+
+    function configureDestinationChain(uint256 chainId, bool supported) external onlyOwner {
+        require(chainId != 0 && chainId != block.chainid, "ElisCrossChainRouter: Invalid destination chain");
+        supportedDestinationChains[chainId] = supported;
+        emit DestinationChainConfigured(chainId, supported);
+    }
+
+    function configureAcrossToken(address token, bool supported) external onlyOwner {
+        if (token != address(0) && supported) {
+            ElisTokenPolicy.requireContractToken(token);
+        }
+        supportedAcrossTokens[token] = supported;
+        emit AcrossTokenConfigured(token, supported);
+    }
+
+    // Task 164CP / ADR-01: Struct keeps stack shallow under Solc 0.8.24 (via_ir=false)
+    struct AcrossV3DepositParams {
+        address inputToken;
+        address outputToken;
+        uint256 inputAmount;
+        uint256 outputAmount;
+        uint256 destinationChainId;
+        address recipient;
+        address exclusiveRelayer;
+        uint32 quoteTimestamp;
+        uint32 fillDeadline;
+        uint32 exclusivityDeadline;
+        uint256 nonce;
+        bytes message;
+    }
+
+    /**
+     * @notice Wave 1 Across V3 direct deposit boundary (Task 164CP / ADR-01).
+     *         Uses ONLY the authoritative `IAcrossV3SpokePool.depositV3` selector.
+     *         Does NOT claim destination settlement or fabricate proofs.
+     *         Enforces exact balance-delta token compatibility (no FoT/rebasing).
+     */
+    function initiateAcrossV3Deposit(AcrossV3DepositParams calldata params)
+        external
+        payable
+        nonReentrant
+        whenNotPaused
+        returns (bytes32 depositKey)
+    {
+        address spokePool = acrossSpokePools[block.chainid];
+        require(spokePool != address(0) && spokePool.code.length > 0, "ElisCrossChainRouter: SpokePool unconfigured");
+        require(params.destinationChainId != block.chainid && supportedDestinationChains[params.destinationChainId], "ElisCrossChainRouter: Unsupported destination");
+        require(supportedAcrossTokens[params.inputToken], "ElisCrossChainRouter: Unsupported input token");
+        require(params.inputAmount > 0 && params.outputAmount > 0, "ElisCrossChainRouter: Zero amount");
+        require(params.recipient != address(0), "ElisCrossChainRouter: Zero recipient");
+        require(params.quoteTimestamp <= block.timestamp, "ElisCrossChainRouter: Future quote");
+        require(params.fillDeadline > block.timestamp, "ElisCrossChainRouter: Expired fill deadline");
+        require(params.exclusivityDeadline == 0 || params.exclusivityDeadline <= params.fillDeadline, "ElisCrossChainRouter: Invalid exclusivity deadline");
+        require(!executedNonces[msg.sender][params.nonce], "ElisCrossChainRouter: Nonce already used");
+
+        executedNonces[msg.sender][params.nonce] = true;
+        depositKey = keccak256(
+            abi.encode(
+                block.chainid,
+                address(this),
+                msg.sender,
+                params.inputToken,
+                params.outputToken,
+                params.inputAmount,
+                params.outputAmount,
+                params.destinationChainId,
+                params.recipient,
+                params.nonce,
+                params.fillDeadline
+            )
         );
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisCrossChainRouter: Transfer failed");
+
+        if (params.inputToken == address(0)) {
+            require(msg.value == params.inputAmount, "ElisCrossChainRouter: Mismatched msg.value");
+            _callAcrossDepositV3(spokePool, params, params.inputAmount);
+        } else {
+            require(msg.value == 0, "ElisCrossChainRouter: Unexpected ETH value");
+            uint256 balBefore = IERC20(params.inputToken).balanceOf(address(this));
+            ElisTokenPolicy.safeTransferFromExact(params.inputToken, msg.sender, address(this), params.inputAmount);
+            ElisTokenPolicy.safeApprove(params.inputToken, spokePool, params.inputAmount);
+            _callAcrossDepositV3(spokePool, params, 0);
+            ElisTokenPolicy.safeApprove(params.inputToken, spokePool, 0);
+            require(
+                IERC20(params.inputToken).balanceOf(address(this)) == balBefore,
+                "ElisCrossChainRouter: Residual token balance"
+            );
+        }
+
+        _emitAcrossV3Deposit(depositKey, spokePool, params);
+    }
+
+    function _callAcrossDepositV3(
+        address spokePool,
+        AcrossV3DepositParams memory p,
+        uint256 ethValue
+    ) private {
+        bytes memory callData = abi.encodeWithSelector(
+            IAcrossV3SpokePool.depositV3.selector,
+            msg.sender,
+            p.recipient,
+            p.inputToken,
+            p.outputToken,
+            p.inputAmount,
+            p.outputAmount,
+            p.destinationChainId,
+            p.exclusiveRelayer,
+            p.quoteTimestamp,
+            p.fillDeadline,
+            p.exclusivityDeadline,
+            p.message
+        );
+        (bool ok, ) = spokePool.call{value: ethValue}(callData);
+        require(ok, "ElisCrossChainRouter: ACROSS_DEPOSIT_FAILED");
+    }
+
+    function _emitAcrossV3Deposit(
+        bytes32 depositKey,
+        address spokePool,
+        AcrossV3DepositParams calldata p
+    ) private {
+        emit AcrossV3DepositInitiated(
+            depositKey,
+            msg.sender,
+            p.recipient,
+            spokePool,
+            p.inputToken,
+            p.outputToken,
+            p.inputAmount,
+            p.outputAmount,
+            p.destinationChainId,
+            p.quoteTimestamp,
+            p.fillDeadline
+        );
+    }
+
+    function _safeTransfer(address token, address to, uint256 value) internal {
+        ElisTokenPolicy.safeTransfer(token, to, value);
     }
 
     function _safeTransferFrom(address token, address from, address to, uint256 value) internal {
-        require(token != address(0), "ElisCrossChainRouter: Zero token");
-        require(from != address(0), "ElisCrossChainRouter: Zero sender");
-        require(to != address(0), "ElisCrossChainRouter: Zero recipient");
-        (bool success, bytes memory data) = token.call(
-            abi.encodeWithSelector(IERC20.transferFrom.selector, from, to, value)
-        );
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisCrossChainRouter: TransferFrom failed");
+        ElisTokenPolicy.safeTransferFromExact(token, from, to, value);
     }
 
     function _safeApprove(address token, address spender, uint256 value) internal {
-        require(token != address(0), "ElisCrossChainRouter: Zero token");
-        require(spender != address(0), "ElisCrossChainRouter: Zero spender");
-        (bool success, bytes memory data) = token.call(
-            abi.encodeWithSelector(IERC20.approve.selector, spender, value)
-        );
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisCrossChainRouter: Approve failed");
+        ElisTokenPolicy.safeApprove(token, spender, value);
     }
 
     function _parseAddress(string memory str) internal pure returns (bool success, address parsed) {
@@ -187,6 +367,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         checkDeadline(params.deadline)
         returns (bytes32 orderId)
     {
+        require(legacyCustomCrossChainEnabled, "ElisCrossChainRouter: LEGACY_PATH_DISABLED_USE_ACROSS_V3");
         require(params.amountIn > 0, "ElisCrossChainRouter: Zero input amount");
         require(params.recipient != address(0), "ElisCrossChainRouter: Zero recipient");
         require(!executedNonces[msg.sender][params.nonce], "ElisCrossChainRouter: Nonce already used");
@@ -229,6 +410,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
                 treasury.depositNativeFee{value: protocolFee}();
             }
         } else {
+            require(msg.value == 0, "ElisCrossChainRouter: Unexpected ETH value");
             _safeTransferFrom(sourceToken, msg.sender, address(this), amountIn);
             if (protocolFee > 0 && address(treasury) != address(0)) {
                 _safeApprove(sourceToken, address(treasury), protocolFee);
@@ -307,31 +489,21 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
             "ElisCrossChainRouter: Destination token mismatch"
         );
 
-        fulfilledOrders[params.orderId] = true;
-
-        if (params.outputToken == address(0)) {
-            require(msg.value == params.outputAmount, "ElisCrossChainRouter: ETH value mismatch");
-            (bool success, ) = params.recipient.call{value: params.outputAmount}("");
-            require(success, "ElisCrossChainRouter: Native payout failed");
-        } else {
-            require(msg.value == 0, "ElisCrossChainRouter: Unexpected ETH value");
-            _safeTransferFrom(params.outputToken, msg.sender, params.recipient, params.outputAmount);
+        if (params.outputToken != address(0)) {
+            require(params.outputToken.code.length > 0, "ElisCrossChainRouter: Token has no code");
         }
 
-        emit CrossChainOrderFulfilled(
-            params.orderId,
-            msg.sender,
-            params.recipient,
-            params.outputToken,
-            params.outputAmount
-        );
+        // Fail-closed containment (Task 164CN / SC-C-01 & SC-C-02):
+        // Cross-chain destination settlement proof and solver escrow-release economics are
+        // not yet implemented in this contract. Block fulfillment until an approved ADR
+        // defines cryptographic destination proof and escrow settlement semantics.
+        revert("ElisCrossChainRouter: DESTINATION_PROOF_REQUIRED_NOT_IMPLEMENTED");
     }
 
     function refundExpiredOrder(bytes32 orderId)
         external
         override
         nonReentrant
-        whenNotPaused
     {
         CrossChainOrder storage order = _orders[orderId];
         require(order.orderId != bytes32(0), "ElisCrossChainRouter: Order not found");
