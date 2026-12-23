@@ -142,6 +142,8 @@ contract ElisV3Pool {
         uint128 liquidityGrossBefore = info.liquidityGross;
         uint128 liquidityGrossAfter = LiquidityMath.addDelta(liquidityGrossBefore, liquidityDelta);
 
+        require(liquidityGrossAfter <= maxLiquidityPerTick, "ElisV3Pool: LO");
+
         flipped = (liquidityGrossAfter == 0) != (liquidityGrossBefore == 0);
 
         if (liquidityGrossBefore == 0) {
@@ -207,6 +209,16 @@ contract ElisV3Pool {
         }
     }
 
+    function _toInt128(uint256 value) private pure returns (int128 result) {
+        require(value <= uint128(type(int128).max), "ElisV3Pool: INT128_OVERFLOW");
+        result = int128(uint128(value));
+    }
+
+    function _toUint128(uint256 value) private pure returns (uint128 result) {
+        require(value <= type(uint128).max, "ElisV3Pool: UINT128_OVERFLOW");
+        result = uint128(value);
+    }
+
     function mint(
         address recipient,
         int24 tickLower,
@@ -215,13 +227,15 @@ contract ElisV3Pool {
         bytes calldata data
     ) external lock returns (uint256 amount0, uint256 amount1) {
         require(amount > 0, "ElisV3Pool: ZERO_AMOUNT");
+        int128 liquidityDelta = _toInt128(amount);
         (, int256 amount0Int, int256 amount1Int) = _modifyPosition(
             recipient,
             tickLower,
             tickUpper,
-            int128(amount)
+            liquidityDelta
         );
 
+        require(amount0Int >= 0 && amount1Int >= 0, "ElisV3Pool: NEGATIVE_MINT_DELTA");
         amount0 = uint256(amount0Int);
         amount1 = uint256(amount1Int);
 
@@ -268,19 +282,21 @@ contract ElisV3Pool {
         int24 tickUpper,
         uint128 amount
     ) external lock returns (uint256 amount0, uint256 amount1) {
+        int128 liquidityDelta = -_toInt128(amount);
         (PositionInfo storage position, int256 amount0Int, int256 amount1Int) = _modifyPosition(
             msg.sender,
             tickLower,
             tickUpper,
-            -int128(amount)
+            liquidityDelta
         );
 
+        require(amount0Int <= 0 && amount1Int <= 0, "ElisV3Pool: INVALID_BURN_DELTA");
         amount0 = uint256(-amount0Int);
         amount1 = uint256(-amount1Int);
 
         if (amount0 > 0 || amount1 > 0) {
-            position.tokensOwed0 += uint128(amount0);
-            position.tokensOwed1 += uint128(amount1);
+            position.tokensOwed0 += _toUint128(amount0);
+            position.tokensOwed1 += _toUint128(amount1);
         }
 
         emit Burn(msg.sender, tickLower, tickUpper, amount, amount0, amount1);

@@ -2,6 +2,8 @@ pragma solidity 0.8.24;
 
 import "../interfaces/IERC20.sol";
 import "../interfaces/IWETH9.sol";
+import "../security/ElisTokenPolicy.sol";
+import "../ElisCircuitBreaker.sol";
 import "../treasury/ElisTreasury.sol";
 import "../treasury/ElisFeeController.sol";
 import "../v1/ElisV1Router.sol";
@@ -11,10 +13,12 @@ import "../v3/ElisV3Router.sol";
 contract ElisRouter {
     enum ProtocolTier { AUTO, ELIS_V1, ELIS_V2, ELIS_V3 }
 
-    address public immutable governance;
+    address public governance;
+    address public pendingGovernance;
     address public immutable WETH9;
     ElisTreasury public immutable treasury;
     ElisFeeController public immutable feeController;
+    ElisCircuitBreaker public circuitBreaker;
 
     ElisV1Router public v1Router;
     ElisV2Router public v2Router;
@@ -32,6 +36,18 @@ contract ElisRouter {
         require(deadline >= block.timestamp, "ElisRouter: EXPIRED");
         _;
     }
+
+    modifier whenNotPaused() {
+        if (address(circuitBreaker) != address(0)) {
+            require(!circuitBreaker.isPaused(), "ElisRouter: PAUSED");
+        }
+        _;
+    }
+
+    event GovernanceTransferInitiated(address indexed currentGovernance, address indexed pendingGovernance);
+    event GovernanceTransferCancelled(address indexed currentGovernance, address indexed cancelledPendingGovernance);
+    event GovernanceTransferred(address indexed previousGovernance, address indexed newGovernance);
+    event CircuitBreakerUpdated(address indexed previousCircuitBreaker, address indexed newCircuitBreaker);
 
     struct SwapParams {
         ProtocolTier protocol;
@@ -88,10 +104,54 @@ contract ElisRouter {
         if (_v3 != address(0)) v3Router = ElisV3Router(payable(_v3));
     }
 
+    function setCircuitBreaker(address _cb) external {
+        require(msg.sender == governance, "ElisRouter: ONLY_GOVERNANCE");
+        if (_cb != address(0)) {
+            require(_cb.code.length > 0, "ElisRouter: CB_NO_CODE");
+        }
+        emit CircuitBreakerUpdated(address(circuitBreaker), _cb);
+        circuitBreaker = ElisCircuitBreaker(_cb);
+    }
+
+    function disableRouter(ProtocolTier tier) external {
+        require(msg.sender == governance, "ElisRouter: ONLY_GOVERNANCE");
+        if (tier == ProtocolTier.ELIS_V1) v1Router = ElisV1Router(payable(address(0)));
+        else if (tier == ProtocolTier.ELIS_V2) v2Router = ElisV2Router(payable(address(0)));
+        else if (tier == ProtocolTier.ELIS_V3) v3Router = ElisV3Router(payable(address(0)));
+        else revert("ElisRouter: UNSUPPORTED_PROTOCOL");
+    }
+
+    // Task 164CP / ADR-04: Two-step governance rotation (closes SC-M-03)
+    function transferGovernance(address newGovernance) external {
+        require(msg.sender == governance, "ElisRouter: ONLY_GOVERNANCE");
+        require(newGovernance != address(0), "ElisRouter: ZERO_GOVERNANCE");
+        require(newGovernance != governance, "ElisRouter: SAME_GOVERNANCE");
+        pendingGovernance = newGovernance;
+        emit GovernanceTransferInitiated(governance, newGovernance);
+    }
+
+    function cancelGovernanceTransfer() external {
+        require(msg.sender == governance, "ElisRouter: ONLY_GOVERNANCE");
+        address cancelled = pendingGovernance;
+        require(cancelled != address(0), "ElisRouter: NO_PENDING_TRANSFER");
+        pendingGovernance = address(0);
+        emit GovernanceTransferCancelled(governance, cancelled);
+    }
+
+    function acceptGovernance() external {
+        address pending = pendingGovernance;
+        require(pending != address(0) && msg.sender == pending, "ElisRouter: NOT_PENDING_GOVERNANCE");
+        address prev = governance;
+        governance = pending;
+        pendingGovernance = address(0);
+        emit GovernanceTransferred(prev, pending);
+    }
+
     function swap(SwapParams calldata params)
         external
         payable
         nonReentrant
+        whenNotPaused
         ensure(params.deadline)
         returns (uint256 amountOut)
     {
@@ -100,6 +160,10 @@ contract ElisRouter {
 
         bool isNativeIn = msg.value > 0;
         if (isNativeIn) {
+            require(
+                params.tokenIn == WETH9 || params.tokenIn == address(0),
+                "ElisRouter: NATIVE_TOKEN_MISMATCH"
+            );
             require(msg.value == params.amountIn, "ElisRouter: VALUE_MISMATCH");
             IWETH9(WETH9).deposit{value: msg.value}();
         } else {
@@ -119,7 +183,7 @@ contract ElisRouter {
 
         if (params.protocol == ProtocolTier.ELIS_V1 || (params.protocol == ProtocolTier.AUTO && address(v1Router) != address(0))) {
             amountOut = _swapV1(actualTokenIn, params.tokenOut, swapAmountIn, params.amountOutMinimum, params.recipient, params.deadline);
-        } else if (params.protocol == ProtocolTier.ELIS_V2) {
+        } else if (params.protocol == ProtocolTier.ELIS_V2 || (params.protocol == ProtocolTier.AUTO && address(v2Router) != address(0))) {
             amountOut = _swapV2(actualTokenIn, params.tokenOut, params.feeTier, swapAmountIn, params.amountOutMinimum, params.recipient, params.deadline);
         } else if (params.protocol == ProtocolTier.ELIS_V3) {
             amountOut = _swapV3(actualTokenIn, params.tokenOut, params.feeTier, swapAmountIn, params.amountOutMinimum, params.recipient, params.deadline);
@@ -132,7 +196,7 @@ contract ElisRouter {
         emit ProtocolSwap(
             msg.sender,
             params.recipient,
-            params.tokenIn,
+            actualTokenIn,
             params.tokenOut,
             params.protocol,
             params.amountIn,
@@ -149,6 +213,7 @@ contract ElisRouter {
         address recipient,
         uint256 deadline
     ) private returns (uint256) {
+        require(address(v1Router) != address(0), "ElisRouter: V1_ROUTER_DISABLED");
         _safeApprove(tokenIn, address(v1Router), amountIn);
         address[] memory path = new address[](2);
         path[0] = tokenIn;
@@ -172,6 +237,7 @@ contract ElisRouter {
         address recipient,
         uint256 deadline
     ) private returns (uint256) {
+        require(address(v2Router) != address(0), "ElisRouter: V2_ROUTER_DISABLED");
         _safeApprove(tokenIn, address(v2Router), amountIn);
         address[] memory path = new address[](2);
         path[0] = tokenIn;
@@ -198,6 +264,7 @@ contract ElisRouter {
         address recipient,
         uint256 deadline
     ) private returns (uint256) {
+        require(address(v3Router) != address(0), "ElisRouter: V3_ROUTER_DISABLED");
         _safeApprove(tokenIn, address(v3Router), amountIn);
         return v3Router.exactInputSingle(
             ElisV3Router.ExactInputSingleParams({
@@ -219,12 +286,10 @@ contract ElisRouter {
     }
 
     function _safeTransferFrom(address token, address from, address to, uint256 value) private {
-        (bool success, bytes memory data) = token.call(abi.encodeWithSelector(IERC20.transferFrom.selector, from, to, value));
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisRouter: TFROM_FAILED");
+        ElisTokenPolicy.safeTransferFromExact(token, from, to, value);
     }
 
     function _safeApprove(address token, address spender, uint256 value) private {
-        (bool success, bytes memory data) = token.call(abi.encodeWithSelector(IERC20.approve.selector, spender, value));
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisRouter: APPR_FAILED");
+        ElisTokenPolicy.safeApprove(token, spender, value);
     }
 }

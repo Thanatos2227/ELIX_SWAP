@@ -11,6 +11,10 @@ interface IElisV2FeeController {
     function protocolFeeBps() external view returns (uint256);
 }
 
+interface IElisV2Callee {
+    function elisV2Call(address sender, uint256 amount0, uint256 amount1, bytes calldata data) external;
+}
+
 contract ElisV2Pool is IERC20 {
     string public name;
     string public symbol;
@@ -62,6 +66,7 @@ contract ElisV2Pool is IERC20 {
 
     function initialize(address _token0, address _token1, uint24 _feeBps) external {
         require(msg.sender == factory, "ElisV2Pool: FORBIDDEN");
+        require(token0 == address(0), "ElisV2Pool: ALREADY_INITIALIZED");
         token0 = _token0;
         token1 = _token1;
         feeBps = _feeBps;
@@ -76,6 +81,7 @@ contract ElisV2Pool is IERC20 {
     }
 
     function _safeTransfer(address token, address to, uint256 value) private {
+        require(token.code.length > 0, "ElisV2Pool: TOKEN_NO_CODE");
         (bool success, bytes memory data) = token.call(abi.encodeWithSelector(SELECTOR, to, value));
         require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisV2Pool: TRANSFER_FAILED");
     }
@@ -144,17 +150,24 @@ contract ElisV2Pool is IERC20 {
 
     function _mintFee(uint112 _reserve0, uint112 _reserve1) private returns (bool feeOn) {
         address treasury = IElisV2Factory(factory).treasury();
-        feeOn = treasury != address(0);
+        address fc = IElisV2Factory(factory).feeController();
+        // Task 164CP / ADR-03: Derive protocol fee share dynamically from ElisFeeController.protocolFeeBps()
+        uint256 protocolFeeBps = (fc != address(0)) ? IElisV2FeeController(fc).protocolFeeBps() : 0;
+        feeOn = treasury != address(0) && protocolFeeBps > 0 && feeBps > 0;
         uint256 _kLast = kLast;
         if (feeOn) {
             if (_kLast != 0) {
                 uint256 rootK = sqrt(uint256(_reserve0) * _reserve1);
                 uint256 rootKLast = sqrt(_kLast);
                 if (rootK > rootKLast) {
-                    uint256 numerator = totalSupply * (rootK - rootKLast);
-                    uint256 denominator = (rootK * 5) + rootKLast;
+                    uint256 effProtocolBps = protocolFeeBps > feeBps ? feeBps : protocolFeeBps;
+                    uint256 numerator = totalSupply * (rootK - rootKLast) * effProtocolBps;
+                    uint256 denominator = (rootK * (feeBps - effProtocolBps)) + (rootKLast * effProtocolBps);
                     uint256 liquidity = numerator / denominator;
-                    if (liquidity > 0) _mint(treasury, liquidity);
+                    if (liquidity > 0) {
+                        _mint(treasury, liquidity);
+                        emit ProtocolFeeCollected(address(this), liquidity);
+                    }
                 }
             }
         } else if (_kLast != 0) {
@@ -219,14 +232,10 @@ contract ElisV2Pool is IERC20 {
         {
             address _token0 = token0;
             address _token1 = token1;
-            require(to != _token0 && to != _token1, "ElisV2Pool: INVALID_TO");
+            require(to != _token0 && to != _token1 && to != address(this), "ElisV2Pool: INVALID_TO");
             if (amount0Out > 0) _safeTransfer(_token0, to, amount0Out);
             if (amount1Out > 0) _safeTransfer(_token1, to, amount1Out);
-            if (data.length > 0) {
-
-                (bool success, ) = to.call(data);
-                require(success, "ElisV2Pool: CALLBACK_FAILED");
-            }
+            if (data.length > 0) IElisV2Callee(to).elisV2Call(msg.sender, amount0Out, amount1Out, data);
             balance0 = IERC20(_token0).balanceOf(address(this));
             balance1 = IERC20(_token1).balanceOf(address(this));
         }
@@ -234,7 +243,6 @@ contract ElisV2Pool is IERC20 {
         uint256 amount1In = balance1 > _reserve1 - amount1Out ? balance1 - (_reserve1 - amount1Out) : 0;
         require(amount0In > 0 || amount1In > 0, "ElisV2Pool: INSUFFICIENT_INPUT_AMOUNT");
         {
-            uint256 feeMultiplier = 10000 - feeBps;
             uint256 balance0Adjusted = (balance0 * 10000) - (amount0In * feeBps);
             uint256 balance1Adjusted = (balance1 * 10000) - (amount1In * feeBps);
             require(

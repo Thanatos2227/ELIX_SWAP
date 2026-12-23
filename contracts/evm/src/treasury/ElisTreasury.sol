@@ -1,6 +1,7 @@
 pragma solidity 0.8.24;
 
 import "../interfaces/IERC20.sol";
+import "../security/ElisTokenPolicy.sol";
 import "./interfaces/IElisTreasury.sol";
 
 contract ElisTreasury is IElisTreasury {
@@ -54,10 +55,11 @@ contract ElisTreasury is IElisTreasury {
         if (token == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
 
+        // Task 164CP / ADR-04: Reject fee-on-transfer / rebasing-on-transfer tokens
+        ElisTokenPolicy.safeTransferFromExact(token, msg.sender, address(this), amount);
+
         cumulativeFeesCollected[token] += amount;
         emit FeeReceived(token, msg.sender, amount);
-
-        _safeTransferFrom(token, msg.sender, address(this), amount);
     }
 
     function depositNativeFee()
@@ -171,6 +173,11 @@ contract ElisTreasury is IElisTreasury {
         emit GovernanceTransferInitiated(governance, _newGovernance);
     }
 
+    function cancelGovernanceTransfer() external onlyGovernance {
+        require(pendingGovernance != address(0), "ElisTreasury: NO_PENDING_TRANSFER");
+        pendingGovernance = address(0);
+    }
+
     function acceptGovernance() external override {
         if (msg.sender != pendingGovernance) revert NotPendingGovernance();
         emit GovernanceTransferred(governance, pendingGovernance);
@@ -179,6 +186,7 @@ contract ElisTreasury is IElisTreasury {
     }
 
     function _safeTransfer(address token, address to, uint256 value) private {
+        if (token.code.length == 0) revert TransferFailed();
         (bool success, bytes memory data) = token.call(
             abi.encodeWithSelector(IERC20.transfer.selector, to, value)
         );
@@ -193,6 +201,7 @@ contract ElisTreasury is IElisTreasury {
         address to,
         uint256 value
     ) private {
+        if (token.code.length == 0) revert TransferFailed();
         (bool success, bytes memory data) = token.call(
             abi.encodeWithSelector(
                 IERC20.transferFrom.selector,

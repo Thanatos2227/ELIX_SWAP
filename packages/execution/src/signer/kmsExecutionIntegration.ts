@@ -34,10 +34,7 @@ import {
     BroadcastAuthorizationGate,
     BroadcastExecutionContext
 } from '../security/broadcastAuthorizationGate';
-import {
-    resolveDefaultDurableReplayStore,
-    SingleUseReplayStore
-} from '../security/durableReplayStore';
+import { SingleUseReplayStore } from '../security/durableReplayStore';
 import { assertSanitizedSecurityTelemetry } from '../security/executionAuthorizationValidator';
 
 const KMS_ENV_HINT_KEYS = [
@@ -444,6 +441,7 @@ export interface ControlledKmsEthersSignerConfig {
     }) => string | undefined | Promise<string | undefined>;
     readonly broadcastAuthorization?: BroadcastAuthorization;
     readonly broadcastAuthorizationContext?: Omit<BroadcastExecutionContext, 'calldata' | 'sourceChainId' | 'signerAddress'>;
+    readonly broadcastAuthorizationIntegritySecret?: string | Buffer;
     readonly quoteTimestampMs?: number;
     readonly simulationTimestampMs?: number;
     readonly currentChainTimestamp?: number;
@@ -469,6 +467,7 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
     private readonly operatorConfirmationTokenProvider?: ControlledKmsEthersSignerConfig['operatorConfirmationTokenProvider'];
     private readonly broadcastAuthorization?: BroadcastAuthorization;
     private readonly broadcastAuthorizationContext?: ControlledKmsEthersSignerConfig['broadcastAuthorizationContext'];
+    private readonly broadcastAuthorizationIntegritySecret?: string | Buffer;
     private readonly quoteTimestampMs?: number;
     private readonly simulationTimestampMs?: number;
     private readonly currentChainTimestamp?: number;
@@ -501,6 +500,7 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
         this.operatorConfirmationTokenProvider = config.operatorConfirmationTokenProvider;
         this.broadcastAuthorization = config.broadcastAuthorization;
         this.broadcastAuthorizationContext = config.broadcastAuthorizationContext;
+        this.broadcastAuthorizationIntegritySecret = config.broadcastAuthorizationIntegritySecret;
         this.quoteTimestampMs = config.quoteTimestampMs;
         this.simulationTimestampMs = config.simulationTimestampMs;
         this.currentChainTimestamp = config.currentChainTimestamp;
@@ -608,6 +608,7 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
             operatorConfirmationTokenProvider: this.operatorConfirmationTokenProvider,
             broadcastAuthorization: this.broadcastAuthorization,
             broadcastAuthorizationContext: this.broadcastAuthorizationContext,
+            broadcastAuthorizationIntegritySecret: this.broadcastAuthorizationIntegritySecret,
             quoteTimestampMs: this.quoteTimestampMs,
             simulationTimestampMs: this.simulationTimestampMs,
             currentChainTimestamp: this.currentChainTimestamp,
@@ -796,7 +797,6 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
 
     public async signTransaction(tx: TransactionRequest): Promise<string> {
         const {
-            signerPolicy,
             rawData,
             rawCalldataHash,
             rawValue,
@@ -944,67 +944,36 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
         }
 
         if (this.broadcastAuthorization) {
-            if (this.broadcastAuthorizationContext) {
-                let chainTs = this.broadcastAuthorizationContext.currentChainTimestamp ?? this.currentChainTimestamp;
-                if (chainTs === undefined && typeof (balanceSource as any).getBlock === 'function') {
-                    const latestBlock = await balanceSource.getBlock('latest');
-                    chainTs = latestBlock ? Number(latestBlock.timestamp) : undefined;
-                }
-                BroadcastAuthorizationGate.consumeAuthorization(
-                    this.broadcastAuthorization,
-                    {
-                        ...this.broadcastAuthorizationContext,
-                        currentChainTimestamp: chainTs,
-                        currentTimeMs: this.broadcastAuthorizationContext.currentTimeMs ?? nowMs,
-                        sourceChainId: chainId,
-                        signerAddress: expectedSigner,
-                        calldata: data,
-                        nonce,
-                        gasLimit,
-                        maxFeePerGas,
-                        maxPriorityFeePerGas
-                    },
-                    this.replayStore
+            if (!this.broadcastAuthorizationContext) {
+                // Task 164CN (TS-H-04): Fail closed — never allow a fallback path that skips
+                // full BroadcastAuthorizationGate.verifyAuthorization() checks.
+                throw new AuthorizationBoundaryBreachError(
+                    'PRE_FLIGHT_BROADCAST',
+                    'MISSING_BROADCAST_AUTHORIZATION_CONTEXT: broadcastAuthorizationContext is required whenever broadcastAuthorization is supplied.'
                 );
-            } else {
-                const replayStore = this.replayStore ?? resolveDefaultDurableReplayStore({
-                    env: signerPolicy.runtimeEnv,
-                    scope: 'broadcast-authorizations'
-                });
-                if (nowMs > this.broadcastAuthorization.validUntil) {
-                    throw new AuthorizationBoundaryBreachError(
-                        'PRE_FLIGHT_BROADCAST',
-                        `AUTHORIZATION_EXPIRED: BroadcastAuthorization expired at ${this.broadcastAuthorization.validUntil}`
-                    );
-                }
-                if (this.broadcastAuthorization.sourceChainId !== chainId) {
-                    throw new AuthorizationBoundaryBreachError(
-                        'PRE_FLIGHT_BROADCAST',
-                        `SOURCE_CHAIN_MISMATCH: Context chainId ${chainId} does not match authorized ${this.broadcastAuthorization.sourceChainId}`
-                    );
-                }
-                if (this.broadcastAuthorization.signerAddress.toLowerCase() !== expectedSigner.toLowerCase()) {
-                    throw new AuthorizationBoundaryBreachError(
-                        'PRE_FLIGHT_BROADCAST',
-                        `SIGNER_MISMATCH: KMS signer ${expectedSigner} does not match authorized ${this.broadcastAuthorization.signerAddress}`
-                    );
-                }
-                if (this.broadcastAuthorization.calldataHash !== calldataHash) {
-                    throw new AuthorizationBoundaryBreachError(
-                        'PRE_FLIGHT_BROADCAST',
-                        `CALLDATA_HASH_MISMATCH: Calldata hash ${calldataHash} does not match authorized ${this.broadcastAuthorization.calldataHash}`
-                    );
-                }
-                replayStore.consumeBroadcastAuthorizationAtomic({
-                    authorizationId: this.broadcastAuthorization.authorizationId,
-                    sourceChainId: this.broadcastAuthorization.sourceChainId,
-                    destinationChainId: this.broadcastAuthorization.destinationChainId,
-                    signerAddress: this.broadcastAuthorization.signerAddress,
-                    calldataHash,
-                    expiresAtMs: this.broadcastAuthorization.validUntil,
-                    consumedAtMs: nowMs
-                });
             }
+            let chainTs = this.broadcastAuthorizationContext.currentChainTimestamp ?? this.currentChainTimestamp;
+            if (chainTs === undefined && typeof (balanceSource as any).getBlock === 'function') {
+                const latestBlock = await balanceSource.getBlock('latest');
+                chainTs = latestBlock ? Number(latestBlock.timestamp) : undefined;
+            }
+            BroadcastAuthorizationGate.consumeAuthorization(
+                this.broadcastAuthorization,
+                {
+                    ...this.broadcastAuthorizationContext,
+                    currentChainTimestamp: chainTs,
+                    currentTimeMs: this.broadcastAuthorizationContext.currentTimeMs ?? nowMs,
+                    sourceChainId: chainId,
+                    signerAddress: expectedSigner,
+                    calldata: data,
+                    nonce,
+                    gasLimit,
+                    maxFeePerGas,
+                    maxPriorityFeePerGas
+                },
+                this.replayStore,
+                this.broadcastAuthorizationIntegritySecret
+            );
         }
 
         const token = this.operatorConfirmationTokenProvider
@@ -1054,6 +1023,22 @@ export class ControlledKmsEthersSigner extends AbstractSigner {
     }
 
     public async signMessage(message: string | Uint8Array): Promise<string> {
+        const signerPolicy = this.kmsSigner.getSignerPolicy();
+        const revEval = evaluateTurnkeyEmergencyRevocation(signerPolicy.runtimeEnv ?? process.env);
+        if (
+            revEval.state === 'ACTIVE_REVOKED' ||
+            revEval.state === 'MALFORMED_FAIL_CLOSED' ||
+            ((this.kmsSigner.providerType === 'TURNKEY_KMS' || signerPolicy.enforceEmergencyRevocation || signerPolicy.enforceApprovedQ5ReserveBounds) && revEval.revoked)
+        ) {
+            if (this.kmsSigner.providerType === 'TURNKEY_KMS') {
+                throw new TurnkeySigningNotAuthorizedError(
+                    [revEval.reasonCode || 'TURNKEY_EMERGENCY_REVOKED', 'TASK_160_READ_ONLY_SAFETY_LOCK_ACTIVE'],
+                    'EVM',
+                    'controlledSigner.signMessage'
+                );
+            }
+            throw new AuthorizationBoundaryBreachError('SIGNING_AUTHORIZATION', `${revEval.reasonCode}: ${revEval.reason}`);
+        }
         await this.getAddress();
         return this.kmsSigner.signMessage(message);
     }

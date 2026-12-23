@@ -1072,6 +1072,7 @@ test('Test 11: Source and destination token decimals differ -> Amounts remain nu
     assert.equal(plan.minimumAmountOutRaw, '994502500');
 });
 test('Test 12: Slippage bounds exceeded -> Execution halts safely before bridge', async () => {
+    defaultMultiProviderRpcManager.resetAll();
     const coordinator = new ExecutionCoordinator();
     const daiEth = {
         address: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
@@ -1805,6 +1806,7 @@ test('Test 28: Composite DAG Amount Continuity: throws AmountMismatchError on pl
     });
 });
 test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -> Bridge to Ethereum USDC)', async () => {
+    defaultMultiProviderRpcManager.resetAll();
     const coordinator = new ExecutionCoordinator();
     const pol = defaultTokenService.getTokensForChain('polygon').find((t) => t.symbol === 'POL') || {
         address: '0x0000000000000000000000000000000000001010',

@@ -124,6 +124,8 @@ contract ElisFeeController is IElisFeeController {
         isV3FeeTierAllowed[feeTier] = allowed;
         if (allowed) {
             v3TickSpacings[feeTier] = tickSpacing;
+        } else {
+            delete v3TickSpacings[feeTier];
         }
         emit V3FeeTierConfigured(feeTier, tickSpacing, allowed);
     }
@@ -134,6 +136,11 @@ contract ElisFeeController is IElisFeeController {
         if (_newGovernance == address(0)) revert ZeroAddress();
         pendingGovernance = _newGovernance;
         emit GovernanceTransferInitiated(governance, _newGovernance);
+    }
+
+    function cancelGovernanceTransfer() external onlyGovernance {
+        require(pendingGovernance != address(0), "ElisFeeController: NO_PENDING_TRANSFER");
+        pendingGovernance = address(0);
     }
 
     function acceptGovernance() external override {

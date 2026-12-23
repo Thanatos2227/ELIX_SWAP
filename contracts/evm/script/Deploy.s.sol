@@ -23,6 +23,7 @@ contract DeployElis is Script {
         address deployer;
         uint256 governancePrivateKey;
         bool bootstrapGovernanceHandoff;
+        bool deployCustomV3;
         address governance;
         address emergencyGuardian;
         address wethAddress;
@@ -97,16 +98,22 @@ contract DeployElis is Script {
         _deployCore(cfg, d, initialTreasuryGovernance);
         _deployV1(cfg, d);
         _deployV2(cfg, d);
-        _deployV3(cfg, d);
+        if (cfg.deployCustomV3) {
+            _deployV3(cfg, d);
+        } else {
+            console.log("8-10. Custom V3 DEFERRED (ADR-02: CUSTOM_V3_NOT_DEPLOYABLE)");
+        }
         _deployRouters(cfg, d);
 
         if (cfg.deployer == cfg.governance) {
             _wireAuthorizations(d);
+            ElisRouter(payable(d.unifiedRouterAddr)).setCircuitBreaker(d.circuitBreakerAddr);
             vm.stopBroadcast();
         } else if (cfg.governancePrivateKey != 0) {
             vm.stopBroadcast();
             vm.startBroadcast(cfg.governancePrivateKey);
             _wireAuthorizations(d);
+            ElisRouter(payable(d.unifiedRouterAddr)).setCircuitBreaker(d.circuitBreakerAddr);
             vm.stopBroadcast();
         } else {
             _wireAuthorizations(d);
@@ -148,6 +155,7 @@ contract DeployElis is Script {
 
         cfg.governancePrivateKey = vm.envOr("GOVERNANCE_PRIVATE_KEY", uint256(0));
         cfg.bootstrapGovernanceHandoff = vm.envOr("BOOTSTRAP_GOVERNANCE_HANDOFF", false);
+        cfg.deployCustomV3 = vm.envOr("DEPLOY_CUSTOM_V3", false);
 
         cfg.emergencyGuardian = vm.envAddress("EMERGENCY_GUARDIAN");
         require(cfg.emergencyGuardian != address(0), "DeployElis: EMERGENCY_GUARDIAN cannot be zero address");
@@ -211,6 +219,7 @@ contract DeployElis is Script {
         require(cfg.wethAddress != address(0), "DeployElis: WETH_ADDRESS cannot be zero address");
 
         if (block.chainid != ANVIL_CHAIN_ID) {
+            require(!cfg.deployCustomV3, "DeployElis: CUSTOM_V3_NOT_DEPLOYABLE");
             require(!_isStandardAnvilAddress(derivedDeployer), "DeployElis: ANVIL_DEPLOYER_PROHIBITED");
             require(!_isStandardAnvilAddress(cfg.governance), "DeployElis: ANVIL_GOVERNANCE_PROHIBITED");
             require(!_isStandardAnvilAddress(cfg.emergencyGuardian), "DeployElis: ANVIL_GUARDIAN_PROHIBITED");
@@ -337,9 +346,6 @@ contract DeployElis is Script {
         ElisV1Router v1Router = ElisV1Router(payable(d.v1RouterAddr));
         ElisV2Factory v2Factory = ElisV2Factory(d.v2FactoryAddr);
         ElisV2Router v2Router = ElisV2Router(payable(d.v2RouterAddr));
-        ElisV3Factory v3Factory = ElisV3Factory(d.v3FactoryAddr);
-        ElisV3Router v3Router = ElisV3Router(payable(d.v3RouterAddr));
-        ElisV3PositionManager v3Pm = ElisV3PositionManager(d.v3PositionManagerAddr);
         ElisRouter unifiedRouter = ElisRouter(payable(d.unifiedRouterAddr));
         ElisCrossChainRouter crossRouter = ElisCrossChainRouter(payable(d.crossChainRouterAddr));
 
@@ -373,11 +379,20 @@ contract DeployElis is Script {
         require(v2Router.factory() == d.v2FactoryAddr, "DeployElis: V2Router factory mismatch");
         require(v2Router.WETH() == cfg.wethAddress, "DeployElis: V2Router WETH mismatch");
 
-        require(v3Factory.owner() == cfg.governance, "DeployElis: V3Factory owner mismatch");
-        require(v3Router.factory() == d.v3FactoryAddr, "DeployElis: V3Router factory mismatch");
-        require(v3Router.WETH9() == cfg.wethAddress, "DeployElis: V3Router WETH9 mismatch");
-        require(v3Pm.factory() == d.v3FactoryAddr, "DeployElis: V3PositionManager factory mismatch");
-        require(v3Pm.WETH9() == cfg.wethAddress, "DeployElis: V3PositionManager WETH9 mismatch");
+        if (cfg.deployCustomV3) {
+            ElisV3Factory v3Factory = ElisV3Factory(d.v3FactoryAddr);
+            ElisV3Router v3Router = ElisV3Router(payable(d.v3RouterAddr));
+            ElisV3PositionManager v3Pm = ElisV3PositionManager(d.v3PositionManagerAddr);
+            require(v3Factory.owner() == cfg.governance, "DeployElis: V3Factory owner mismatch");
+            require(v3Router.factory() == d.v3FactoryAddr, "DeployElis: V3Router factory mismatch");
+            require(v3Router.WETH9() == cfg.wethAddress, "DeployElis: V3Router WETH9 mismatch");
+            require(v3Pm.factory() == d.v3FactoryAddr, "DeployElis: V3PositionManager factory mismatch");
+            require(v3Pm.WETH9() == cfg.wethAddress, "DeployElis: V3PositionManager WETH9 mismatch");
+        } else {
+            require(d.v3FactoryAddr == address(0), "DeployElis: CUSTOM_V3_NOT_DEPLOYABLE");
+            require(d.v3RouterAddr == address(0), "DeployElis: CUSTOM_V3_NOT_DEPLOYABLE");
+            require(d.v3PositionManagerAddr == address(0), "DeployElis: CUSTOM_V3_NOT_DEPLOYABLE");
+        }
 
         require(unifiedRouter.governance() == cfg.governance, "DeployElis: UnifiedRouter gov mismatch");
         require(unifiedRouter.WETH9() == cfg.wethAddress, "DeployElis: UnifiedRouter WETH9 mismatch");
