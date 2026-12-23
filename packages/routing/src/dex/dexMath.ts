@@ -7,6 +7,58 @@ export function isNativeToken(address: string | undefined | null): boolean {
     return (lower === '0x0000000000000000000000000000000000000000' ||
         lower === '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee');
 }
+/**
+ * Returns true only when deterministic quote testing is explicitly activated via
+ * `ELIS_DETERMINISTIC_QUOTE_TESTS=1` and live RPC test flags are not enabled.
+ * Always returns false in browsers and normal production/CLI runtimes (even if
+ * `CI=true` is set), preserving live on-chain quoting behavior.
+ */
+export function isDeterministicQuoteTestMode(): boolean {
+    if (typeof process === 'undefined' || !process.env) {
+        return false;
+    }
+    const isLiveTestOverride =
+        process.env.ELIS_LIVE_INTEGRATION_TESTS === '1' ||
+        process.env.ELIS_LIVE_DEX_TESTS === '1' ||
+        process.env.LIVE_RPC_TESTS === '1';
+    if (isLiveTestOverride) {
+        return false;
+    }
+    return process.env.ELIS_DETERMINISTIC_QUOTE_TESTS === '1';
+}
+export class RpcTimeoutError extends Error {
+    public readonly timeoutMs: number;
+    constructor(timeoutMs: number) {
+        super(`RPC timeout after ${timeoutMs}ms`);
+        this.name = 'RpcTimeoutError';
+        this.timeoutMs = timeoutMs;
+    }
+}
+export function isRpcTimeoutError(err: unknown): boolean {
+    return err instanceof RpcTimeoutError || (err instanceof Error && err.message.includes('RPC timeout'));
+}
+/**
+ * Races an async RPC operation against a bounded timer and clears/unrefs the
+ * timer upon settlement so completed calls leave no dangling timer handles.
+ */
+export async function withRpcTimeout<T>(promise: Promise<T>, ms: number = 3500): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<T>((_, reject) => {
+                timer = setTimeout(() => reject(new RpcTimeoutError(ms)), ms);
+                if (typeof (timer as { unref?: () => void }).unref === 'function') {
+                    (timer as { unref: () => void }).unref();
+                }
+            })
+        ]);
+    } finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    }
+}
 export const WRAPPED_NATIVE_ADDRESSES: Record<number, string> = {
     1: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
     137: '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270',

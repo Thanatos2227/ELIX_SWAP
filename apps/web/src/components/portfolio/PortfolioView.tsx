@@ -4,7 +4,7 @@ import { formatAddress } from '../../utils/walletDetector';
 import { defaultTokenService } from '@elis/tokens';
 import { defaultChainRegistry } from '@elis/chains';
 import { TokenLogo } from '../common/TokenLogo';
-import { Wallet, ShieldCheck, Zap, RefreshCw, Loader2 } from 'lucide-react';
+import { Wallet, ShieldCheck, RefreshCw, Loader2 } from 'lucide-react';
 export const PortfolioView: React.FC = () => {
     const { walletAddress, isWalletConnected, walletBalances, isBalanceLoading, sourceChain, openWalletModal, setSourceChain, setTokenIn, setActiveTab, refreshBalance } = useElisStore();
     const chainTokens = isWalletConnected
@@ -52,7 +52,7 @@ export const PortfolioView: React.FC = () => {
         <div className="glass-panel rounded-2xl p-6 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between text-slate-400 text-xs">
             <span className="font-semibold uppercase tracking-wider">Chains Active</span>
-            <Zap className="w-4 h-4 text-amber-400"/>
+            <img src="/elix-logo.png" alt="ElixSwap" className="w-4 h-4 object-contain shrink-0"/>
           </div>
           <p className="text-3xl font-extrabold font-mono text-white">
             {isWalletConnected ? '1 Network' : '0 Networks'}

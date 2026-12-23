@@ -341,7 +341,14 @@ describe('ELIS Task 163R — Security Remediation & Browser Build Isolation Veri
           path.resolve(process.cwd(), 'packages/execution/src/security/durableReplayStore.ts')
         ).href;
         const childScript = `
-          import { SQLiteSingleUseReplayStore } from ${JSON.stringify(moduleUrl)};
+          const replayModule = await import(${JSON.stringify(moduleUrl)});
+          const SQLiteSingleUseReplayStore =
+            typeof replayModule.SQLiteSingleUseReplayStore === 'function'
+              ? replayModule.SQLiteSingleUseReplayStore
+              : replayModule.default?.SQLiteSingleUseReplayStore;
+          if (typeof SQLiteSingleUseReplayStore !== 'function') {
+            process.exit(41);
+          }
           const store = new SQLiteSingleUseReplayStore(${JSON.stringify(dbPath)});
           const authConsumed = store.hasConsumedBroadcastAuthorization(${JSON.stringify(auth.authorizationId)});
           if (!authConsumed) process.exit(42);

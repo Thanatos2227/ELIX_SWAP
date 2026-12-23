@@ -133,9 +133,6 @@ export const ConfirmSheet: React.FC = () => {
                   {step.title}
                 </span>
               </div>
-              {step.txHash && (<span className="font-mono text-[10px] text-cyan-400">
-                {step.txHash.slice(0, 8)}...{step.txHash.slice(-6)}
-              </span>)}
             </div>))}
           </div>
         </div>)}

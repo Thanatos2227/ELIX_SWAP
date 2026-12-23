@@ -183,7 +183,7 @@ export class ExecutionCoordinator {
                 candidate.assertSigningBlocked(chainEnv, 'ExecutionCoordinator.executeTrade');
             }
         };
-        checkTurnkeyReadOnlySigner(params.signer, sourceChain.executionEnvironment === 'SOLANA' ? 'SOLANA' : 'EVM');
+        checkTurnkeyReadOnlySigner(params.signer, 'EVM');
         checkTurnkeyReadOnlySigner(params.destSigner, destChain.executionEnvironment === 'SOLANA' ? 'SOLANA' : 'EVM');
         const repo = params.repository || this.repository;
         try {

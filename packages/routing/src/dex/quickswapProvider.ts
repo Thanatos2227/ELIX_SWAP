@@ -3,7 +3,7 @@ import { Contract, Interface, JsonRpcProvider, Provider, ZeroAddress } from 'eth
 import { defaultChainRegistry } from '@elis/chains';
 import { QUICKSWAP_V3_ROUTER_ABI, CANONICAL_NATIVE_ADDRESS, getQuickSwapRouter } from '@elis/contracts';
 import { DEXProvider, DEXQuote, DEXExecution, DEXQuoteParams } from './types';
-import { calculateDEXLiquidityOutput, calculatePriceImpactPercent, isNativeToken, resolvePoolTokenAddress } from './dexMath';
+import { calculateDEXLiquidityOutput, calculatePriceImpactPercent, isDeterministicQuoteTestMode, isNativeToken, resolvePoolTokenAddress, withRpcTimeout } from './dexMath';
 import { simulateV3Swap, TickInfo } from '../math/v3ExactMath';
 
 const QUICKSWAP_V3_FACTORY = '0x411b0fAcC3489691f28ad58c47006AF5E3Ab3A28';
@@ -19,12 +19,6 @@ const ALGEBRA_POOL_ABI = [
     'function ticks(int24 tick) external view returns (uint128 liquidityTotal, int128 liquidityDelta, uint256 outerFeeGrowth0Token, uint256 outerFeeGrowth1Token, int56 outerTickCumulative, uint160 outerSecondsPerLiquidity, uint32 outerSecondsSpent, bool initialized)'
 ];
 
-function withRpcTimeout<T>(promise: Promise<T>, ms: number = 3000): Promise<T> {
-    return Promise.race([
-        promise,
-        new Promise<T>((_, reject) => setTimeout(() => reject(new Error('RPC timeout')), ms))
-    ]);
-}
 export class QuickSwapProvider implements DEXProvider {
     public readonly id: DEXProtocol = 'QUICKSWAP';
     public readonly protocol: DEXProtocol = 'QUICKSWAP';
@@ -43,17 +37,24 @@ export class QuickSwapProvider implements DEXProvider {
             const isNativeIn = isNativeToken(params.tokenIn.address) || Boolean(params.tokenIn.isNative);
 
             if (params.tradeType !== 'EXACT_OUTPUT' && params.amountIn > 0n) {
-                const rpcUrls = params.rpcUrl
-                    ? [params.rpcUrl]
-                    : (defaultChainRegistry.getChain(params.chainId)?.rpcEndpoints || []).slice(0, 2).map((e) => e.url);
-                const candidateProviders: Provider[] = params.provider
-                    ? [params.provider]
-                    : rpcUrls.map((url) => new JsonRpcProvider(url, params.chainId, { staticNetwork: true }));
+                const skipAmbientLiveRpc = !params.provider && !params.rpcUrl && isDeterministicQuoteTestMode();
+                const rpcUrls = skipAmbientLiveRpc
+                    ? []
+                    : (params.rpcUrl
+                        ? [params.rpcUrl]
+                        : (defaultChainRegistry.getChain(params.chainId)?.rpcEndpoints || []).slice(0, 2).map((e) => e.url));
+                const candidateTargets: Array<{ sharedProvider?: Provider; rpcUrl?: string }> = params.provider
+                    ? [{ sharedProvider: params.provider }]
+                    : rpcUrls.map((url) => ({ rpcUrl: url }));
 
                 const tokenInAddr = resolvePoolTokenAddress(params.tokenIn, params.chainId);
                 const tokenOutAddr = resolvePoolTokenAddress(params.tokenOut, params.chainId);
 
-                for (const provider of candidateProviders) {
+                for (const target of candidateTargets) {
+                    const ephemeralProvider = target.sharedProvider
+                        ? null
+                        : new JsonRpcProvider(target.rpcUrl!, params.chainId, { staticNetwork: true });
+                    const provider: Provider = target.sharedProvider || ephemeralProvider!;
                     try {
                         const factory = new Contract(QUICKSWAP_V3_FACTORY, ALGEBRA_FACTORY_ABI, provider);
                         const poolAddress: string = await withRpcTimeout(factory.poolByPair(tokenInAddr, tokenOutAddr));
@@ -170,6 +171,10 @@ export class QuickSwapProvider implements DEXProvider {
                         }
                     } catch {
                         // Try next RPC endpoint
+                    } finally {
+                        if (ephemeralProvider) {
+                            ephemeralProvider.destroy();
+                        }
                     }
                 }
             }

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EVMExecutionAdapter, decodeRevertReason } from '../packages/execution/src/adapters/evmAdapter';
 import { CrossChainTracker } from '../packages/execution/src/crosschain/crossChainTracker';
+import { defaultMultiProviderRpcClient } from '../packages/execution/src/providers/multiProviderRpcClient';
 import { ElisSimulationFailedError, GasEstimationFailedError, GasLimitOverflowError, ReceiptRevertedError, ConfirmationTimeoutError, InsufficientBalanceError, InvalidCalldataError, InvalidExecutionTargetError } from '../packages/contracts/src/errors';
 describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test Suite', () => {
     const adapter = new EVMExecutionAdapter();
@@ -234,14 +235,21 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
         assert.equal(feeStrategy.type, 'LEGACY');
         assert.equal(feeStrategy.gasPrice, 3000000000n);
     });
-    it('12. Unavailable fee data returns UNAVAILABLE when provider yields no fee data', async () => {
+    it('12. Unavailable fee data returns UNAVAILABLE when all fee-data sources are unavailable', async () => {
         const mockProvider = {
             getFeeData: async () => {
                 throw new Error('RPC fee data endpoint timeout');
             }
         };
-        const feeStrategy = await adapter.resolveFeeStrategy(mockProvider, 'ethereum');
-        assert.equal(feeStrategy.type, 'UNAVAILABLE');
+        const originalGetFeeData = defaultMultiProviderRpcClient.getFeeData;
+        defaultMultiProviderRpcClient.getFeeData = async () => ({});
+        try {
+            const feeStrategy = await adapter.resolveFeeStrategy(mockProvider, 'ethereum');
+            assert.equal(feeStrategy.type, 'UNAVAILABLE');
+        }
+        finally {
+            defaultMultiProviderRpcClient.getFeeData = originalGetFeeData;
+        }
     });
     it('13. Receipt verification succeeds when status=1 and block confirmations are satisfied', async () => {
         const mockProvider = {
