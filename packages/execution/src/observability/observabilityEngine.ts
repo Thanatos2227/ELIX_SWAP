@@ -4,13 +4,15 @@ import { AlertManager, defaultAlertManager } from './alertManager';
 import { HealthEvaluator, defaultHealthEvaluator } from './healthEvaluator';
 import { OpenTelemetryAdapter, defaultOpenTelemetryAdapter } from './openTelemetryAdapter';
 import { MultiProviderRpcManager } from '@elis/chains';
-import { CircuitBreakerMonitor } from '@elis/security';
+import { CircuitBreakerMonitor, defaultMEVRouter, MEVRouter } from '@elis/security';
 
 export class ElisObservabilityEngine {
     public readonly registry: PrometheusRegistry;
     public readonly alertManager: AlertManager;
     public readonly healthEvaluator: HealthEvaluator;
     public readonly tracer: OpenTelemetryAdapter;
+    private attachedMevRouters: WeakSet<MEVRouter> = new WeakSet();
+    private detachCallbacks: (() => void)[] = [];
 
     constructor(options: {
         registry?: PrometheusRegistry;
@@ -42,6 +44,9 @@ export class ElisObservabilityEngine {
             this.registry.registerCounter('elis_rpc_failover_total', 'Total RPC provider failovers', ['chain_id']);
             this.registry.registerHistogram('elis_rpc_latency_seconds', 'RPC call latency in seconds', ['chain_id', 'provider_id']);
             this.registry.registerGauge('elis_rpc_provider_health', 'RPC provider health status (1=Healthy, 0.5=Degraded, 0=Unhealthy)', ['chain_id', 'provider_id']);
+            this.registry.registerCounter('elis_mev_relay_requests_total', 'Total private MEV relay requests made', ['protection_level', 'relay']);
+            this.registry.registerCounter('elis_mev_relay_errors_total', 'Total private MEV relay errors encountered', ['protection_level', 'relay', 'outcome']);
+            this.registry.registerHistogram('elis_mev_relay_latency_seconds', 'Private MEV relay call latency in seconds', ['protection_level', 'relay']);
             this.registry.registerCounter('elis_bridge_execution_total', 'Total cross-chain bridge deposits', ['bridge', 'source_chain', 'destination_chain']);
             this.registry.registerCounter('elis_bridge_failure_total', 'Total bridge execution failures', ['bridge', 'error_code']);
             this.registry.registerCounter('elis_settlement_total', 'Total settlement lifecycle events', ['source_chain', 'destination_chain', 'status']);
@@ -265,6 +270,45 @@ export class ElisObservabilityEngine {
 
     public getHealth(): { status: 'HEALTHY'; uptimeSeconds: number; timestamp: number } {
         return this.healthEvaluator.getLiveness();
+    }
+
+    public attachToMevRouter(mevRouter: MEVRouter = defaultMEVRouter): () => void {
+        if (this.attachedMevRouters.has(mevRouter)) {
+            return () => { };
+        }
+        this.attachedMevRouters.add(mevRouter);
+        const detachListener = mevRouter.subscribeTelemetry((event) => {
+            try {
+                const protectionLevel = String(event.protectionLevel);
+                const relay = event.redactedEndpoint || 'unknown';
+                this.registry.incrementCounter('elis_mev_relay_requests_total', { protection_level: protectionLevel, relay });
+                if (event.outcome !== 'SUCCESS') {
+                    this.registry.incrementCounter('elis_mev_relay_errors_total', { protection_level: protectionLevel, relay, outcome: event.outcome });
+                }
+                if (event.latencyMs && event.latencyMs > 0) {
+                    this.registry.recordHistogram('elis_mev_relay_latency_seconds', event.latencyMs / 1000, { protection_level: protectionLevel, relay });
+                }
+            }
+            catch {
+            }
+        });
+        const detach = () => {
+            try {
+                detachListener();
+                this.attachedMevRouters.delete(mevRouter);
+            }
+            catch {
+            }
+        };
+        this.detachCallbacks.push(detach);
+        return detach;
+    }
+
+    public dispose(): void {
+        for (const detach of this.detachCallbacks) {
+            detach();
+        }
+        this.detachCallbacks = [];
     }
 
     public async getReadiness(deps?: {

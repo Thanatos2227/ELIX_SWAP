@@ -761,7 +761,7 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
             elisLiquidity: true,
             api: true,
             sdk: true,
-            supportsEIP1559: true,
+            supportsEIP1559: false,
             supportsPermit2: true,
             supportsFlashbots: false,
             supportsSimulation: true,
@@ -1129,7 +1129,7 @@ export const ELIS_SUPPORTED_CHAINS: Record<string, ChainConfig> = {
         finality: { reorgSafetyBlocks: 10, instantFinality: false, typicalBlockTimeSec: 1, safeFinalityTimeSec: 30 },
         capabilities: {
             wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
-            swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
+            swap: false, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: true, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
             supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false

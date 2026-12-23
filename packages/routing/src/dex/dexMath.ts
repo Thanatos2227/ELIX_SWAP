@@ -500,6 +500,43 @@ export function calculateDEXLiquidityOutput(params: {
         liquiditySource: customReserveIn !== undefined ? 'TEST_FIXTURE' : 'SIMULATION'
     };
 }
+export function calculateDEXLiquidityInput(params: {
+    chainId: number;
+    tokenIn: Token;
+    tokenOut: Token;
+    amountOut: bigint;
+    feeTierBps?: number;
+    slippageToleranceBps: number;
+}): {
+    amountIn: bigint;
+    maximumAmountIn: bigint;
+    feeAmount: bigint;
+    feeTierBps: number;
+    priceImpactPercent: number;
+    liquiditySource: 'SIMULATION';
+} | null {
+    const { chainId, tokenIn, tokenOut, amountOut, feeTierBps, slippageToleranceBps } = params;
+    if (amountOut <= 0n)
+        return null;
+    const pool = findDeterministicTestPool(chainId, tokenIn.address, tokenOut.address, tokenIn.wrappedAddress, tokenOut.wrappedAddress);
+    if (!pool || pool.reserveIn <= 0n || pool.reserveOut <= 0n || amountOut >= pool.reserveOut) {
+        return null;
+    }
+    const effectiveFeeBps = feeTierBps !== undefined ? feeTierBps : pool.feeBps;
+    const amountIn = calculateConstantProductInput(amountOut, pool.reserveIn, pool.reserveOut, effectiveFeeBps);
+    const safeSlippage = slippageToleranceBps !== undefined && !isNaN(slippageToleranceBps) ? Math.max(0, slippageToleranceBps) : 50;
+    const maximumAmountIn = (amountIn * (10000n + BigInt(safeSlippage))) / 10000n;
+    const feeAmount = (amountIn * BigInt(effectiveFeeBps)) / 10000n;
+    const priceImpactPercent = calculatePriceImpactPercent(amountIn, amountOut, pool.reserveIn, pool.reserveOut);
+    return {
+        amountIn,
+        maximumAmountIn: maximumAmountIn < amountIn ? amountIn : maximumAmountIn,
+        feeAmount,
+        feeTierBps: effectiveFeeBps,
+        priceImpactPercent,
+        liquiditySource: 'SIMULATION'
+    };
+}
 export function calculateConstantProductInput(amountOutRaw: bigint, reserveInRaw: bigint, reserveOutRaw: bigint, feeBps: number = 30): bigint {
     if (amountOutRaw >= reserveOutRaw) {
         throw new Error('Requested amount exceeds pool reserves');

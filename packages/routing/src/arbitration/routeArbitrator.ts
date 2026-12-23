@@ -70,6 +70,16 @@ export class RouteArbitrator {
             if (rankA !== rankB) {
                 return rankB - rankA;
             }
+            const liquidityRank = (src?: string): number => {
+                if (src === 'LIVE_RPC' || src === 'LIVE_ON_CHAIN') return 2;
+                if (src === 'SIMULATION' || src === 'TEST_FIXTURE') return 0;
+                return 1;
+            };
+            const liqA = liquidityRank(a.liquiditySource);
+            const liqB = liquidityRank(b.liquiditySource);
+            if (liqA !== liqB) {
+                return liqB - liqA;
+            }
             const freshScoreA = a.freshnessState === 'FRESH' ? 2 : a.freshnessState === 'EXPIRING_SOON' ? 1 : 0;
             const freshScoreB = b.freshnessState === 'FRESH' ? 2 : b.freshnessState === 'EXPIRING_SOON' ? 1 : 0;
             if (freshScoreA !== freshScoreB) {

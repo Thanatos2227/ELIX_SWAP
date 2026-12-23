@@ -8,6 +8,7 @@ import { MAX_SWAP_AMOUNT_NUM } from './amountValidation';
 import { ConfigurationError, AggregateCrossChainQuoteError, ExecutionUnavailableError } from '@elis/contracts';
 import { parseTokenUnits, formatTokenUnits } from './tokenDecimals';
 import { defaultQuoteDiagnosticLogger } from './crosschain/quoteDiagnostics';
+import { WRAPPED_NATIVE_ADDRESSES } from './dex/dexMath';
 import { RouteArbitrator, RouteNormalizer } from './arbitration';
 export type PlanBuilderFn = (params: {
     normalizedRoute: any;
@@ -82,7 +83,6 @@ export class ElisRouter {
         const expiresAt = quoteTimestamp + freshnessSeconds * 1000;
         const deadline = quoteTimestamp + (request.deadlineSeconds || 1200) * 1000;
         const deadlineSeconds = Math.floor(deadline / 1000);
-        const sourceChainIdNum = sourceChain.chainId || 1;
         if (isCrossChain) {
             routes = await this.crossChainAggregator.findCrossChainRoutes({
                 request: {
@@ -164,6 +164,10 @@ export class ElisRouter {
             }
         }
         else {
+            if (sourceChain.executionEnvironment !== 'EVM' || !sourceChain.chainId || sourceChain.chainId <= 0) {
+                throw new ExecutionUnavailableError(`[ElisRouter] Direct DEX swaps are unavailable for non-EVM network "${sourceChain.canonicalName}" (${sourceChain.id})`);
+            }
+            const sourceChainIdNum = sourceChain.chainId;
             if (tradeType === 'EXACT_INPUT') {
                 if (request.amountInRaw) {
                     amountInBig = BigInt(request.amountInRaw);
@@ -208,6 +212,8 @@ export class ElisRouter {
                 tokenOut: effectiveTokenOut,
                 amountIn: amountInBig,
                 slippageToleranceBps: slippageBps,
+                tradeType,
+                amountOut: tradeType === 'EXACT_OUTPUT' ? amountOutBig : undefined,
                 recipient: targetRecipient || undefined,
                 mode: reqMode
             });
@@ -269,15 +275,26 @@ export class ElisRouter {
                     estimatedGasUnits: dexQuotes[0].gasEstimate + dexQuotes[1].gasEstimate
                 });
             }
-            const isConnectorPair = effectiveTokenIn.symbol !== 'WETH' && effectiveTokenOut.symbol !== 'WETH' && effectiveTokenIn.symbol !== 'ETH' && effectiveTokenOut.symbol !== 'ETH';
-            if (dexQuotes.length === 0 || isConnectorPair) {
+            const connectorAddress = WRAPPED_NATIVE_ADDRESSES[sourceChainIdNum] || '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+            const nativeSym = sourceChain.nativeCurrency?.symbol || 'ETH';
+            const connectorSymbol = nativeSym === 'ETH' ? 'WETH' : `W${nativeSym}`;
+            const isConnectorPair =
+                effectiveTokenIn.address.toLowerCase() !== connectorAddress.toLowerCase() &&
+                effectiveTokenOut.address.toLowerCase() !== connectorAddress.toLowerCase() &&
+                effectiveTokenIn.symbol !== 'WETH' &&
+                effectiveTokenOut.symbol !== 'WETH' &&
+                effectiveTokenIn.symbol !== connectorSymbol &&
+                effectiveTokenOut.symbol !== connectorSymbol &&
+                effectiveTokenIn.symbol !== nativeSym &&
+                effectiveTokenOut.symbol !== nativeSym;
+            if (tradeType !== 'EXACT_OUTPUT' && (dexQuotes.length === 0 || isConnectorPair)) {
                 const connectorToken: Token = {
-                    address: sourceChain.id === 'polygon' ? '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270' : '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
+                    address: connectorAddress,
                     chainId: sourceChain.id,
-                    name: 'Wrapped Ether',
-                    symbol: 'WETH',
-                    decimals: 18,
-                    priceUSD: 2450.0,
+                    name: `Wrapped ${sourceChain.nativeCurrency?.name || 'Ether'}`,
+                    symbol: connectorSymbol,
+                    decimals: sourceChain.nativeCurrency?.decimals || 18,
+                    priceUSD: nativeSym === 'ETH' ? 2450.0 : undefined,
                     verificationTier: 'VERIFIED_CANONICAL'
                 };
                 const hop1Quotes = await this.dexAggregator.getQuotes({
@@ -286,7 +303,8 @@ export class ElisRouter {
                     tokenOut: connectorToken,
                     amountIn: amountInBig,
                     slippageToleranceBps: Math.floor(slippageBps / 2),
-                    recipient: targetRecipient || undefined
+                    recipient: targetRecipient || undefined,
+                    mode: reqMode
                 });
                 if (hop1Quotes.length > 0) {
                     const hop1Quote = hop1Quotes[0];
@@ -296,10 +314,13 @@ export class ElisRouter {
                         tokenOut: effectiveTokenOut,
                         amountIn: hop1Quote.amountOut,
                         slippageToleranceBps: Math.floor(slippageBps / 2),
-                        recipient: targetRecipient || undefined
+                        recipient: targetRecipient || undefined,
+                        mode: reqMode
                     });
                     if (hop2Quotes.length > 0) {
-                        const hop2Quote = hop2Quotes[0];
+                        const sameProviderHop2 = hop2Quotes.find((q) => q.provider === hop1Quote.provider);
+                        const hop2Quote = sameProviderHop2 || hop2Quotes[0];
+                        const isSameProvider = hop1Quote.provider === hop2Quote.provider;
                         const multihopQuote: DEXQuote = {
                             provider: hop1Quote.provider,
                             providerName: `${hop1Quote.providerName} Multi-Hop`,
@@ -310,7 +331,7 @@ export class ElisRouter {
                             amountOut: hop2Quote.amountOut,
                             minimumAmountOut: hop2Quote.minimumAmountOut,
                             feeAmount: hop1Quote.feeAmount + hop2Quote.feeAmount,
-                            feeTierBps: hop1Quote.feeTierBps + hop2Quote.feeTierBps,
+                            feeTierBps: hop1Quote.feeTierBps,
                             priceImpactPercent: hop1Quote.priceImpactPercent + hop2Quote.priceImpactPercent,
                             executionTarget: hop1Quote.executionTarget,
                             approvalTarget: hop1Quote.approvalTarget,
@@ -318,6 +339,11 @@ export class ElisRouter {
                             gasCostUSD: hop1Quote.gasCostUSD + hop2Quote.gasCostUSD,
                             quoteTimestamp: Date.now(),
                             expiration: Date.now() + 15000,
+                            routePath: [effectiveTokenIn.address, connectorToken.address, effectiveTokenOut.address],
+                            routeHops: isSameProvider ? [
+                                { tokenIn: effectiveTokenIn.address, tokenOut: connectorToken.address, feeTierBps: hop1Quote.feeTierBps },
+                                { tokenIn: connectorToken.address, tokenOut: effectiveTokenOut.address, feeTierBps: hop2Quote.feeTierBps }
+                            ] : undefined,
                             liquiditySource: (hop1Quote.liquiditySource === 'LIVE_RPC' && hop2Quote.liquiditySource === 'LIVE_RPC') ? 'LIVE_RPC' : (hop1Quote.liquiditySource || 'SIMULATION')
                         };
                         routes.push({
@@ -389,13 +415,27 @@ export class ElisRouter {
                 bestRoute.unexecutableReason = err?.message || 'ARBITRATION_FAILED';
             }
             const bestDEXQuote = bestRoute.dexQuote!;
-            amountOutBig = bestDEXQuote.amountOut;
-            minimumReceivedRaw = bestDEXQuote.minimumAmountOut.toString();
-            amountOutNum = Number(formatTokenUnits(amountOutBig, tokenOutDecimals));
-            minimumReceivedNum = Number(formatTokenUnits(BigInt(minimumReceivedRaw), tokenOutDecimals));
-            if (tradeType === 'EXACT_OUTPUT') {
-                maximumInputRaw = this.scoringService.calculateMaximumInput(amountInBig.toString(), request.slippageTolerancePercent);
+            if (tradeType === 'EXACT_OUTPUT' && bestDEXQuote.tradeType === 'EXACT_OUTPUT') {
+                amountInBig = bestDEXQuote.amountIn;
+                amountInNum = Number(formatTokenUnits(amountInBig, tokenInDecimals));
+                amountOutBig = bestDEXQuote.amountOut;
+                minimumReceivedRaw = bestDEXQuote.minimumAmountOut.toString();
+                amountOutNum = Number(formatTokenUnits(amountOutBig, tokenOutDecimals));
+                minimumReceivedNum = Number(formatTokenUnits(BigInt(minimumReceivedRaw), tokenOutDecimals));
+                maximumInputRaw = bestDEXQuote.maximumAmountIn
+                    ? bestDEXQuote.maximumAmountIn.toString()
+                    : this.scoringService.calculateMaximumInput(amountInBig.toString(), request.slippageTolerancePercent);
                 maximumInputFormatted = Number(formatTokenUnits(BigInt(maximumInputRaw), tokenInDecimals)).toLocaleString(undefined, { maximumFractionDigits: 6 });
+            }
+            else {
+                amountOutBig = bestDEXQuote.amountOut;
+                minimumReceivedRaw = bestDEXQuote.minimumAmountOut.toString();
+                amountOutNum = Number(formatTokenUnits(amountOutBig, tokenOutDecimals));
+                minimumReceivedNum = Number(formatTokenUnits(BigInt(minimumReceivedRaw), tokenOutDecimals));
+                if (tradeType === 'EXACT_OUTPUT') {
+                    maximumInputRaw = this.scoringService.calculateMaximumInput(amountInBig.toString(), request.slippageTolerancePercent);
+                    maximumInputFormatted = Number(formatTokenUnits(BigInt(maximumInputRaw), tokenInDecimals)).toLocaleString(undefined, { maximumFractionDigits: 6 });
+                }
             }
         }
         const tradeValueUSD = amountInNum * priceInUSD;
@@ -542,7 +582,8 @@ export class ElisRouter {
                 amountInRaw: amountInBig.toString(),
                 amountOutExpectedRaw: amountOutBig.toString(),
                 slippageTolerancePercent: request.slippageTolerancePercent,
-                calldata: executableTransaction?.data || (isCrossChain ? bestRoute.crossChainQuote?.calldata : undefined)
+                calldata: executableTransaction?.data || (isCrossChain ? bestRoute.crossChainQuote?.calldata : undefined),
+                valueWei: executableTransaction?.value || (isCrossChain ? bestRoute.crossChainQuote?.value : undefined)
             });
         }
         let intent: CrossChainIntent | undefined;
@@ -573,12 +614,18 @@ export class ElisRouter {
             bestRoute,
             amountIn: amountInBig.toString(),
             amountInRaw: amountInBig.toString(),
-            amountInFormatted: amountInNum.toLocaleString(undefined, { maximumFractionDigits: 6 }),
+            amountInFormatted: amountInNum > 0 && amountInNum < 0.0001
+                ? formatTokenUnits(amountInBig, tokenInDecimals).replace(/\.?0+$/, '') || '0'
+                : amountInNum.toLocaleString(undefined, { maximumFractionDigits: Math.min(tokenInDecimals, 8) }),
             amountOut: amountOutBig.toString(),
             amountOutRaw: amountOutBig.toString(),
-            amountOutFormatted: amountOutNum < 0.0001 ? amountOutNum.toFixed(6) : amountOutNum.toLocaleString(undefined, { maximumFractionDigits: 6 }),
+            amountOutFormatted: amountOutNum > 0 && amountOutNum < 0.0001
+                ? (formatTokenUnits(amountOutBig, tokenOutDecimals).replace(/\.?0+$/, '') || '0')
+                : amountOutNum.toLocaleString(undefined, { maximumFractionDigits: Math.min(tokenOutDecimals, 6) }),
             minimumReceivedRaw,
-            minimumReceivedFormatted: minimumReceivedNum < 0.0001 ? minimumReceivedNum.toFixed(6) : minimumReceivedNum.toLocaleString(undefined, { maximumFractionDigits: 6 }),
+            minimumReceivedFormatted: minimumReceivedNum > 0 && minimumReceivedNum < 0.0001
+                ? (formatTokenUnits(BigInt(minimumReceivedRaw), tokenOutDecimals).replace(/\.?0+$/, '') || '0')
+                : minimumReceivedNum.toLocaleString(undefined, { maximumFractionDigits: Math.min(tokenOutDecimals, 6) }),
             maximumInputRaw,
             maximumInputFormatted,
             executionPrice,
