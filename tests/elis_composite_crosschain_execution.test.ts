@@ -411,7 +411,8 @@ test('Test 4: Source swap succeeds but actual output differs from quote -> Bridg
         },
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
         }
     };
     const actualAmountOut = 995000000n;
@@ -551,7 +552,8 @@ test('Test 5: Bridge deposit fails -> Destination wait/swap must NOT execute', a
         },
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
         }
     };
     const quoteResponse: any = {
@@ -726,7 +728,8 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
         }),
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
         }
     };
     const mockDestSigner = {
@@ -737,7 +740,8 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
             wait: async () => ({ status: 0, blockNumber: 200 })
         }),
         provider: {
-            call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00'
+            call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
+            getFeeData: async () => ({ maxFeePerGas: 1000000000n, maxPriorityFeePerGas: 100000000n, gasPrice: 1000000000n })
         }
     };
     const customTracker = new CrossChainTracker();
@@ -1089,7 +1093,8 @@ test('Test 12: Slippage bounds exceeded -> Execution halts safely before bridge'
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getBalance: async () => 10000000000000000000n
+            getBalance: async () => 10000000000000000000n,
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
         }
     };
     const quoteResponse: any = {
@@ -1403,7 +1408,8 @@ test('Test 20: Dynamic Bridge Quote Refresh updates bridge deposit requiredAmoun
         },
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
         }
     };
     const receipt = await coordinator.executeTrade({
@@ -1795,7 +1801,8 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000001908b100',
             getBalance: async () => 2000000000000000000000n,
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 50000000 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 50000000 }),
+            getFeeData: async () => ({ maxFeePerGas: 50000000000n, maxPriorityFeePerGas: 30000000000n, gasPrice: 50000000000n })
         }
     };
     const customTracker = new CrossChainTracker();
