@@ -80,7 +80,11 @@ export class AuthoritativeRpcProviderRegistry {
                     transport,
                     readCapability: rpc.readCapability,
                     preflightCapability: rpc.preflightCapability,
-                    broadcastCapability: rpc.broadcastCapability,
+                    // Public testnet/devnet RPC entries are strictly non-broadcastable even if legacy metadata flips.
+                    broadcastCapability:
+                        (net.environment === 'TESTNET' || net.environment === 'DEVNET') && rpc.endpointClass === 'PUBLIC'
+                            ? false
+                            : rpc.broadcastCapability,
                     websocketCapability: rpc.websocketCapability,
                     priority: rpc.priority,
                     timeoutMs: this.defaultTimeoutMs,
@@ -113,6 +117,9 @@ export class AuthoritativeRpcProviderRegistry {
         }
         const cloned = deepClone(profile);
         cloned.networkId = canonicalNetworkId;
+        if ((cloned.environment === 'TESTNET' || cloned.environment === 'DEVNET') && cloned.endpointClass === 'PUBLIC') {
+            cloned.broadcastCapability = false;
+        }
         this.providers.set(cloned.providerId, cloned);
         if (!this.networkToProviderIds.has(canonicalNetworkId)) {
             this.networkToProviderIds.set(canonicalNetworkId, new Set());
@@ -184,8 +191,12 @@ export class AuthoritativeRpcProviderRegistry {
                 return p.readCapability;
             if (operation === 'PREFLIGHT')
                 return p.preflightCapability;
-            if (operation === 'BROADCAST')
+            if (operation === 'BROADCAST') {
+                if ((p.environment === 'TESTNET' || p.environment === 'DEVNET') && p.endpointClass === 'PUBLIC') {
+                    return false;
+                }
                 return p.broadcastCapability;
+            }
             return false;
         });
         if (capable.length === 0)

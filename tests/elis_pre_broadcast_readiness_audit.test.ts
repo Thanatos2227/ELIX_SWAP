@@ -142,7 +142,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     assert.throws(() => {
@@ -155,7 +156,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
         destinationToken: dummyDestToken,
         sourceSpokePool: dummySpokePool,
         inputAmountRaw: '10000000',
-        calldata: dummyCalldata
+        calldata: dummyCalldata,
+        currentChainTimestamp: Math.floor(now / 1000)
       });
     }, (err: any) => err instanceof BroadcastAuthorizationError && err.code === 'QUOTE_EXPIRED');
   });
@@ -186,7 +188,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     assert.throws(() => {
@@ -229,7 +232,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     const tamperedCalldata = dummyCalldata + 'ffff';
@@ -244,7 +248,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
         destinationToken: dummyDestToken,
         sourceSpokePool: dummySpokePool,
         inputAmountRaw: '10000000',
-        calldata: tamperedCalldata
+        calldata: tamperedCalldata,
+        currentChainTimestamp: Math.floor(now / 1000)
       });
     }, (err: any) => err instanceof BroadcastAuthorizationError && err.code === 'CALLDATA_HASH_MISMATCH');
   });
@@ -273,7 +278,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     assert.throws(() => {
@@ -286,7 +292,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
         destinationToken: dummyDestToken,
         sourceSpokePool: dummySpokePool,
         inputAmountRaw: '10000000',
-        calldata: dummyCalldata
+        calldata: dummyCalldata,
+        currentChainTimestamp: Math.floor(now / 1000)
       });
     }, (err: any) => err instanceof BroadcastAuthorizationError && err.code === 'SOURCE_CHAIN_MISMATCH');
   });
@@ -315,7 +322,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     const maliciousRecipient = '0x2222222222222222222222222222222222222222';
@@ -330,7 +338,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
         destinationToken: dummyDestToken,
         sourceSpokePool: dummySpokePool,
         inputAmountRaw: '10000000',
-        calldata: dummyCalldata
+        calldata: dummyCalldata,
+        currentChainTimestamp: Math.floor(now / 1000)
       });
     }, (err: any) => err instanceof BroadcastAuthorizationError && err.code === 'RECIPIENT_MISMATCH');
   });
@@ -380,7 +389,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     let mockBroadcastExecuted = false;
@@ -393,7 +403,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       destinationToken: dummyDestToken,
       sourceSpokePool: dummySpokePool,
       inputAmountRaw: '10000000',
-      calldata: dummyCalldata
+      calldata: dummyCalldata,
+      currentChainTimestamp: Math.floor(now / 1000)
     }, async () => {
       mockBroadcastExecuted = true;
       return { txHash: '0xmock_tx_success' };
@@ -429,7 +440,8 @@ describe('ELIS — Broadcast Authorization Gate & Safety Boundary Test Suite', (
       gasReadiness: 'READY',
       balanceReadiness: 'SUFFICIENT',
       allowanceReadiness: 'SUFFICIENT',
-      authorizedBy: 'OPERATOR_TEST'
+      authorizedBy: 'OPERATOR_TEST',
+      simulationTimestamp: now
     });
 
     const serialized = JSON.stringify(auth);
@@ -515,22 +527,22 @@ describe('ELIS — Quote Timestamp Freshness Validation Test Matrix (Cases A - I
     assert.equal(res.diffSec, 30);
   });
 
-  // Case D: Quote timestamp 1800 seconds old (boundary)
-  it('Case D: Quote timestamp exactly 1800s old is VALID (protocol boundary)', () => {
-    const quoteTimestamp = chainTimestamp - 1800;
+  // Case D: Quote timestamp 60 seconds old (approved Q5 max boundary)
+  it('Case D: Quote timestamp exactly 60s old is VALID (approved Q5 boundary)', () => {
+    const quoteTimestamp = chainTimestamp - 60;
     const res = validateQuoteTimestamp(quoteTimestamp, chainTimestamp);
     assert.equal(res.status, 'VALID');
     assert.equal(res.valid, true);
-    assert.equal(res.diffSec, 1800);
+    assert.equal(res.diffSec, 60);
   });
 
-  // Case E: Quote timestamp 1801 seconds old (stale)
-  it('Case E: Quote timestamp 1801s old exceeds maxAge and is STALE / BLOCKED', () => {
-    const quoteTimestamp = chainTimestamp - 1801;
+  // Case E: Quote timestamp 61 seconds old (stale)
+  it('Case E: Quote timestamp 61s old exceeds maxAge (60s) and is STALE / BLOCKED', () => {
+    const quoteTimestamp = chainTimestamp - 61;
     const res = validateQuoteTimestamp(quoteTimestamp, chainTimestamp);
     assert.equal(res.status, 'STALE');
     assert.equal(res.valid, false);
-    assert.equal(res.diffSec, 1801);
+    assert.equal(res.diffSec, 61);
     assert.match(res.reason, /stale/i);
   });
 

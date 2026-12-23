@@ -33,6 +33,15 @@ const IGNORED_DIRS = new Set([
   'coverage'
 ]);
 
+// Foundry-generated build/cache/broadcast directories matching .gitignore.
+// Excluded strictly by repo-relative path so identically named directories inside
+// authoritative source trees (e.g. packages/*/src/cache) remain audited.
+const IGNORED_RELATIVE_DIRS = new Set([
+  'contracts/evm/cache',
+  'contracts/evm/out',
+  'contracts/evm/broadcast'
+]);
+
 const IGNORED_FILES = new Set([
   '.env.local' // Local confidential credentials per explicit safety rule
 ]);
@@ -134,7 +143,7 @@ export function runZeroResidueAudit(
 
       // Check directory name
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) {
+        if (IGNORED_DIRS.has(entry.name) || IGNORED_RELATIVE_DIRS.has(relPath)) {
           continue;
         }
         scannedDirectories++;

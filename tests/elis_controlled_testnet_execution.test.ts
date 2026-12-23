@@ -3,11 +3,31 @@ process.env.ACROSS_INTEGRATOR_ID = process.env.ACROSS_INTEGRATOR_ID || '0x0001';
 
 import { test, describe } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { Interface } from 'ethers';
+import { Interface, Wallet, keccak256, getAddress, toUtf8Bytes } from 'ethers';
 import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI } from '@elis/contracts';
+import {
+    getAcrossSpokePool,
+    ACROSS_SPOKE_POOL_ABI,
+    ACROSS_SPOKE_POOLS,
+    PERMIT2_CANONICAL_ADDRESS,
+    REQUIRED_ELIS_MANIFEST_CONTRACTS,
+    createEmptyTestnetManifest,
+    verifyBootstrapHandoffOnChainEvidence,
+    type CompanionSecurityContractRecord,
+    type TestnetDeploymentManifest
+} from '@elis/contracts';
 import { AcrossProvider } from '@elis/routing';
-import { ExecutionPlanBuilder, SQLiteCrossChainStateRepository, CrossChainRecoveryEngine } from '@elis/execution';
+import {
+    ExecutionPlanBuilder,
+    SQLiteCrossChainStateRepository,
+    CrossChainRecoveryEngine,
+    KmsSignerProvider,
+    Q5_APPROVED_MAX_FRESHNESS_MS,
+    Q5_APPROVED_MAX_NATIVE_PRINCIPAL_WEI,
+    Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI,
+    makeTokenCapPolicyKey,
+    type SignerPolicy
+} from '@elis/execution';
 import { QuoteRequest, PersistentIntent } from '@elis/types';
 import { runControlledTestnetExecution } from '../scripts/execute-controlled-testnet';
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
@@ -445,9 +465,9 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
             }
         });
         test('Test B: Signer with Insufficient ETH fails pre-broadcast validation', () => {
-            const signerEthWei = 1000000000000000n;
-            const requiredEthWei = 5000000000000000n;
-            assert.ok(signerEthWei < requiredEthWei, 'Insufficient ETH must trigger block');
+            const signerEthWei = 100000000000000000n; // 0.10 ETH < 0.22 ETH Q5 floor
+            const requiredEthWei = 220000000000000000n; // 0.22 ETH approved Q5 floor
+            assert.ok(signerEthWei < requiredEthWei, 'Insufficient ETH (< 0.22 ETH) must trigger block');
         });
         test('Test C: Signer with Insufficient USDC fails pre-broadcast validation', () => {
             const signerUsdcRaw = 50000n;
@@ -617,6 +637,389 @@ describe('ELIS SWAP — Phase 0 / Task 7: Controlled Testnet Direct Cross-Chain 
             assert.ok(settlement);
             assert.equal(settlement.verified, true);
             assert.equal(settlement.destinationTxHash, destTxHash);
+        });
+    });
+
+    describe('Task 164M L-164L-2 & L-164L-1: End-to-End Controlled Direct Runner KMS Boundary & Timestamp Suite', () => {
+        const DIRECT_ISOLATED_ENV: Record<string, string> = {
+            E2E_TESTNET: '1',
+            ELIS_RPC_SEPOLIA_PRIMARY: 'https://sepolia-read-a.provider-alpha.invalid/v1',
+            ELIS_RPC_SEPOLIA_PRIMARY_OPERATOR: 'vendor-alpha',
+            ELIS_RPC_SEPOLIA_SECONDARY: 'https://sepolia-read-b.provider-beta.invalid/v1',
+            ELIS_RPC_SEPOLIA_SECONDARY_OPERATOR: 'vendor-beta',
+            ELIS_RPC_SEPOLIA_BROADCAST: 'https://sepolia-broadcast.provider-gamma.invalid/v1',
+            ELIS_RPC_SEPOLIA_BROADCAST_OPERATOR: 'vendor-gamma',
+            ELIS_RPC_ARBITRUM_SEPOLIA_PRIMARY: 'https://arb-sep-read-a.provider-alpha.invalid/v1',
+            ELIS_RPC_ARBITRUM_SEPOLIA_PRIMARY_OPERATOR: 'vendor-alpha',
+            ELIS_RPC_ARBITRUM_SEPOLIA_SECONDARY: 'https://arb-sep-read-b.provider-beta.invalid/v1',
+            ELIS_RPC_ARBITRUM_SEPOLIA_SECONDARY_OPERATOR: 'vendor-beta',
+            ELIS_RPC_ARBITRUM_SEPOLIA_BROADCAST: 'https://arb-sep-broadcast.provider-gamma.invalid/v1',
+            ELIS_RPC_ARBITRUM_SEPOLIA_BROADCAST_OPERATOR: 'vendor-gamma'
+        };
+        const DIRECT_APPROVED_OPERATORS = ['vendor-alpha', 'vendor-beta', 'vendor-gamma'];
+        const DIRECT_OPERATOR_IDS = {
+            sourcePrimary: 'vendor-alpha',
+            sourceSecondary: 'vendor-beta',
+            sourceBroadcast: 'vendor-gamma',
+            destPrimary: 'vendor-alpha',
+            destSecondary: 'vendor-beta',
+            destBroadcast: 'vendor-gamma'
+        };
+        const DIRECT_HMAC_SECRET = 'task164m-direct-runner-hmac-secret-001';
+        const SRC_USDC = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238';
+        const SRC_SPOKE = ACROSS_SPOKE_POOLS[11155111];
+        const DST_SPOKE = ACROSS_SPOKE_POOLS[421614];
+
+        async function buildDirectFixtures(deployerAddr: string) {
+            const makeManifestBundle = (networkId: 'sepolia' | 'arbitrum_sepolia', chainId: number, seedOffset: number) => {
+                const manifest: TestnetDeploymentManifest = createEmptyTestnetManifest({
+                    networkId,
+                    chainId,
+                    requiredDependencies: chainId === 11155111
+                        ? {
+                            weth: { dependencyName: 'WETH (Sepolia)', address: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14', requiredForExecution: true, sourceConfigRef: 'chains.data.ts', bytecodeVerified: true },
+                            usdc: { dependencyName: 'USDC (Sepolia)', address: SRC_USDC, requiredForExecution: true, sourceConfigRef: 'chains.data.ts', bytecodeVerified: true },
+                            acrossV3SpokePool: { dependencyName: 'AcrossSpokePool', address: SRC_SPOKE, requiredForExecution: true, sourceConfigRef: 'across.ts', bytecodeVerified: true },
+                            permit2: { dependencyName: 'Permit2', address: PERMIT2_CANONICAL_ADDRESS, requiredForExecution: true, sourceConfigRef: 'permit2.ts', bytecodeVerified: true }
+                        }
+                        : {
+                            acrossSpokePool: { dependencyName: 'AcrossSpokePool', address: DST_SPOKE, requiredForExecution: true, sourceConfigRef: 'across.ts', bytecodeVerified: true }
+                        }
+                });
+                const runtimeHash = keccak256('0x608060405234801561001057600080fd5b50');
+                const govAddr = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+                manifest.sourceCommit = 'a19e6716578348ea4687453893a33fb6153e2110';
+                manifest.deploymentTimestamp = '2026-12-09T00:00:00.000Z';
+                manifest.verificationStatus = 'VERIFIED';
+                manifest.evidenceReferences = [`https://sepolia.etherscan.io/tx/0x${seedOffset.toString(16).padStart(2, '0').repeat(32)}`];
+                manifest.ownershipGovernance = {
+                    expectedGovernanceAddress: govAddr,
+                    observedGovernanceOwner: govAddr,
+                    pendingGovernanceAddress: null,
+                    emergencyPauseGuardian: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+                    ownershipVerified: true,
+                    ownershipEvidenceRef: `eth_call:owner()==${govAddr}`
+                };
+                const contractsEvidence: Record<string, any> = {};
+                REQUIRED_ELIS_MANIFEST_CONTRACTS.forEach((spec, idx) => {
+                    const addr = getAddress('0x' + keccak256(toUtf8Bytes(`direct-runner-${chainId}-${seedOffset}-${spec.key}-${idx}`)).slice(2, 42));
+                    const txHash = keccak256(toUtf8Bytes(`direct-runner-tx-${chainId}-${seedOffset}-${spec.key}-${idx}`));
+                    manifest.contracts[spec.key] = {
+                        contractName: spec.contractName,
+                        address: addr,
+                        deploymentTxHash: txHash,
+                        deploymentBlockNumber: 7000000 + idx,
+                        runtimeBytecodeHash: runtimeHash,
+                        verificationStatus: 'VERIFIED',
+                        evidenceReferences: [`https://sepolia.etherscan.io/address/${addr}#code`]
+                    };
+                    contractsEvidence[spec.key] = {
+                        address: addr,
+                        bytecodePresent: true,
+                        runtimeHashMatched: true,
+                        receiptConfirmed: true,
+                        contractAddressMatched: true,
+                        governanceOwnerMatched: new Set(['treasury', 'feeController', 'v1Factory', 'v2Factory', 'v3Factory', 'unifiedRouter', 'crossChainRouter']).has(spec.key) ? true : null
+                    };
+                });
+                const compAddr = getAddress('0x' + keccak256(toUtf8Bytes(`direct-cb-${chainId}-${seedOffset}`)).slice(2, 42));
+                const compTx = keccak256(toUtf8Bytes(`direct-cb-tx-${chainId}-${seedOffset}`));
+                const companion: CompanionSecurityContractRecord = {
+                    contractName: 'ElisCircuitBreaker',
+                    chainId,
+                    address: compAddr,
+                    deploymentTxHash: compTx,
+                    deploymentBlockNumber: 7000050,
+                    runtimeBytecodeHash: runtimeHash,
+                    expectedGovernanceAddress: govAddr,
+                    expectedEmergencyGuardian: manifest.ownershipGovernance.emergencyPauseGuardian,
+                    verificationStatus: 'VERIFIED',
+                    evidenceReferences: [`https://sepolia.etherscan.io/tx/${compTx}`]
+                };
+                const dependencyChecks: Record<string, any> = {};
+                for (const [k, d] of Object.entries(manifest.requiredDependencies)) {
+                    dependencyChecks[k] = { address: d.address!, bytecodePresent: true };
+                }
+                const nowIso = new Date().toISOString();
+                return {
+                    manifest,
+                    onChainEvidence: {
+                        provenance: 'ON_CHAIN_RPC_VERIFIED' as const,
+                        verificationLevel: 'INDEPENDENTLY_VERIFIED' as const,
+                        verified: true,
+                        chainIdVerified: true,
+                        observedChainId: chainId,
+                        governanceVerified: true,
+                        checkedAtIso: nowIso,
+                        contractChecks: contractsEvidence,
+                        dependencyChecks,
+                        failures: []
+                    },
+                    companion,
+                    companionOnChainEvidence: {
+                        provenance: 'ON_CHAIN_RPC_VERIFIED' as const,
+                        verified: true,
+                        chainIdVerified: true,
+                        bytecodePresent: true,
+                        runtimeHashMatched: true,
+                        receiptConfirmed: true,
+                        contractAddressMatched: true,
+                        governanceOwnerMatched: true,
+                        emergencyGuardianMatched: true,
+                        address: compAddr,
+                        observedChainId: chainId,
+                        checkedAtIso: nowIso,
+                        failures: []
+                    }
+                };
+            };
+
+            const srcBundle = makeManifestBundle('sepolia', 11155111, 0x11);
+            const dstBundle = makeManifestBundle('arbitrum_sepolia', 421614, 0x22);
+            const govAddr = srcBundle.manifest.ownershipGovernance.expectedGovernanceAddress!;
+            const bootstrapHandoff = {
+                bootstrapDeployer: deployerAddr,
+                handoffTargetGovernance: govAddr,
+                handoffStatus: 'VERIFIED' as const,
+                handoffTxHash: `0x${'cc'.repeat(32)}`,
+                handoffReceiptVerified: true
+            };
+            const govTopic = keccak256(toUtf8Bytes('GovernanceTransferred(address,address)'));
+            const pad = (a: string) => `0x${a.slice(2).toLowerCase().padStart(64, '0')}`;
+            const onChainHandoffEvidence = await verifyBootstrapHandoffOnChainEvidence(
+                {
+                    bootstrapHandoff,
+                    expectedChainId: 11155111,
+                    expectedGovernanceMultisig: govAddr,
+                    targetContractAddresses: [
+                        srcBundle.manifest.contracts.treasury.address!,
+                        srcBundle.manifest.contracts.feeController.address!
+                    ]
+                },
+                {
+                    getChainId: async () => 11155111,
+                    getCode: async () => '0x6080',
+                    getTransactionReceipt: async () => ({
+                        transactionHash: `0x${'cc'.repeat(32)}`,
+                        blockNumber: 7000100,
+                        status: 1,
+                        chainId: 11155111,
+                        logs: [
+                            { address: srcBundle.manifest.contracts.treasury.address!, topics: [govTopic, pad(deployerAddr), pad(govAddr)] },
+                            { address: srcBundle.manifest.contracts.feeController.address!, topics: [govTopic, pad(deployerAddr), pad(govAddr)] }
+                        ]
+                    }),
+                    getGovernanceOwner: async () => govAddr
+                }
+            );
+            return { srcBundle, dstBundle, bootstrapHandoff, onChainHandoffEvidence };
+        }
+
+        function createDirectKmsHarness(policyOverrides: Partial<SignerPolicy> = {}) {
+            const ephemeral = Wallet.createRandom();
+            const signedDigests: string[] = [];
+            const kmsSigner = new KmsSignerProvider({
+                environment: 'TESTNET',
+                keyId: 'task164m-direct-kms-key',
+                providerType: 'TURNKEY_KMS',
+                policy: {
+                    allowedChainIds: [11155111],
+                    destinationAllowlist: [SRC_SPOKE, SRC_USDC],
+                    maxTransactionValueWei: Q5_APPROVED_MAX_NATIVE_PRINCIPAL_WEI,
+                    maxGasLimit: 500_000n,
+                    maxFeePerGasWei: 50_000_000_000n,
+                    maxPriorityFeePerGasWei: 5_000_000_000n,
+                    requireOperatorConfirmation: true,
+                    requireSingleUseConfirmationToken: true,
+                    confirmationTokenHmacSecret: DIRECT_HMAC_SECRET,
+                    allowUnboundedApprovals: false,
+                    requireExplicitTxParameters: true,
+                    enforceApprovedQ5ReserveBounds: true,
+                    maxSlippageBps: 500,
+                    tokenCapPolicies: {
+                        [makeTokenCapPolicyKey(11155111, SRC_USDC)]: {
+                            chainId: 11155111,
+                            tokenAddress: SRC_USDC.toLowerCase(),
+                            decimals: 6,
+                            maxTransferAmountRaw: 10_000_000n,
+                            maxApprovalAmountRaw: 10_000_000n
+                        }
+                    },
+                    ...policyOverrides
+                },
+                addressResolver: async () => ephemeral.address,
+                signatureDelegate: async (digest: Uint8Array) => {
+                    signedDigests.push(Buffer.from(digest).toString('hex'));
+                    const sig = ephemeral.signingKey.sign(digest);
+                    return { r: sig.r, s: sig.s, v: sig.v };
+                }
+            });
+            return { ephemeral, kmsSigner, signedDigests };
+        }
+
+        test('32. Fails closed on invalid/zero/negative/NaN/Infinity/stale/misordered timestamps with zero delegate or broadcast calls', async () => {
+            const { ephemeral, kmsSigner, signedDigests } = createDirectKmsHarness();
+            const fixtures = await buildDirectFixtures(ephemeral.address);
+            let broadcastCalls = 0;
+
+            const badTimestamps: Array<{ label: string; quoteTimestampMs?: number; simulationTimestampMs?: number }> = [
+                { label: 'zero quoteTimestampMs', quoteTimestampMs: 0 },
+                { label: 'negative quoteTimestampMs', quoteTimestampMs: -10 },
+                { label: 'NaN quoteTimestampMs', quoteTimestampMs: Number.NaN },
+                { label: 'Infinity simulationTimestampMs', simulationTimestampMs: Number.POSITIVE_INFINITY },
+                { label: 'zero simulationTimestampMs', quoteTimestampMs: Date.now(), simulationTimestampMs: 0 },
+                { label: 'stale quoteTimestampMs (>60s)', quoteTimestampMs: Date.now() - Q5_APPROVED_MAX_FRESHNESS_MS - 5000 },
+                { label: 'misordered sim < quote', quoteTimestampMs: Date.now() - 1000, simulationTimestampMs: Date.now() - 5000 }
+            ];
+
+            for (const tc of badTimestamps) {
+                await assert.rejects(
+                    () =>
+                        runControlledTestnetExecution({
+                            env: DIRECT_ISOLATED_ENV,
+                            signerMode: 'KMS',
+                            kmsSigner,
+                            approvedOperators: DIRECT_APPROVED_OPERATORS,
+                            operatorIds: DIRECT_OPERATOR_IDS,
+                            sourceManifest: fixtures.srcBundle.manifest,
+                            destManifest: fixtures.dstBundle.manifest,
+                            sourceOnChainEvidence: fixtures.srcBundle.onChainEvidence,
+                            destOnChainEvidence: fixtures.dstBundle.onChainEvidence,
+                            sourceCompanionCircuitBreaker: fixtures.srcBundle.companion,
+                            sourceCompanionOnChainEvidence: fixtures.srcBundle.companionOnChainEvidence,
+                            destCompanionCircuitBreaker: fixtures.dstBundle.companion,
+                            destCompanionOnChainEvidence: fixtures.dstBundle.companionOnChainEvidence,
+                            bootstrapHandoff: fixtures.bootstrapHandoff,
+                            onChainHandoffEvidence: fixtures.onChainHandoffEvidence,
+                            quoteTimestampMs: tc.quoteTimestampMs,
+                            simulationTimestampMs: tc.simulationTimestampMs,
+                            providerFactory: () => ({
+                                async getBlockNumber() { return 12000000; },
+                                async getBalance() { return Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI; },
+                                async getCode() { return '0x6080'; },
+                                async call() { return '0x'; },
+                                async estimateGas() { return 180000n; },
+                                async getTransactionReceipt() { return null; },
+                                async broadcastTransaction() { broadcastCalls += 1; throw new Error('must not broadcast'); }
+                            })
+                        }),
+                    /positive finite epoch millisecond|expired|stale|future|precedes/i,
+                    `Expected fail-closed timestamp error for ${tc.label}`
+                );
+            }
+            assert.equal(signedDigests.length, 0);
+            assert.equal(broadcastCalls, 0);
+        });
+
+        test('33. Fails closed on KMS emergency revocation, unexecutable quotes, and unverified Sepolia Permit2 gate with zero delegate/broadcast/retry calls', async () => {
+            const { ephemeral, kmsSigner, signedDigests } = createDirectKmsHarness();
+            const fixtures = await buildDirectFixtures(ephemeral.address);
+            let broadcastCalls = 0;
+
+            const makeReadMock = () => ({
+                async getNetwork() { return { chainId: 11155111n }; },
+                async getBlockNumber() { return 12000000; },
+                async getBalance() { return Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI + 10_000_000_000_000_000n; },
+                async getCode() { return '0x6080604052'; },
+                async getTransactionCount() { return 0; },
+                async getFeeData() { return { maxFeePerGas: 2_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n }; },
+                async estimateGas() { return 180_000n; },
+                async call() { return '0x'; },
+                async getTransactionReceipt() { return null; },
+                async broadcastTransaction() { broadcastCalls += 1; throw new Error('must not broadcast'); }
+            });
+
+            // Case A: LOCAL environment KMS signer is rejected by validateKmsSignerIdentity for TESTNET scope before signing/broadcast
+            const localScopeKms = new KmsSignerProvider({
+                environment: 'LOCAL',
+                keyId: 'task164m-local-only-key',
+                providerType: 'TURNKEY_KMS',
+                policy: kmsSigner.getSignerPolicy(),
+                addressResolver: async () => ephemeral.address,
+                signatureDelegate: async () => {
+                    throw new Error('must not sign with LOCAL key on TESTNET');
+                }
+            });
+            const localScopeRes = await runControlledTestnetExecution({
+                env: DIRECT_ISOLATED_ENV,
+                signerMode: 'KMS',
+                kmsSigner: localScopeKms,
+                approvedOperators: DIRECT_APPROVED_OPERATORS,
+                operatorIds: DIRECT_OPERATOR_IDS,
+                providerFactory: () => makeReadMock(),
+                quoteProvider: {
+                    async getQuote() {
+                        return { isExecutable: true, destinationAmountRaw: '99200', minDestinationAmountRaw: '95000', relayerFee: '800' } as any;
+                    },
+                    async buildExecution() { throw new Error('unused'); },
+                    async getStatus() { throw new Error('unused'); }
+                }
+            });
+            assert.equal(localScopeRes.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+            assert.match(localScopeRes.blockReason || '', /KMS_ENVIRONMENT_SCOPE_MISMATCH|LOCAL KMS signer/i);
+            assert.equal(broadcastCalls, 0);
+
+            // Case B: Unexecutable / missing quote blocks before signer policy or broadcast
+            const unquotedRes = await runControlledTestnetExecution({
+                env: DIRECT_ISOLATED_ENV,
+                signerMode: 'KMS',
+                kmsSigner,
+                approvedOperators: DIRECT_APPROVED_OPERATORS,
+                operatorIds: DIRECT_OPERATOR_IDS,
+                sourceManifest: fixtures.srcBundle.manifest,
+                destManifest: fixtures.dstBundle.manifest,
+                sourceOnChainEvidence: fixtures.srcBundle.onChainEvidence,
+                destOnChainEvidence: fixtures.dstBundle.onChainEvidence,
+                sourceCompanionCircuitBreaker: fixtures.srcBundle.companion,
+                sourceCompanionOnChainEvidence: fixtures.srcBundle.companionOnChainEvidence,
+                destCompanionCircuitBreaker: fixtures.dstBundle.companion,
+                destCompanionOnChainEvidence: fixtures.dstBundle.companionOnChainEvidence,
+                bootstrapHandoff: fixtures.bootstrapHandoff,
+                onChainHandoffEvidence: fixtures.onChainHandoffEvidence,
+                providerFactory: () => makeReadMock(),
+                quoteProvider: {
+                    async getQuote() {
+                        return { isExecutable: false, unexecutableReason: 'MISSING_LIQUIDITY' } as any;
+                    },
+                    async buildExecution() { throw new Error('unused'); },
+                    async getStatus() { throw new Error('unused'); }
+                }
+            });
+            assert.equal(unquotedRes.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+            assert.match(unquotedRes.blockReason || '', /MISSING_LIQUIDITY|QUOTE_UNAVAILABLE/i);
+            assert.equal(signedDigests.length, 0);
+            assert.equal(broadcastCalls, 0);
+
+            // Case C: Full Sepolia manifest + bound evidence still fails closed on UNSUPPORTED_PERMIT2_CHAIN (no permissive direct bypass)
+            const permit2BlockedRes = await runControlledTestnetExecution({
+                env: DIRECT_ISOLATED_ENV,
+                signerMode: 'KMS',
+                kmsSigner,
+                approvedOperators: DIRECT_APPROVED_OPERATORS,
+                operatorIds: DIRECT_OPERATOR_IDS,
+                sourceManifest: fixtures.srcBundle.manifest,
+                destManifest: fixtures.dstBundle.manifest,
+                sourceOnChainEvidence: fixtures.srcBundle.onChainEvidence,
+                destOnChainEvidence: fixtures.dstBundle.onChainEvidence,
+                sourceCompanionCircuitBreaker: fixtures.srcBundle.companion,
+                sourceCompanionOnChainEvidence: fixtures.srcBundle.companionOnChainEvidence,
+                destCompanionCircuitBreaker: fixtures.dstBundle.companion,
+                destCompanionOnChainEvidence: fixtures.dstBundle.companionOnChainEvidence,
+                bootstrapHandoff: fixtures.bootstrapHandoff,
+                onChainHandoffEvidence: fixtures.onChainHandoffEvidence,
+                providerFactory: () => makeReadMock(),
+                quoteProvider: {
+                    async getQuote() {
+                        return { isExecutable: true, destinationAmountRaw: '99200', minDestinationAmountRaw: '95000', relayerFee: '800' } as any;
+                    },
+                    async buildExecution() { throw new Error('unused'); },
+                    async getStatus() { throw new Error('unused'); }
+                }
+            });
+            assert.equal(permit2BlockedRes.status, 'BLOCKED_PRE_BROADCAST_VALIDATION');
+            assert.match(permit2BlockedRes.blockReason || '', /UNSUPPORTED_PERMIT2_CHAIN/);
+            assert.equal(signedDigests.length, 0);
+            assert.equal(broadcastCalls, 0);
         });
     });
 });

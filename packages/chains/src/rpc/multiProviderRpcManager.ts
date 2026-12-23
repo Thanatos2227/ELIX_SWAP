@@ -66,7 +66,10 @@ export class MultiProviderRpcManager {
                     priority: rpc.priority ?? idx + 1,
                     weight: rpc.weight ?? 1,
                     supportsSimulation: rpc.supportsSimulation ?? true,
-                    isPrivate: rpc.isPrivate ?? false
+                    isPrivate: rpc.isPrivate ?? false,
+                    role: 'READ_ONLY',
+                    allowBroadcast: false,
+                    isReadOnlyFallback: true
                 });
             });
         }
@@ -83,6 +86,10 @@ export class MultiProviderRpcManager {
             url: config.url,
             priority: config.priority,
             weight: config.weight ?? 1,
+            role: config.role,
+            allowBroadcast: config.allowBroadcast,
+            isReadOnlyFallback: config.isReadOnlyFallback ?? false,
+            operatorId: config.operatorId,
             status: 'HEALTHY',
             circuitState: 'CLOSED',
             consecutiveFailures: 0,
@@ -256,13 +263,23 @@ export class MultiProviderRpcManager {
     }
     public selectEligibleEndpoints(chainId: string | number, options?: {
         requireBlockSync?: boolean;
+        forBroadcast?: boolean;
     }): ProviderEndpointHealth[] {
         const endpoints = this.getEndpoints(chainId);
         if (endpoints.length === 0)
             return [];
+        const curatedTestnetChainIds = new Set<number>([11155111, 421614, 84532, 11155420, 80002]);
         const now = Date.now();
         const eligible: ProviderEndpointHealth[] = [];
         for (const ep of endpoints) {
+            if (options?.forBroadcast) {
+                if (ep.isReadOnlyFallback || ep.allowBroadcast === false || ep.role === 'READ_ONLY' || ep.role === 'PREFLIGHT') {
+                    continue;
+                }
+                if (curatedTestnetChainIds.has(ep.numericChainId) && ep.role !== 'BROADCAST' && ep.allowBroadcast !== true) {
+                    continue;
+                }
+            }
             if (ep.circuitState === 'OPEN') {
                 const resetAt = this.circuitResetTimers.get(ep.id) || 0;
                 if (now >= resetAt) {

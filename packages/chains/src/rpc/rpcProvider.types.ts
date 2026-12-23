@@ -27,22 +27,56 @@ export function validateRpcEndpointUrl(url: string, transport: RpcTransportType)
         return { valid: false, reason: `Malformed URL: ${err?.message || 'Invalid format'}` };
     }
 }
+export const SENSITIVE_RPC_QUERY_PARAM_NAMES: ReadonlySet<string> = new Set([
+    'password',
+    'pass',
+    'pwd',
+    'token',
+    'auth_token',
+    'authtoken',
+    'access_token',
+    'accesstoken',
+    'bearer',
+    'api_key',
+    'apikey',
+    'api-key',
+    'key',
+    'secret',
+    'secret_key',
+    'secretkey',
+    'auth',
+    'authorization',
+    'private_key',
+    'privatekey',
+    'session',
+    'sig',
+    'signature'
+]);
+const MALFORMED_URL_CRED_REGEX = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@/\s]+):([^@/\s]+)@/gi;
+const MALFORMED_QUERY_SECRET_REGEX = /([?&](?:password|pass|pwd|token|auth_token|authtoken|access_token|accesstoken|bearer|api_key|apikey|api-key|key|secret|secret_key|secretkey|auth|authorization|private_key|privatekey|session|sig|signature)=)([^&#\s]*)/gi;
+export function isSensitiveRpcQueryParam(paramName: string): boolean {
+    return SENSITIVE_RPC_QUERY_PARAM_NAMES.has(paramName.trim().toLowerCase());
+}
 export function sanitizeRpcUrl(url: string): string {
+    if (!url || typeof url !== 'string') {
+        return '';
+    }
     try {
-        const parsed = new URL(url);
+        const parsed = new URL(url.trim());
         if (parsed.username || parsed.password) {
             parsed.username = '***';
             parsed.password = '***';
         }
-        const sensitiveKeys = ['key', 'apikey', 'api_key', 'secret', 'token', 'auth'];
         for (const key of parsed.searchParams.keys()) {
-            if (sensitiveKeys.includes(key.toLowerCase())) {
+            if (isSensitiveRpcQueryParam(key)) {
                 parsed.searchParams.set(key, '***');
             }
         }
         return parsed.toString();
     }
     catch {
-        return url;
+        return url
+            .replace(MALFORMED_URL_CRED_REGEX, '$1***:***@')
+            .replace(MALFORMED_QUERY_SECRET_REGEX, '$1***');
     }
 }

@@ -16,10 +16,12 @@ import { defaultCrossChainTracker, CrossChainTracker, ActiveCrossChainOrder } fr
 import { defaultDestinationExecutionEngine, DestinationExecutionEngine } from './crosschain/destinationExecutionEngine';
 import { ExecutionPlanBuilder, ExecutionPlanValidator, sealPlan, assertPlanIntegrity } from './executionPlanBuilder';
 import { defaultTokenRiskEngine } from '@elis/security';
-import { RecipientMismatchError, SecurityPolicyViolationError, ConfigurationError, SignerRequiredError, ExecutionUnavailableError, DestinationExecutionUnavailableError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, CompositeExecutionUnavailableError, RecoveryRequiredError, LeaseLockConflictError, AmountMismatchError, StatusConflictError, QuoteUnavailableError } from '@elis/contracts';
+import { AuthorizationBoundaryBreachError, TurnkeySigningNotAuthorizedError, RecipientMismatchError, SecurityPolicyViolationError, ConfigurationError, SignerRequiredError, ExecutionUnavailableError, DestinationExecutionUnavailableError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, CompositeExecutionUnavailableError, RecoveryRequiredError, LeaseLockConflictError, AmountMismatchError, StatusConflictError, QuoteUnavailableError } from '@elis/contracts';
 import { CrossChainStateRepository, defaultInMemoryRepository } from './persistence/repository';
-import { extractActualSourceSwapOutput } from './crosschain/sourceSwapOutputExtractor';
+import { verifyAuthoritativeSourceSwapOutput, readVerifiedErc20Balance, SourceSwapOutputExtractionResult, VerifyAuthoritativeSourceSwapOutputParams } from './crosschain/sourceSwapOutputExtractor';
 import { defaultDEXAggregator, defaultCrossChainAggregator, validateCrossChainQuoteExecutability } from '@elis/routing';
+
+export type VerifyCoordinatorSourceSwapOutputParams = VerifyAuthoritativeSourceSwapOutputParams;
 export interface ExecuteTradeParams {
     quote?: QuoteResponse;
     plan?: ExecutionPlan;
@@ -37,6 +39,7 @@ export interface ExecuteTradeParams {
     };
     maxPollDurationMs?: number;
     repository?: CrossChainStateRepository;
+    maxGasCeiling?: bigint;
 }
 export class ExecutionCoordinator {
     private evmAdapter: EVMExecutionAdapter;
@@ -58,6 +61,19 @@ export class ExecutionCoordinator {
         this.destinationEngine = destinationEngine;
         this.repository = repository;
         this.workerId = workerId || `worker-${typeof process !== 'undefined' ? process.pid || 1 : 1}-${Date.now()}`;
+    }
+
+    /**
+     * Authoritatively extracts and verifies EVM source-swap output from a mined
+     * transaction receipt and/or verified paired token balances.
+     * Never accepts expected/fallback quote amounts.
+     */
+    public static verifyCoordinatorSourceSwapOutput(params: VerifyCoordinatorSourceSwapOutputParams): SourceSwapOutputExtractionResult {
+        return verifyAuthoritativeSourceSwapOutput(params);
+    }
+
+    private async readVerifiedOutputTokenBalance(tokenAddress: string, accountAddress: string, runner: any, chainId: string | number = 'ethereum'): Promise<bigint | undefined> {
+        return readVerifiedErc20Balance(tokenAddress, accountAddress, runner, chainId);
     }
     public async executeTrade(params: ExecuteTradeParams): Promise<ReceiptView> {
         const stateMachine = params.stateMachine || new ExecutionStateMachine();
@@ -159,6 +175,19 @@ export class ExecutionCoordinator {
         if (sourceChain.executionEnvironment === 'EVM' && !params.signer) {
             throw new SignerRequiredError('Wallet signer is required to sign and broadcast transaction on-chain.');
         }
+        const checkTurnkeyReadOnlySigner = (candidate: any, chainEnv: 'EVM' | 'SOLANA' | 'GENERAL') => {
+            if (candidate && candidate.isTurnkeyReadOnlySigner === true) {
+                if (typeof candidate.coordinator?.assertSigningBlocked === 'function') {
+                    candidate.coordinator.assertSigningBlocked(chainEnv, 'ExecutionCoordinator.executeTrade');
+                }
+                throw new TurnkeySigningNotAuthorizedError(['TASK_160_READ_ONLY_SAFETY_LOCK_ACTIVE'], chainEnv, 'ExecutionCoordinator.executeTrade');
+            }
+            if (candidate && candidate.providerType === 'TURNKEY_KMS' && typeof candidate.assertSigningBlocked === 'function') {
+                candidate.assertSigningBlocked(chainEnv, 'ExecutionCoordinator.executeTrade');
+            }
+        };
+        checkTurnkeyReadOnlySigner(params.signer, 'EVM');
+        checkTurnkeyReadOnlySigner(params.destSigner, destChain.executionEnvironment === 'SOLANA' ? 'SOLANA' : 'EVM');
         const repo = params.repository || this.repository;
         try {
             const existingPlan = await repo.getExecutionPlan(plan.planId);
@@ -184,6 +213,11 @@ export class ExecutionCoordinator {
         let gasUsedWei: bigint = 0n;
         let gasPriceWei: bigint = 0n;
         let lastSourceSwapOutput: bigint | undefined = params.actualAmounts?.sourceSwapActualOut;
+        if (lastSourceSwapOutput !== undefined && lastSourceSwapOutput <= 0n) {
+            throw new AmountMismatchError('> 0', lastSourceSwapOutput.toString(), 'Explicit sourceSwapActualOut must be strictly positive.');
+        }
+        const planHasDependentBridgeStep = plan.steps.some((s) => s.type === 'BRIDGE_QUOTE_REFRESH' || s.type === 'BRIDGE_DEPOSIT');
+        const planHasSourceSwap = plan.steps.some((s) => s.type === 'SOURCE_SWAP');
         if (isCrossChain && params.quote?.intent) {
             this.intentEngine.registerIntent(params.quote.intent);
             this.intentEngine.updateIntentState(params.quote.intent.orderId, 'SIGNED');
@@ -213,19 +247,31 @@ export class ExecutionCoordinator {
                 const idempotencyKey = `${plan.planId}:${step.id}`;
                 const existingExecution = this.executedStepRegistry.get(idempotencyKey);
                 if ((persistedStep && persistedStep.status === 'SUCCESS') || (existingExecution && existingExecution.status === 'SUCCESS') || step.status === 'SUCCESS') {
-                    console.log(`[ELIS ExecutionCoordinator] Idempotency: Step "${step.id}" already completed successfully. Skipping re-broadcast.`);
-                    step.status = 'SUCCESS';
-                    step.txHash = persistedStep?.txHash || existingExecution?.txHash || step.txHash;
-                    if (step.type === 'SOURCE_SWAP' || step.type === 'BRIDGE_DEPOSIT') {
-                        txHash = step.txHash || txHash;
+                    const resolvedStepTxHash = persistedStep?.txHash || existingExecution?.txHash || step.txHash;
+                    const requiresSkippedDestReverify = step.type === 'DESTINATION_VERIFY' &&
+                        isCrossChain &&
+                        !params.skipDestinationWait &&
+                        step.executionEnvironment === 'EVM' &&
+                        (!resolvedStepTxHash || !persistedStep?.requiredAmountRaw || !/^[1-9][0-9]*$/.test(persistedStep.requiredAmountRaw));
+                    if (!requiresSkippedDestReverify) {
+                        console.log(`[ELIS ExecutionCoordinator] Idempotency: Step "${step.id}" already completed successfully. Skipping re-broadcast.`);
+                        step.status = 'SUCCESS';
+                        step.txHash = resolvedStepTxHash;
+                        if (step.type === 'SOURCE_SWAP' || step.type === 'BRIDGE_DEPOSIT') {
+                            txHash = step.txHash || txHash;
+                        }
+                        else if (step.type === 'DESTINATION_SWAP' || step.type === 'BRIDGE_RELAY_WAIT') {
+                            destinationTxHash = step.txHash || destinationTxHash;
+                        }
+                        else if (step.type === 'DESTINATION_VERIFY' && persistedStep?.requiredAmountRaw) {
+                            step.requiredAmountRaw = persistedStep.requiredAmountRaw;
+                            destinationTxHash = resolvedStepTxHash || destinationTxHash;
+                        }
+                        stepStateMap.set(step.id, step);
+                        this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: step.txHash });
+                        stateMachine.transitionTo('CONFIRMING', { id: step.id, status: 'SUCCESS', txHash: step.txHash });
+                        continue;
                     }
-                    else if (step.type === 'DESTINATION_SWAP' || step.type === 'BRIDGE_RELAY_WAIT') {
-                        destinationTxHash = step.txHash || destinationTxHash;
-                    }
-                    stepStateMap.set(step.id, step);
-                    this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: step.txHash });
-                    stateMachine.transitionTo('CONFIRMING', { id: step.id, status: 'SUCCESS', txHash: step.txHash });
-                    continue;
                 }
                 const stepTxs = await repo.getTransactionsForStep(plan.planId, step.id);
                 const uncertainTx = stepTxs.find((t) => t.state === 'BROADCAST_UNCERTAIN' || t.state === 'RECOVERY_REQUIRED');
@@ -326,6 +372,11 @@ export class ExecutionCoordinator {
                         {
                             stateMachine.transitionTo('SIGNING', { id: step.id, status: 'ACTIVE' });
                             let swapTxHash = '';
+                            const requiresVerifiedSourceOutput = Boolean(step.outputTokenAddress || planHasDependentBridgeStep);
+                            const balanceRunner = params.provider || params.signer?.provider || params.signer;
+                            const outputBalanceBefore = lastSourceSwapOutput === undefined && step.outputTokenAddress
+                                ? await this.readVerifiedOutputTokenBalance(step.outputTokenAddress, params.userAddress, balanceRunner, step.chainId)
+                                : undefined;
                             try {
                                 const execResult = await this.evmAdapter.executeTransaction({
                                     chainId: step.chainId,
@@ -339,6 +390,7 @@ export class ExecutionCoordinator {
                                     userAddress: params.userAddress,
                                     signer: params.signer,
                                     provider: params.provider,
+                                    maxGasCeiling: params.maxGasCeiling,
                                     onStatusChange: (status, hash) => {
                                         if (hash)
                                             swapTxHash = hash;
@@ -351,20 +403,30 @@ export class ExecutionCoordinator {
                                 txHash = swapTxHash;
                                 gasUsedWei = execResult.gasUsed;
                                 gasPriceWei = execResult.effectiveGasPriceWei;
-                                if (lastSourceSwapOutput === undefined && execResult?.receipt && step.outputTokenAddress) {
+                                if (lastSourceSwapOutput === undefined && requiresVerifiedSourceOutput) {
+                                    if (!step.outputTokenAddress) {
+                                        throw new SourceSwapFailedError('Source swap step is missing outputTokenAddress; cannot verify actual swap output.', swapTxHash);
+                                    }
+                                    if (!execResult?.receipt) {
+                                        throw new SourceSwapFailedError('Source swap executed without a mined transaction receipt; refusing unverified output.', swapTxHash);
+                                    }
+                                    const outputBalanceAfter = await this.readVerifiedOutputTokenBalance(step.outputTokenAddress, params.userAddress, balanceRunner, step.chainId);
+                                    const hasVerifiedBalancePair = outputBalanceBefore !== undefined && outputBalanceAfter !== undefined;
                                     try {
-                                        const extractionResult = extractActualSourceSwapOutput({
+                                        const extractionResult = ExecutionCoordinator.verifyCoordinatorSourceSwapOutput({
                                             receipt: execResult.receipt,
+                                            expectedTxHash: swapTxHash,
                                             expectedTokenOutAddress: step.outputTokenAddress,
                                             recipientAddress: params.userAddress,
                                             minimumAmountOutRaw: step.minimumAmountOutRaw || '0',
                                             sourceChainId: step.chainId,
-                                            fallbackAmountRaw: step.expectedAmountOutRaw
+                                            balanceBeforeRaw: hasVerifiedBalancePair ? outputBalanceBefore : undefined,
+                                            balanceAfterRaw: hasVerifiedBalancePair ? outputBalanceAfter : undefined
                                         });
                                         lastSourceSwapOutput = extractionResult.actualAmountBig;
                                     }
                                     catch (extractErr) {
-                                        console.warn('[ExecutionCoordinator] extractActualSourceSwapOutput error:', extractErr);
+                                        console.warn('[ExecutionCoordinator] verifyCoordinatorSourceSwapOutput error:', extractErr);
                                         throw extractErr;
                                     }
                                 }
@@ -384,7 +446,7 @@ export class ExecutionCoordinator {
                                 step.error = err?.message;
                                 stepStateMap.set(step.id, step);
                                 stateMachine.transitionTo('FAILED', { id: step.id, status: 'ERROR', error: err?.message });
-                                if (err instanceof AmountMismatchError || err instanceof StatusConflictError) {
+                                if (err instanceof AmountMismatchError || err instanceof StatusConflictError || err instanceof AuthorizationBoundaryBreachError) {
                                     throw err;
                                 }
                                 throw new SourceSwapFailedError(err?.message || 'Source swap transaction failed', swapTxHash);
@@ -394,6 +456,9 @@ export class ExecutionCoordinator {
                     }
                     case 'BRIDGE_QUOTE_REFRESH': {
                         stateMachine.transitionTo('SIMULATING', { id: step.id, status: 'ACTIVE' });
+                        if (planHasSourceSwap && (lastSourceSwapOutput === undefined || lastSourceSwapOutput <= 0n)) {
+                            throw new SourceSwapFailedError('Bridge quote refresh blocked: actual source swap output was not verified.');
+                        }
                         const bridgeInputAmount = (lastSourceSwapOutput !== undefined ? lastSourceSwapOutput.toString() : step.requiredAmountRaw) || '0';
                         const refreshedQuote = await defaultCrossChainAggregator.getQuote({
                             sourceChainId: plan.sourceChainId,
@@ -461,6 +526,9 @@ export class ExecutionCoordinator {
                         break;
                     }
                     case 'BRIDGE_DEPOSIT': {
+                        if (planHasSourceSwap && (lastSourceSwapOutput === undefined || lastSourceSwapOutput <= 0n)) {
+                            throw new SourceSwapFailedError('Bridge deposit blocked: actual source swap output was not verified.');
+                        }
                         if (lastSourceSwapOutput !== undefined && step.requiredAmountRaw !== lastSourceSwapOutput.toString()) {
                             step.requiredAmountRaw = lastSourceSwapOutput.toString();
                         }
@@ -479,6 +547,7 @@ export class ExecutionCoordinator {
                                 userAddress: params.userAddress,
                                 signer: params.signer,
                                 provider: params.provider,
+                                maxGasCeiling: params.maxGasCeiling,
                                 onStatusChange: (status, hash) => {
                                     if (hash)
                                         bridgeTxHash = hash;
@@ -500,6 +569,9 @@ export class ExecutionCoordinator {
                             step.error = bridgeErr?.message;
                             stepStateMap.set(step.id, step);
                             stateMachine.transitionTo('FAILED', { id: step.id, status: 'ERROR', error: bridgeErr?.message });
+                            if (bridgeErr instanceof AuthorizationBoundaryBreachError) {
+                                throw bridgeErr;
+                            }
                             throw new BridgeFailedError(bridgeErr?.message || 'Bridge deposit transaction reverted', bridgeTxHash);
                         }
                         break;
@@ -536,8 +608,16 @@ export class ExecutionCoordinator {
                                 }
                             });
                             if (trackingResult.isSuccess && trackingResult.destinationTxHash) {
+                                if (trackingResult.actualAmountRaw !== undefined && !/^[1-9][0-9]*$/.test(trackingResult.actualAmountRaw)) {
+                                    step.status = 'FAILED';
+                                    stepStateMap.set(step.id, step);
+                                    throw new ExecutionUnavailableError('Bridge relay reported invalid non-positive destination delivery amount.');
+                                }
                                 destinationTxHash = trackingResult.destinationTxHash;
                                 step.txHash = destinationTxHash;
+                                if (trackingResult.actualAmountRaw) {
+                                    step.requiredAmountRaw = trackingResult.actualAmountRaw;
+                                }
                                 step.status = 'SUCCESS';
                                 stepStateMap.set(step.id, step);
                                 this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: destinationTxHash });
@@ -560,6 +640,19 @@ export class ExecutionCoordinator {
                             }
                         }
                         else {
+                            try {
+                                await this.tracker.waitForOrderRegistration(activeOrder.orderId);
+                            }
+                            catch (regErr: any) {
+                                step.status = 'FAILED';
+                                stepStateMap.set(step.id, step);
+                                stateMachine.transitionTo('FAILED', {
+                                    id: step.id,
+                                    status: 'ERROR',
+                                    error: regErr?.message || 'Bridge order registration persistence failed'
+                                });
+                                throw new BridgeFailedError(regErr?.message || 'Bridge order registration persistence failed', txHash);
+                            }
                             step.status = 'SUCCESS';
                             stepStateMap.set(step.id, step);
                             this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS' });
@@ -643,6 +736,7 @@ export class ExecutionCoordinator {
                                     userAddress: params.userAddress,
                                     signer: params.destSigner,
                                     provider: params.destProvider,
+                                    maxGasCeiling: params.maxGasCeiling,
                                     onStatusChange: (status, hash) => {
                                         if (hash)
                                             destinationTxHash = hash;
@@ -675,7 +769,7 @@ export class ExecutionCoordinator {
                                     inputAmountActual: step.requiredAmountRaw || plan.expectedAmountInRaw,
                                     outputToken: plan.tokenOut,
                                     minimumOutputAmount: plan.minimumAmountOutRaw,
-                                    deadline: Date.now() + 600000,
+                                    deadline: Date.now() + 60000,
                                     bridgeProvider: 'ACROSS',
                                     providerOrderId: `order-${Date.now()}`
                                 });
@@ -703,23 +797,54 @@ export class ExecutionCoordinator {
                         break;
                     }
                     case 'DESTINATION_VERIFY': {
-                        if (isCrossChain && !params.skipDestinationWait && step.executionEnvironment === 'EVM' && destinationTxHash) {
+                        if (isCrossChain && !params.skipDestinationWait && step.executionEnvironment === 'EVM') {
+                            if (!destinationTxHash) {
+                                step.status = 'FAILED';
+                                stepStateMap.set(step.id, step);
+                                stateMachine.transitionTo('FAILED', {
+                                    id: step.id,
+                                    status: 'ERROR',
+                                    error: 'Missing destination transaction hash for destination settlement verification.'
+                                });
+                                throw new ExecutionUnavailableError('Destination verification failed: missing destination transaction hash.');
+                            }
+                            const expectedDestToken = plan.tokenOut?.address?.trim() || '';
+                            const expectedDestMinAmount = (plan.minimumAmountOutRaw ?? '').toString().trim();
+                            if (!expectedDestToken || !/^[1-9][0-9]*$/.test(expectedDestMinAmount)) {
+                                step.status = 'FAILED';
+                                stepStateMap.set(step.id, step);
+                                stateMachine.transitionTo('FAILED', {
+                                    id: step.id,
+                                    status: 'ERROR',
+                                    error: 'Missing authoritative destination token or positive minimumAmountOutRaw on ExecutionPlan.'
+                                });
+                                throw new ExecutionUnavailableError('Destination verification failed: ExecutionPlan missing tokenOut.address or positive minimumAmountOutRaw.');
+                            }
                             const destVerification = await this.tracker.verifyDestinationSettlement({
                                 destinationChainId: step.chainId,
                                 destinationTxHash: destinationTxHash,
-                                expectedRecipient: params.userAddress,
+                                expectedRecipient,
+                                expectedToken: expectedDestToken,
+                                expectedMinAmountRaw: expectedDestMinAmount,
                                 provider: params.destProvider || (step.chainId === plan.sourceChainId ? (params.provider || params.signer?.provider) : undefined)
                             });
-                            if (!destVerification.isVerified) {
+                            if (!destVerification.isVerified ||
+                                !destVerification.actualDeliveredAmountRaw ||
+                                !/^[1-9][0-9]*$/.test(destVerification.actualDeliveredAmountRaw)) {
                                 step.status = 'FAILED';
                                 stepStateMap.set(step.id, step);
-                                stateMachine.transitionTo('FAILED', { id: step.id, status: 'ERROR', error: destVerification.reason });
-                                throw new ExecutionUnavailableError(`Destination verification failed: ${destVerification.reason}`);
+                                stateMachine.transitionTo('FAILED', {
+                                    id: step.id,
+                                    status: 'ERROR',
+                                    error: destVerification.reason || 'Destination token settlement could not be verified.'
+                                });
+                                throw new ExecutionUnavailableError(`Destination verification failed: ${destVerification.reason || 'Missing verified destination token delivery evidence.'}`);
                             }
+                            step.requiredAmountRaw = destVerification.actualDeliveredAmountRaw;
                         }
                         step.status = 'SUCCESS';
                         stepStateMap.set(step.id, step);
-                        this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS' });
+                        this.executedStepRegistry.set(idempotencyKey, { status: 'SUCCESS', txHash: destinationTxHash || txHash });
                         stateMachine.transitionTo('COMPLETED', { id: step.id, status: 'SUCCESS', txHash: destinationTxHash || txHash });
                         break;
                     }
@@ -737,6 +862,7 @@ export class ExecutionCoordinator {
                     await repo.updatePlanStep(plan.planId, step.id, {
                         status: step.status,
                         txHash: step.txHash,
+                        requiredAmountRaw: step.requiredAmountRaw,
                         error: step.error
                     });
                 }

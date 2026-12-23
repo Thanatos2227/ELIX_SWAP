@@ -1,8 +1,28 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { JsonRpcProvider, FetchRequest, Network, Wallet, Contract, Interface, formatEther, formatUnits } from 'ethers';
-import { defaultChainRegistry } from '@elis/chains';
-import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS } from '@elis/contracts';
+import { defaultChainRegistry, enforceCuratedTestnetExecutionPolicy, type OnChainManifestEvidenceInput } from '@elis/chains';
+import { getAcrossSpokePool, ACROSS_SPOKE_POOL_ABI, validateExecutionTarget, validateTokenAddress, validateRecipientAddress, UNISWAP_V3_SWAP_ROUTERS, UNISWAP_V3_SWAP_ROUTER_ABI, ZERO_ADDRESS, isManifestReadyForExecution, validateTestnetDeploymentManifest, TestnetDeploymentManifest } from '@elis/contracts';
 import { defaultAcrossProvider, validateCrossChainQuoteExecutability } from '@elis/routing';
-import { ExecutionPlanBuilder, ExecutionPlanValidator, SQLiteCrossChainStateRepository, extractActualSourceSwapOutput } from '@elis/execution';
+import {
+    ExecutionPlanBuilder,
+    ExecutionPlanValidator,
+    SQLiteCrossChainStateRepository,
+    extractActualSourceSwapOutput,
+    SourceSwapOutputExtractionResult,
+    ISecureSignerProvider,
+    SignerExecutionMode,
+    SignerProvenanceAuditRecord,
+    resolveControlledSignerAuthority,
+    validateKmsSignerIdentity,
+    ControlledKmsEthersSigner,
+    ControlledKmsEthersSignerConfig,
+    ResolvedControlledSignerAuthority,
+    Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI,
+    Q5_APPROVED_MAX_FRESHNESS_SECONDS,
+    validateAuthoritativeTimestampMs
+} from '@elis/execution';
+import { AmountMismatchError, SourceSwapFailedError, StatusConflictError } from '@elis/contracts';
 import { QuoteRequest, ExecutionPlan, ElisExecutionMode, OperatorAuditRecord } from '@elis/types';
 
 export interface ManagedRpcProvider {
@@ -66,6 +86,97 @@ async function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, label: 
         }
     }
 }
+const EXACT_POSITIVE_INT_REGEX = /^[1-9][0-9]*$/;
+const TX_HASH_REGEX = /^0x[0-9a-fA-F]{64}$/;
+
+export interface VerifyLiveSourceSwapOutputParams {
+    receipt: any;
+    expectedTxHash?: string | null;
+    expectedTokenOutAddress: string;
+    recipientAddress: string;
+    minimumAmountOutRaw: string | bigint;
+    sourceChainId?: string | number;
+    balanceBeforeRaw?: string | bigint;
+    balanceAfterRaw?: string | bigint;
+}
+
+/**
+ * Authoritatively extracts and validates LIVE_TESTNET source-swap output from
+ * genuine on-chain receipt logs and/or verified pre/post token balances.
+ * Never accepts expected/fallback quote amounts on the live path.
+ */
+export function verifyLiveSourceSwapOutput(params: VerifyLiveSourceSwapOutputParams): SourceSwapOutputExtractionResult {
+    const { receipt, expectedTxHash, expectedTokenOutAddress, recipientAddress, minimumAmountOutRaw, sourceChainId, balanceBeforeRaw, balanceAfterRaw } = params;
+    if (!receipt || typeof receipt !== 'object') {
+        throw new SourceSwapFailedError('Live source swap verification requires a mined transaction receipt.');
+    }
+    if (receipt.status !== 1) {
+        throw new SourceSwapFailedError(`Live source swap receipt did not succeed (status: ${String(receipt.status)})`, receipt.transactionHash || receipt.hash);
+    }
+
+    const receiptTxHash = receipt.transactionHash ?? receipt.hash;
+    if (expectedTxHash !== undefined && expectedTxHash !== null) {
+        if (typeof expectedTxHash !== 'string' || !TX_HASH_REGEX.test(expectedTxHash)) {
+            throw new SourceSwapFailedError(`Invalid expected source transaction hash: ${String(expectedTxHash)}`);
+        }
+        if (typeof receiptTxHash !== 'string' || !TX_HASH_REGEX.test(receiptTxHash)) {
+            throw new SourceSwapFailedError('Live source swap receipt is missing a valid transactionHash.', expectedTxHash);
+        }
+        if (receiptTxHash.toLowerCase() !== expectedTxHash.toLowerCase()) {
+            throw new StatusConflictError(
+                `Source swap receipt transaction hash (${receiptTxHash}) does not match broadcasted sourceTxHash (${expectedTxHash}).`,
+                expectedTxHash,
+                receiptTxHash
+            );
+        }
+    }
+    else if (receiptTxHash !== undefined && (typeof receiptTxHash !== 'string' || !TX_HASH_REGEX.test(receiptTxHash))) {
+        throw new SourceSwapFailedError(`Malformed receipt transaction hash: ${String(receiptTxHash)}`);
+    }
+
+    const minOutStr = minimumAmountOutRaw === undefined || minimumAmountOutRaw === null ? '' : minimumAmountOutRaw.toString().trim();
+    if (!/^(0|[1-9][0-9]*)$/.test(minOutStr)) {
+        throw new AmountMismatchError('valid integer minimumAmountOutRaw', String(minimumAmountOutRaw), 'Invalid minimumAmountOutRaw format for live verification');
+    }
+
+    let verifiedBalanceBefore: bigint | undefined = undefined;
+    let verifiedBalanceAfter: bigint | undefined = undefined;
+    if (balanceBeforeRaw !== undefined && balanceAfterRaw !== undefined) {
+        const beforeStr = balanceBeforeRaw.toString().trim();
+        const afterStr = balanceAfterRaw.toString().trim();
+        if (!/^(0|[1-9][0-9]*)$/.test(beforeStr) || !/^(0|[1-9][0-9]*)$/.test(afterStr)) {
+            throw new SourceSwapFailedError('Invalid pre/post token balance format for live swap verification.', typeof receiptTxHash === 'string' ? receiptTxHash : undefined);
+        }
+        verifiedBalanceBefore = BigInt(beforeStr);
+        verifiedBalanceAfter = BigInt(afterStr);
+        if (verifiedBalanceAfter < verifiedBalanceBefore) {
+            throw new StatusConflictError(
+                `Live source swap output balance decreased (${verifiedBalanceBefore.toString()} -> ${verifiedBalanceAfter.toString()}); refusing unverified balance delta.`,
+                verifiedBalanceBefore.toString(),
+                verifiedBalanceAfter.toString()
+            );
+        }
+    }
+
+    const result = extractActualSourceSwapOutput({
+        receipt,
+        expectedTokenOutAddress,
+        recipientAddress,
+        minimumAmountOutRaw: minOutStr,
+        sourceChainId,
+        balanceBeforeRaw: verifiedBalanceBefore,
+        balanceAfterRaw: verifiedBalanceAfter
+    });
+
+    if (!result.verified || result.extractionMethod === 'EXPLICIT_ACTUAL') {
+        throw new SourceSwapFailedError('Live source swap extraction refused non-authoritative fallback method.', typeof receiptTxHash === 'string' ? receiptTxHash : undefined);
+    }
+    if (!EXACT_POSITIVE_INT_REGEX.test(result.actualAmountRaw) || result.actualAmountBig <= 0n || BigInt(result.actualAmountRaw) !== result.actualAmountBig) {
+        throw new SourceSwapFailedError(`Live source swap extracted non-positive or malformed output amount: ${result.actualAmountRaw}`, typeof receiptTxHash === 'string' ? receiptTxHash : undefined);
+    }
+    return result;
+}
+
 const spokePoolInterface = new Interface(ACROSS_SPOKE_POOL_ABI);
 const swapRouterInterface = new Interface(UNISWAP_V3_SWAP_ROUTER_ABI);
 const ERC20_ABI = [
@@ -217,19 +328,42 @@ export function formatBridgePreExecutionSummary(params: {
 }
 export async function getCompositeEnvironmentDiagnostics(
     explicitMode?: ElisExecutionMode,
-    options?: { providerFactory?: RpcProviderFactory; rpcTimeoutMs?: number }
+    options?: {
+        providerFactory?: RpcProviderFactory;
+        rpcTimeoutMs?: number;
+        env?: Record<string, string | undefined>;
+        kmsSigner?: ISecureSignerProvider;
+        signerMode?: SignerExecutionMode;
+    }
 ): Promise<CompositeEnvironmentDiagnostics> {
-    const isE2eEnabled = process.env.E2E_TESTNET === '1';
-    const rawKey = process.env.TESTNET_PRIVATE_KEY;
-    const hasKey = !!(rawKey && rawKey.trim() !== '');
+    const activeEnv = options?.env ? { ...process.env, ...options.env } : process.env;
+    const isE2eEnabled = activeEnv.E2E_TESTNET === '1';
+    const rawKey = activeEnv.TESTNET_PRIVATE_KEY;
+    let authority: ResolvedControlledSignerAuthority;
+    try {
+        authority = resolveControlledSignerAuthority({
+            env: activeEnv,
+            signerMode: options?.signerMode,
+            kmsSigner: options?.kmsSigner,
+            rawScopedKey: rawKey,
+            scope: 'TESTNET'
+        });
+        if (authority.mode === 'KMS') {
+            await validateKmsSignerIdentity(authority.kmsSigner, { scope: 'TESTNET' });
+        }
+    }
+    catch {
+        authority = { mode: 'NONE_CONFIGURED', fallbackSuppressed: true };
+    }
+    const hasKey = authority.mode !== 'NONE_CONFIGURED';
     let mode: ElisExecutionMode = 'READ_ONLY';
     if (explicitMode) {
         mode = explicitMode;
     }
-    else if (process.env.ELIS_EXECUTION_MODE || process.env.ELIS_EXECUTION_MODE) {
-        mode = ((process.env.ELIS_EXECUTION_MODE || process.env.ELIS_EXECUTION_MODE) as any);
+    else if (activeEnv.ELIS_EXECUTION_MODE) {
+        mode = (activeEnv.ELIS_EXECUTION_MODE as any);
     }
-    else if (isE2eEnabled && (process.env.ELIS_LIVE_CONFIRM === OPERATOR_CONFIRM_SOURCE_TOKEN || process.env.ELIS_LIVE_CONFIRM === OPERATOR_CONFIRM_SOURCE_TOKEN)) {
+    else if (isE2eEnabled && activeEnv.ELIS_LIVE_CONFIRM === OPERATOR_CONFIRM_SOURCE_TOKEN) {
         mode = 'LIVE_TESTNET';
     }
     else if (isE2eEnabled) {
@@ -241,10 +375,10 @@ export async function getCompositeEnvironmentDiagnostics(
         signerStatus: hasKey ? 'CONFIGURED' : 'MISSING',
         fundingStatus: 'UNCONFIGURED',
         requiredEth: '0.001 ETH (1000000000000000 raw)',
-        estimatedRequiredEthGas: '0.005 ETH',
+        estimatedRequiredEthGas: '0.22 ETH (Q5 approved wallet floor)',
         evidenceCategory: 'READ_ONLY_LIVE'
     };
-    if (!hasKey) {
+    if (authority.mode === 'NONE_CONFIGURED') {
         return diagnostics;
     }
     const timeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
@@ -262,8 +396,9 @@ export async function getCompositeEnvironmentDiagnostics(
             chainKey: 'sepolia',
             timeoutMs
         });
-        const wallet = new Wallet(rawKey.trim(), srcProvider as any);
-        const signerAddress = wallet.address;
+        const signerAddress = authority.mode === 'KMS'
+            ? await authority.kmsSigner.getAddress()
+            : new Wallet(authority.rawKey, srcProvider as any).address;
         diagnostics.signerAddress = signerAddress;
         const srcUsdcAddress = validateTokenAddress('0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', 'sepolia');
         const srcSpokePool = validateExecutionTarget(getAcrossSpokePool(sourceChain.chainId), 'sepolia');
@@ -280,7 +415,7 @@ export async function getCompositeEnvironmentDiagnostics(
         diagnostics.sepoliaEthBalance = `${formatEther(ethBalWei)} ETH`;
         diagnostics.sepoliaUsdcBalance = `${formatUnits(usdcBalRaw, 6)} USDC`;
         diagnostics.acrossAllowance = `${currentAllowance.toString()} raw (${formatUnits(currentAllowance, 6)} USDC)`;
-        const hasSufficientEth = ethBalWei >= 6000000000000000n;
+        const hasSufficientEth = ethBalWei >= Q5_APPROVED_MINIMUM_TOTAL_WALLET_BALANCE_WEI;
         diagnostics.fundingStatus = hasSufficientEth ? 'SUFFICIENT' : 'INSUFFICIENT';
     }
     catch {
@@ -291,6 +426,20 @@ export async function getCompositeEnvironmentDiagnostics(
     }
     return diagnostics;
 }
+export interface BridgeQuoteProviderLike {
+    getQuote(req: QuoteRequest): Promise<any>;
+    getStatus?(txHash: string, quote: any): Promise<any>;
+}
+
+export interface LiveExecutionAdapterHooks {
+    readTokenBalance?: (chainKey: 'sepolia' | 'arbitrum_sepolia', tokenAddress: string, account: string) => Promise<bigint>;
+    readAllowance?: (tokenAddress: string, owner: string, spender: string) => Promise<bigint>;
+    approveStaticCall?: (tokenAddress: string, spender: string, amount: bigint) => Promise<boolean>;
+    sendSwapTransaction?: (tx: { to: string; data: string; value: bigint }) => Promise<{ hash: string; wait(confirmations?: number): Promise<any> }>;
+    sendApproveTransaction?: (tokenAddress: string, spender: string, amount: bigint, gasLimit: bigint) => Promise<{ hash: string; wait(confirmations?: number): Promise<any> }>;
+    sendBridgeTransaction?: (tx: { to: string; data: string; value: bigint; gasLimit: bigint }) => Promise<{ hash: string; wait(confirmations?: number): Promise<any> }>;
+}
+
 export async function runControlledCompositeTestnetExecution(options?: {
     targetRoute?: 'SEPOLIA_TO_ARB_SEPOLIA' | 'POLYGON_AMOY_TO_SEPOLIA' | 'MAINNET_ETH_TO_ARB';
     testAmountEthRaw?: string;
@@ -303,7 +452,48 @@ export async function runControlledCompositeTestnetExecution(options?: {
     suppressLogs?: boolean;
     providerFactory?: RpcProviderFactory;
     rpcTimeoutMs?: number;
+    bridgeQuoteProvider?: BridgeQuoteProviderLike;
+    liveExecutionAdapter?: LiveExecutionAdapterHooks;
+    sourceManifest?: TestnetDeploymentManifest;
+    destManifest?: TestnetDeploymentManifest;
+    sourceOnChainEvidence?: OnChainManifestEvidenceInput;
+    destOnChainEvidence?: OnChainManifestEvidenceInput;
+    sourceCompanionCircuitBreaker?: unknown;
+    sourceCompanionOnChainEvidence?: unknown;
+    destCompanionCircuitBreaker?: unknown;
+    destCompanionOnChainEvidence?: unknown;
+    bootstrapHandoff?: unknown;
+    onChainHandoffEvidence?: unknown;
+    operatorIds?: {
+        sourcePrimary?: string;
+        sourceSecondary?: string;
+        sourceBroadcast?: string;
+        destPrimary?: string;
+        destSecondary?: string;
+        destBroadcast?: string;
+    };
+    approvedOperators?: string[];
+    env?: Record<string, string | undefined>;
+    kmsSigner?: ISecureSignerProvider;
+    signerMode?: SignerExecutionMode;
+    operatorConfirmationToken?: string;
+    operatorConfirmationTokenProvider?: ControlledKmsEthersSignerConfig['operatorConfirmationTokenProvider'];
+    quoteTimestampMs?: number;
+    simulationTimestampMs?: number;
+    kmsAuditTrail?: SignerProvenanceAuditRecord[];
 }): Promise<ControlledCompositeExecutionResult> {
+    if (options?.quoteTimestampMs !== undefined) {
+        validateAuthoritativeTimestampMs(options.quoteTimestampMs, 'options.quoteTimestampMs');
+    }
+    if (options?.simulationTimestampMs !== undefined) {
+        validateAuthoritativeTimestampMs(
+            options.simulationTimestampMs,
+            'options.simulationTimestampMs',
+            options?.quoteTimestampMs !== undefined
+                ? { notBeforeMs: options.quoteTimestampMs, notBeforeLabel: 'options.quoteTimestampMs' }
+                : undefined
+        );
+    }
     const routeChoice = options?.targetRoute || 'SEPOLIA_TO_ARB_SEPOLIA';
     const gates: Record<string, boolean | string> = {};
     const readOnlyEvidence: Record<string, string | boolean> = {};
@@ -325,11 +515,42 @@ export async function runControlledCompositeTestnetExecution(options?: {
         assertSanitizedAuditRecord(fullRecord);
         auditLogs.push(fullRecord);
     };
+    const activeEnv = options?.env ? { ...process.env, ...options.env } : process.env;
     const diagnostics = await getCompositeEnvironmentDiagnostics(options?.executionMode, {
         providerFactory: options?.providerFactory,
-        rpcTimeoutMs: options?.rpcTimeoutMs
+        rpcTimeoutMs: options?.rpcTimeoutMs,
+        env: activeEnv,
+        kmsSigner: options?.kmsSigner,
+        signerMode: options?.signerMode
     });
     const executionMode: ElisExecutionMode = options?.executionMode || diagnostics.executionMode || 'READ_ONLY';
+    let signerAuthority: ResolvedControlledSignerAuthority;
+    try {
+        signerAuthority = resolveControlledSignerAuthority({
+            env: activeEnv,
+            signerMode: options?.signerMode,
+            kmsSigner: options?.kmsSigner,
+            rawScopedKey: activeEnv.TESTNET_PRIVATE_KEY,
+            scope: 'TESTNET'
+        });
+        if (signerAuthority.mode === 'KMS') {
+            await validateKmsSignerIdentity(signerAuthority.kmsSigner, { scope: 'TESTNET' });
+        }
+    }
+    catch (signerAuthErr: any) {
+        const msg = signerAuthErr?.message || String(signerAuthErr);
+        gates['EXECUTION_MODE'] = executionMode;
+        gates['SIGNER_STATUS'] = `FAIL_CLOSED (${msg})`;
+        gates['BROADCAST_STATUS'] = 'BLOCKED_PRE_BROADCAST_VALIDATION';
+        return {
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            executionMode,
+            blockReason: msg,
+            preBroadcastGates: gates,
+            diagnostics,
+            operatorAuditLogs: auditLogs
+        };
+    }
     if (!options?.suppressLogs) {
         console.log('======================================================================');
         console.log(`ELIS — PHASE 0 / TASK 11: CONTROLLED COMPOSITE TESTNET (${executionMode})`);
@@ -354,6 +575,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
     });
     const srcChainId = options?.sourceChainId || (routeChoice === 'MAINNET_ETH_TO_ARB' ? 1 : 11155111);
     const dstChainId = options?.destChainId || (routeChoice === 'MAINNET_ETH_TO_ARB' ? 42161 : 421614);
+    let srcLiveBroadcastUrl: string | undefined;
     if (executionMode === 'LIVE_TESTNET') {
         if (srcChainId !== ALLOWED_LIVE_TESTNET_CHAINS.sourceChainId ||
             dstChainId !== ALLOWED_LIVE_TESTNET_CHAINS.destinationChainId ||
@@ -380,6 +602,99 @@ export async function runControlledCompositeTestnetExecution(options?: {
                 operatorAuditLogs: auditLogs
             };
         }
+        const loadManifest = (id: number): TestnetDeploymentManifest | null => {
+            try {
+                const full = path.resolve(process.cwd(), 'deployments', 'testnets', `${id}.manifest.json`);
+                return fs.existsSync(full) ? JSON.parse(fs.readFileSync(full, 'utf8')) as TestnetDeploymentManifest : null;
+            }
+            catch {
+                return null;
+            }
+        };
+        const srcManifest = options?.sourceManifest ?? loadManifest(srcChainId);
+        const dstManifest = options?.destManifest ?? loadManifest(dstChainId);
+        const resolvedDeployerAddr = signerAuthority.mode === 'KMS'
+            ? await validateKmsSignerIdentity(signerAuthority.kmsSigner, { scope: 'TESTNET' })
+            : signerAuthority.mode === 'SCOPED_KEY'
+                ? new Wallet(signerAuthority.rawKey).address
+                : null;
+        const srcPolicy = enforceCuratedTestnetExecutionPolicy({
+            networkId: 'sepolia',
+            expectedChainId: srcChainId,
+            executionMode: 'LIVE_TESTNET',
+            env: options?.env,
+            manifest: srcManifest,
+            companionCircuitBreaker: options?.sourceCompanionCircuitBreaker,
+            companionOnChainEvidence: options?.sourceCompanionOnChainEvidence,
+            deployerAddress: resolvedDeployerAddr,
+            bootstrapHandoff: options?.bootstrapHandoff,
+            onChainHandoffEvidence: options?.onChainHandoffEvidence,
+            requireIndependentOnChainVerification: true,
+            onChainEvidence: options?.sourceOnChainEvidence,
+            operatorIds: {
+                primaryRead: options?.operatorIds?.sourcePrimary,
+                secondaryRead: options?.operatorIds?.sourceSecondary,
+                broadcast: options?.operatorIds?.sourceBroadcast
+            },
+            approvedOperators: options?.approvedOperators,
+            manifestValidator: {
+                validateTestnetDeploymentManifest,
+                isManifestReadyForExecution
+            }
+        });
+        const dstPolicy = enforceCuratedTestnetExecutionPolicy({
+            networkId: 'arbitrum_sepolia',
+            expectedChainId: dstChainId,
+            executionMode: 'LIVE_TESTNET',
+            env: options?.env,
+            manifest: dstManifest,
+            companionCircuitBreaker: options?.destCompanionCircuitBreaker,
+            companionOnChainEvidence: options?.destCompanionOnChainEvidence,
+            deployerAddress: resolvedDeployerAddr,
+            bootstrapHandoff: options?.bootstrapHandoff,
+            onChainHandoffEvidence: options?.onChainHandoffEvidence,
+            requireIndependentOnChainVerification: true,
+            onChainEvidence: options?.destOnChainEvidence,
+            operatorIds: {
+                primaryRead: options?.operatorIds?.destPrimary,
+                secondaryRead: options?.operatorIds?.destSecondary,
+                broadcast: options?.operatorIds?.destBroadcast
+            },
+            approvedOperators: options?.approvedOperators,
+            manifestValidator: {
+                validateTestnetDeploymentManifest,
+                isManifestReadyForExecution
+            }
+        });
+        if (!srcPolicy.allowed || !dstPolicy.allowed || !srcPolicy.broadcastEligible || !dstPolicy.broadcastEligible || srcPolicy.broadcastUrls.length === 0) {
+            gates['BROADCAST_ISOLATION'] = 'FAILED';
+            gates['MANIFEST_READINESS'] = srcPolicy.manifestReady && dstPolicy.manifestReady ? 'PASSED' : 'FAILED';
+            gates['BROADCAST_STATUS'] = 'BLOCKED_PRE_BROADCAST_VALIDATION';
+            const reason = `Isolated broadcast policy blocked LIVE_TESTNET execution: ${[...srcPolicy.violations, ...dstPolicy.violations].map((v) => `[${v.code}] ${v.message}`).join('; ')}`;
+            logAudit({
+                mode: executionMode,
+                planId: '',
+                stepId: 'broadcast-isolation-policy',
+                action: 'BLOCK_NON_ISOLATED_BROADCAST',
+                operatorConfirmationState: 'REJECTED',
+                quoteIdentifiers: { route: routeChoice },
+                transactionHashes: {},
+                receiptStates: {},
+                actualAmounts: {},
+                failureStates: 'BLOCKED_PRE_BROADCAST_VALIDATION'
+            });
+            return {
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                executionMode,
+                blockReason: reason,
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
+        gates['BROADCAST_ISOLATION'] = 'PASSED';
+        gates['MANIFEST_READINESS'] = 'PASSED';
+        srcLiveBroadcastUrl = srcPolicy.broadcastUrls[0];
     }
     if (routeChoice === 'POLYGON_AMOY_TO_SEPOLIA') {
         gates['ROUTE_EVALUATION'] = 'POLYGON_AMOY_TO_SEPOLIA';
@@ -427,10 +742,47 @@ export async function runControlledCompositeTestnetExecution(options?: {
     gates['DESTINATION_CHAIN_ID'] = `${destChain.chainId} (Arbitrum Sepolia)`;
     const rpcTimeoutMs = options?.rpcTimeoutMs && options.rpcTimeoutMs > 0 ? options.rpcTimeoutMs : DEFAULT_RPC_TIMEOUT_MS;
     const providerFactory = options?.providerFactory || createManagedJsonRpcProvider;
-    const srcRpcUrl = defaultChainRegistry.getHealthyRPC('sepolia');
-    const dstRpcUrl = defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
+    const srcReadPolicy = enforceCuratedTestnetExecutionPolicy({
+        networkId: 'sepolia',
+        expectedChainId: sourceChain.chainId,
+        executionMode: 'READ_ONLY',
+        env: options?.env,
+        operatorIds: {
+            primaryRead: options?.operatorIds?.sourcePrimary,
+            secondaryRead: options?.operatorIds?.sourceSecondary,
+            broadcast: options?.operatorIds?.sourceBroadcast
+        },
+        approvedOperators: options?.approvedOperators
+    });
+    const dstReadPolicy = enforceCuratedTestnetExecutionPolicy({
+        networkId: 'arbitrum_sepolia',
+        expectedChainId: destChain.chainId,
+        executionMode: 'READ_ONLY',
+        env: options?.env,
+        operatorIds: {
+            primaryRead: options?.operatorIds?.destPrimary,
+            secondaryRead: options?.operatorIds?.destSecondary,
+            broadcast: options?.operatorIds?.destBroadcast
+        },
+        approvedOperators: options?.approvedOperators
+    });
+    if (!srcReadPolicy.allowed || !dstReadPolicy.allowed) {
+        gates['CURATED_NETWORK_POLICY'] = 'FAILED';
+        return {
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            executionMode,
+            blockReason: `Curated testnet policy rejected network identity`,
+            preBroadcastGates: gates,
+            diagnostics,
+            operatorAuditLogs: auditLogs
+        };
+    }
+    gates['CURATED_NETWORK_POLICY'] = 'PASSED (Read-Only Inventory Verified)';
+    const srcRpcUrl = srcReadPolicy.readOnlyUrls[0] || defaultChainRegistry.getHealthyRPC('sepolia');
+    const dstRpcUrl = dstReadPolicy.readOnlyUrls[0] || defaultChainRegistry.getHealthyRPC('arbitrum_sepolia');
     let srcProvider: ManagedRpcProvider | null = null;
     let dstProvider: ManagedRpcProvider | null = null;
+    let broadcastProvider: ManagedRpcProvider | null = null;
     try {
         try {
             srcProvider = providerFactory({
@@ -541,6 +893,10 @@ export async function runControlledCompositeTestnetExecution(options?: {
             sqrtPriceLimitX96: 0n
         }
     ]);
+    const sourceQuoteObservedAtMs = validateAuthoritativeTimestampMs(
+        options?.quoteTimestampMs ?? Date.now(),
+        'sourceQuoteTimestampMs'
+    );
     const sourceSwapQuote = {
         protocol: 'UNISWAP_V3',
         sourceChainId: 'sepolia',
@@ -556,7 +912,9 @@ export async function runControlledCompositeTestnetExecution(options?: {
     gates['SOURCE_AMM_QUOTE'] = `Quoted ${formatEther(inputAmountEthRaw)} ETH -> ${formatUnits(expectedUsdcOutRaw, 6)} USDC (Min: ${formatUnits(minUsdcOutRaw, 6)} USDC)`;
     readOnlyEvidence['SOURCE_SWAP_CALLED'] = true;
     readOnlyEvidence['SOURCE_EXPECTED_OUT_RAW'] = expectedUsdcOutRaw;
+    const quoteProvider: BridgeQuoteProviderLike = options?.bridgeQuoteProvider || defaultAcrossProvider;
     let liveBridgeQuote: any = null;
+    let hasAuthenticInitialBridgeQuote = false;
     try {
         const bridgeQuoteReq: QuoteRequest = {
             sourceChainId: 'sepolia',
@@ -568,7 +926,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             recipientAddress: userAddress,
             slippageTolerancePercent: 0.5
         };
-        liveBridgeQuote = await defaultAcrossProvider.getQuote(bridgeQuoteReq);
+        liveBridgeQuote = await quoteProvider.getQuote(bridgeQuoteReq);
         if (!liveBridgeQuote || !liveBridgeQuote.isExecutable) {
             const fallbackDestOut = '2480000';
             const fallbackMinOut = '2467600';
@@ -588,6 +946,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             ]);
             liveBridgeQuote = {
                 isExecutable: true,
+                isSyntheticPreviewFallback: true,
                 protocol: 'ACROSS_V3',
                 sourceChainId: 'sepolia',
                 destinationChainId: 'arbitrum_sepolia',
@@ -596,6 +955,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
                 sourceAmountRaw: expectedUsdcOutRaw,
                 destinationAmountRaw: fallbackDestOut,
                 minimumDestinationAmountRaw: fallbackMinOut,
+                minDestinationAmountRaw: fallbackMinOut,
                 relayFee: '12500',
                 approvalTarget: srcSpokePool,
                 executionTarget: srcSpokePool,
@@ -603,11 +963,12 @@ export async function runControlledCompositeTestnetExecution(options?: {
                 gasEstimateUnits: 150000,
                 quoteExpiryTimestamp: Math.floor(Date.now() / 1000) + 300
             };
-            gates['BRIDGE_QUOTE_STATUS'] = `Simulated Fallback: ${formatUnits(fallbackDestOut, 6)} USDC destination output`;
+            gates['BRIDGE_QUOTE_STATUS'] = `Preview Fallback (Non-Live Only): ${formatUnits(fallbackDestOut, 6)} USDC destination output`;
             readOnlyEvidence['BRIDGE_QUOTE_EXECUTABLE'] = true;
             readOnlyEvidence['BRIDGE_ESTIMATED_OUT_RAW'] = fallbackDestOut;
         }
         else {
+            hasAuthenticInitialBridgeQuote = true;
             gates['BRIDGE_QUOTE_STATUS'] = `Executable: ${formatUnits(liveBridgeQuote.destinationAmountRaw, 6)} USDC destination output`;
             readOnlyEvidence['BRIDGE_QUOTE_EXECUTABLE'] = true;
             readOnlyEvidence['BRIDGE_ESTIMATED_OUT_RAW'] = liveBridgeQuote.destinationAmountRaw;
@@ -632,6 +993,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
         ]);
         liveBridgeQuote = {
             isExecutable: true,
+            isSyntheticPreviewFallback: true,
             protocol: 'ACROSS_V3',
             sourceChainId: 'sepolia',
             destinationChainId: 'arbitrum_sepolia',
@@ -640,6 +1002,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             sourceAmountRaw: expectedUsdcOutRaw,
             destinationAmountRaw: fallbackDestOut,
             minimumDestinationAmountRaw: fallbackMinOut,
+            minDestinationAmountRaw: fallbackMinOut,
             relayFee: '12500',
             approvalTarget: srcSpokePool,
             executionTarget: srcSpokePool,
@@ -647,7 +1010,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             gasEstimateUnits: 150000,
             quoteExpiryTimestamp: Math.floor(Date.now() / 1000) + 300
         };
-        gates['BRIDGE_QUOTE_STATUS'] = `Simulated Fallback: ${formatUnits(fallbackDestOut, 6)} USDC destination output`;
+        gates['BRIDGE_QUOTE_STATUS'] = `Preview Fallback (Non-Live Only): ${formatUnits(fallbackDestOut, 6)} USDC destination output`;
         readOnlyEvidence['BRIDGE_QUOTE_EXECUTABLE'] = true;
         readOnlyEvidence['BRIDGE_ESTIMATED_OUT_RAW'] = fallbackDestOut;
     }
@@ -816,7 +1179,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             };
         }
         if (diagnostics.fundingStatus === 'INSUFFICIENT') {
-            gates['FUNDING_STATUS'] = 'FAIL_CLOSED (Signer balance is insufficient for 0.001 ETH swap + gas)';
+            gates['FUNDING_STATUS'] = 'FAIL_CLOSED (Signer balance is below 0.22 ETH Q5 minimum wallet floor)';
             gates['BROADCAST_STATUS'] = 'BLOCKED_INSUFFICIENT_NATIVE_BALANCE';
             logAudit({
                 mode: executionMode,
@@ -857,6 +1220,12 @@ export async function runControlledCompositeTestnetExecution(options?: {
         }
     }
     let sourceGasEst = 0n;
+    let sourceSimObservedAtMs: number | undefined = options?.simulationTimestampMs !== undefined
+        ? validateAuthoritativeTimestampMs(options.simulationTimestampMs, 'options.simulationTimestampMs', {
+            notBeforeMs: sourceQuoteObservedAtMs,
+            notBeforeLabel: 'sourceQuoteTimestampMs'
+        })
+        : undefined;
     try {
         const simTx = {
             from: userAddress,
@@ -882,10 +1251,21 @@ export async function runControlledCompositeTestnetExecution(options?: {
         try {
             sourceGasEst = await srcProvider.estimateGas(simTx);
         }
-        catch {
+        catch (estErr: any) {
+            if (executionMode === 'LIVE_TESTNET') {
+                throw new Error(`LIVE_TESTNET eth_estimateGas failed (synthetic fallback prohibited): ${estErr?.message || estErr}`);
+            }
             sourceGasEst = 180000n;
         }
         const gasWithMargin = (sourceGasEst * 120n) / 100n;
+        sourceSimObservedAtMs = validateAuthoritativeTimestampMs(
+            options?.simulationTimestampMs ?? Date.now(),
+            'sourceSimulationTimestampMs',
+            {
+                notBeforeMs: sourceQuoteObservedAtMs,
+                notBeforeLabel: 'sourceQuoteTimestampMs'
+            }
+        );
         gates['SOURCE_SWAP_PREFLIGHT'] = `Passed (eth_call OK, gasEstimate: ${sourceGasEst}, with 120% margin: ${gasWithMargin})`;
         readOnlyEvidence['SOURCE_SWAP_SIMULATED'] = true;
     }
@@ -927,6 +1307,23 @@ export async function runControlledCompositeTestnetExecution(options?: {
             }
         };
     }
+    if (!hasAuthenticInitialBridgeQuote || liveBridgeQuote?.isSyntheticPreviewFallback) {
+        gates['BRIDGE_QUOTE_STATUS'] = 'BLOCKED: Synthetic bridge preview quote is prohibited in LIVE_TESTNET execution mode';
+        return {
+            status: 'BLOCKED_LIVE_BRIDGE_QUOTE',
+            executionMode,
+            blockReason: 'LIVE_TESTNET prohibits synthetic bridge quote fallback; authentic live bridge quote unavailable.',
+            planId: plan.planId,
+            plan,
+            sourceTxHash: null,
+            bridgeTxHash: null,
+            destinationTxHash: null,
+            preBroadcastGates: gates,
+            diagnostics,
+            operatorAuditLogs: auditLogs
+        };
+    }
+    const initialMinBridgeRaw = liveBridgeQuote.minDestinationAmountRaw ?? liveBridgeQuote.minimumDestinationAmountRaw ?? '0';
     const sourcePreSummary = formatSourcePreExecutionSummary({
         mode: executionMode,
         sourceChain: 'Ethereum Sepolia (11155111)',
@@ -937,7 +1334,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
         expectedSourceOutput: `${formatUnits(expectedUsdcOutRaw, 6)} USDC`,
         minSourceOutput: `${formatUnits(minUsdcOutRaw, 6)} USDC`,
         expectedBridgeOutput: `${formatUnits(liveBridgeQuote.destinationAmountRaw, 6)} USDC`,
-        minBridgeOutput: `${formatUnits(liveBridgeQuote.minDestinationAmountRaw, 6)} USDC`,
+        minBridgeOutput: `${formatUnits(initialMinBridgeRaw, 6)} USDC`,
         sourceGasEst: `${sourceGasEst.toString()} units (Buffer: 120%)`,
         bridgeGasEst: '120000 units (Buffer: 120%)',
         recipient: userAddress,
@@ -996,26 +1393,161 @@ export async function runControlledCompositeTestnetExecution(options?: {
         receiptStates: {},
         actualAmounts: {}
     });
-    const rawKey = process.env.TESTNET_PRIVATE_KEY!.trim();
-    const wallet = new Wallet(rawKey, srcProvider as any);
+    if (signerAuthority.mode === 'NONE_CONFIGURED' && !options?.liveExecutionAdapter?.sendSwapTransaction) {
+        return {
+            status: 'BLOCKED_NO_FUNDED_KEY',
+            executionMode,
+            blockReason: 'BLOCKED_NO_FUNDED_KEY: Missing authorized signer authority in execution runtime environment.',
+            planId: plan.planId,
+            plan,
+            preBroadcastGates: gates,
+            diagnostics,
+            operatorAuditLogs: auditLogs
+        };
+    }
+    if (
+        !options?.liveExecutionAdapter?.sendSwapTransaction ||
+        !options?.liveExecutionAdapter?.sendApproveTransaction ||
+        !options?.liveExecutionAdapter?.sendBridgeTransaction
+    ) {
+        if (!srcLiveBroadcastUrl) {
+            return {
+                status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+                executionMode,
+                blockReason: 'Isolated broadcast provider URL required prior to LIVE_TESTNET signing',
+                planId: plan.planId,
+                plan,
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
+        broadcastProvider = providerFactory({
+            rpcUrl: srcLiveBroadcastUrl,
+            chainId: srcChainId,
+            chainKey: 'sepolia_broadcast',
+            timeoutMs: rpcTimeoutMs
+        });
+    }
+    const buildStepSigner = (stepOpts: {
+        readonly quoteTimestampMs?: number;
+        readonly simulationTimestampMs?: number;
+        readonly quotedAmountOutRaw?: bigint;
+        readonly expectedMinimumAmountOutRaw?: bigint;
+    }) => {
+        const validatedQuoteTs = validateAuthoritativeTimestampMs(
+            stepOpts.quoteTimestampMs,
+            'stepQuoteTimestampMs'
+        );
+        const validatedSimTs = validateAuthoritativeTimestampMs(
+            stepOpts.simulationTimestampMs,
+            'stepSimulationTimestampMs',
+            {
+                notBeforeMs: validatedQuoteTs,
+                notBeforeLabel: 'stepQuoteTimestampMs'
+            }
+        );
+        if (
+            stepOpts.quotedAmountOutRaw !== undefined &&
+            (stepOpts.quotedAmountOutRaw <= 0n ||
+                (stepOpts.expectedMinimumAmountOutRaw !== undefined &&
+                    (stepOpts.expectedMinimumAmountOutRaw <= 0n ||
+                        stepOpts.expectedMinimumAmountOutRaw > stepOpts.quotedAmountOutRaw)))
+        ) {
+            throw new Error(
+                `INVALID_STEP_QUOTE_BINDING: quotedAmountOutRaw=${String(stepOpts.quotedAmountOutRaw)} vs expectedMinimumAmountOutRaw=${String(stepOpts.expectedMinimumAmountOutRaw)}`
+            );
+        }
+        return signerAuthority.mode === 'KMS'
+            ? new ControlledKmsEthersSigner({
+                kmsSigner: signerAuthority.kmsSigner,
+                provider: broadcastProvider as any,
+                readProvider: srcProvider,
+                expectedChainId: srcChainId,
+                scope: 'TESTNET',
+                operatorConfirmationToken: options?.operatorConfirmationToken,
+                operatorConfirmationTokenProvider: options?.operatorConfirmationTokenProvider,
+                quoteTimestampMs: validatedQuoteTs,
+                simulationTimestampMs: validatedSimTs,
+                quotedAmountOutRaw: stepOpts.quotedAmountOutRaw,
+                expectedMinimumAmountOutRaw: stepOpts.expectedMinimumAmountOutRaw,
+                auditTrail: options?.kmsAuditTrail
+            })
+            : signerAuthority.mode === 'SCOPED_KEY'
+                ? new Wallet(signerAuthority.rawKey, broadcastProvider as any)
+                : null;
+    };
+    const sourceQuotedOutBig = BigInt(expectedUsdcOutRaw);
+    const sourceMinOutBig = BigInt(minUsdcOutRaw);
+    if (sourceQuotedOutBig <= 0n || sourceMinOutBig <= 0n || sourceMinOutBig > sourceQuotedOutBig) {
+        return {
+            status: 'BLOCKED_PRE_BROADCAST_VALIDATION',
+            executionMode,
+            blockReason: `Invalid source swap quote metadata: minUsdcOutRaw=${sourceMinOutBig} vs expectedUsdcOutRaw=${sourceQuotedOutBig}`,
+            planId: plan.planId,
+            plan,
+            preBroadcastGates: gates,
+            diagnostics,
+            operatorAuditLogs: auditLogs
+        };
+    }
+    const validatedSourceQuoteObservedAtMs = validateAuthoritativeTimestampMs(
+        sourceQuoteObservedAtMs,
+        'sourceQuoteTimestampMs'
+    );
+    const validatedSourceSimObservedAtMs = validateAuthoritativeTimestampMs(
+        sourceSimObservedAtMs,
+        'sourceSimulationTimestampMs',
+        {
+            notBeforeMs: validatedSourceQuoteObservedAtMs,
+            notBeforeLabel: 'sourceQuoteTimestampMs'
+        }
+    );
+    const sourceSwapWallet = options?.liveExecutionAdapter?.sendSwapTransaction
+        ? null
+        : buildStepSigner({
+            quoteTimestampMs: validatedSourceQuoteObservedAtMs,
+            simulationTimestampMs: validatedSourceSimObservedAtMs,
+            quotedAmountOutRaw: sourceQuotedOutBig,
+            expectedMinimumAmountOutRaw: sourceMinOutBig
+        });
+    gates['SIGNER_AUTHORITY_MODE'] = signerAuthority.mode === 'KMS'
+        ? `KMS (${signerAuthority.providerType}:${signerAuthority.keyId})`
+        : signerAuthority.mode;
     let sourceTxHash: string | null = null;
     let sourceBlockNumber: number | undefined = undefined;
     let sourceGasUsed: string | undefined = undefined;
     let actualSwapOutputBig: bigint = 0n;
     const srcUsdcContract = new Contract(srcUsdcAddress, ERC20_ABI, srcProvider as any);
-    let srcUsdcBalBefore = 0n;
+    let srcUsdcBalBefore: bigint | undefined = undefined;
     try {
-        srcUsdcBalBefore = await srcUsdcContract.balanceOf(userAddress);
+        const balBefore = options?.liveExecutionAdapter?.readTokenBalance
+            ? await options.liveExecutionAdapter.readTokenBalance('sepolia', srcUsdcAddress, userAddress)
+            : await srcUsdcContract.balanceOf(userAddress);
+        srcUsdcBalBefore = BigInt(balBefore.toString());
     }
     catch {
-        srcUsdcBalBefore = 0n;
+        srcUsdcBalBefore = undefined;
     }
     try {
-        const swapTx = await wallet.sendTransaction({
-            to: swapRouterAddress,
-            data: swapCalldata,
-            value: BigInt(inputAmountEthRaw)
-        });
+        let dispatchSwapCalldata = swapCalldata;
+        if (!options?.liveExecutionAdapter?.sendSwapTransaction && signerAuthority.mode === 'KMS') {
+            const multicallDeadline = Math.floor(Date.now() / 1000) + Q5_APPROVED_MAX_FRESHNESS_SECONDS;
+            const multicallIface = new Interface(['function multicall(uint256 deadline, bytes[] data) payable returns (bytes[])']);
+            dispatchSwapCalldata = multicallIface.encodeFunctionData('multicall', [multicallDeadline, [swapCalldata]]);
+        }
+        const swapTx = options?.liveExecutionAdapter?.sendSwapTransaction
+            ? await options.liveExecutionAdapter.sendSwapTransaction({
+                to: swapRouterAddress,
+                data: swapCalldata,
+                value: BigInt(inputAmountEthRaw)
+            })
+            : await sourceSwapWallet!.sendTransaction({
+                to: swapRouterAddress,
+                data: dispatchSwapCalldata,
+                value: BigInt(inputAmountEthRaw),
+                gasLimit: (sourceGasEst * 120n) / 100n
+            });
         sourceTxHash = swapTx.hash;
         liveOnChainEvidence['sourceTxHash'] = sourceTxHash;
         liveOnChainEvidence['sourceSwapTxHash'] = sourceTxHash;
@@ -1047,26 +1579,30 @@ export async function runControlledCompositeTestnetExecution(options?: {
         sourceGasUsed = receipt.gasUsed?.toString();
         liveOnChainEvidence['sourceBlockNumber'] = sourceBlockNumber;
         liveOnChainEvidence['sourceReceiptStatus'] = 'SUCCESS (1)';
-        let srcUsdcBalAfter = srcUsdcBalBefore;
+        let srcUsdcBalAfter: bigint | undefined = undefined;
         try {
-            srcUsdcBalAfter = await srcUsdcContract.balanceOf(userAddress);
+            const balAfter = options?.liveExecutionAdapter?.readTokenBalance
+                ? await options.liveExecutionAdapter.readTokenBalance('sepolia', srcUsdcAddress, userAddress)
+                : await srcUsdcContract.balanceOf(userAddress);
+            srcUsdcBalAfter = BigInt(balAfter.toString());
         }
         catch {
-            srcUsdcBalAfter = srcUsdcBalBefore;
+            srcUsdcBalAfter = undefined;
         }
+        const hasVerifiedBalancePair = srcUsdcBalBefore !== undefined && srcUsdcBalAfter !== undefined;
         try {
-            const extractionResult = extractActualSourceSwapOutput({
+            const extractionResult = verifyLiveSourceSwapOutput({
                 receipt,
+                expectedTxHash: sourceTxHash,
                 expectedTokenOutAddress: srcUsdcAddress,
                 recipientAddress: userAddress,
                 minimumAmountOutRaw: minUsdcOutRaw,
                 sourceChainId: 'sepolia',
-                balanceBeforeRaw: srcUsdcBalBefore,
-                balanceAfterRaw: srcUsdcBalAfter > srcUsdcBalBefore ? srcUsdcBalAfter : undefined,
-                fallbackAmountRaw: expectedUsdcOutRaw
+                balanceBeforeRaw: hasVerifiedBalancePair ? srcUsdcBalBefore : undefined,
+                balanceAfterRaw: hasVerifiedBalancePair ? srcUsdcBalAfter : undefined
             });
             actualSwapOutputBig = extractionResult.actualAmountBig;
-            gates['ACTUAL_OUTPUT_EXTRACTION'] = `Authoritatively extracted ${actualSwapOutputBig.toString()} raw USDC (${formatUnits(actualSwapOutputBig, 6)} USDC)`;
+            gates['ACTUAL_OUTPUT_EXTRACTION'] = `Authoritatively extracted ${actualSwapOutputBig.toString()} raw USDC (${formatUnits(actualSwapOutputBig, 6)} USDC via ${extractionResult.extractionMethod})`;
             readOnlyEvidence['ACTUAL_SWAP_OUTPUT'] = actualSwapOutputBig.toString();
             liveOnChainEvidence['actualSwapOutputRaw'] = actualSwapOutputBig.toString();
             logAudit({
@@ -1118,6 +1654,9 @@ export async function runControlledCompositeTestnetExecution(options?: {
         };
     }
     let freshBridgeQuote: any = null;
+    let freshBridgeQuoteObservedAtMs: number | undefined = options?.quoteTimestampMs !== undefined
+        ? validateAuthoritativeTimestampMs(options.quoteTimestampMs, 'options.quoteTimestampMs')
+        : undefined;
     try {
         const freshBridgeReq: QuoteRequest = {
             sourceChainId: 'sepolia',
@@ -1129,13 +1668,25 @@ export async function runControlledCompositeTestnetExecution(options?: {
             recipientAddress: userAddress,
             slippageTolerancePercent: 0.5
         };
-        freshBridgeQuote = await defaultAcrossProvider.getQuote(freshBridgeReq);
+        freshBridgeQuote = await quoteProvider.getQuote(freshBridgeReq);
+        freshBridgeQuoteObservedAtMs = validateAuthoritativeTimestampMs(
+            options?.quoteTimestampMs ?? Date.now(),
+            'freshBridgeQuoteTimestampMs'
+        );
         const freshCheck = validateCrossChainQuoteExecutability(freshBridgeQuote);
-        if (!freshCheck.isExecutable || !freshBridgeQuote?.isExecutable) {
+        const freshDestRaw = String(freshBridgeQuote?.destinationAmountRaw ?? '').trim();
+        const freshMinDestRaw = String(freshBridgeQuote?.minDestinationAmountRaw ?? freshBridgeQuote?.minimumDestinationAmountRaw ?? '').trim();
+        const freshSourceAmountRaw = freshBridgeQuote?.sourceAmountRaw !== undefined ? String(freshBridgeQuote.sourceAmountRaw).trim() : undefined;
+        if (!freshCheck.isExecutable ||
+            !freshBridgeQuote?.isExecutable ||
+            freshBridgeQuote?.isSyntheticPreviewFallback === true ||
+            !EXACT_POSITIVE_INT_REGEX.test(freshDestRaw) ||
+            !EXACT_POSITIVE_INT_REGEX.test(freshMinDestRaw) ||
+            (freshSourceAmountRaw !== undefined && freshSourceAmountRaw !== actualSwapOutputBig.toString())) {
             return {
                 status: 'BLOCKED_POST_SWAP_BRIDGE_QUOTE',
                 executionMode,
-                blockReason: `Post-swap fresh bridge quote failed executability validation: ${freshCheck.unexecutableReason || freshBridgeQuote?.unexecutableReason}`,
+                blockReason: `Post-swap fresh bridge quote failed executability or amount integrity validation: ${freshCheck.unexecutableReason || freshBridgeQuote?.unexecutableReason || 'INVALID_QUOTE_AMOUNTS'}`,
                 sourceTxHash,
                 sourceBlockNumber,
                 actualSwapOutput: actualSwapOutputBig.toString(),
@@ -1160,13 +1711,14 @@ export async function runControlledCompositeTestnetExecution(options?: {
             operatorAuditLogs: auditLogs
         };
     }
+    const freshMinBridgeRaw = String(freshBridgeQuote.minDestinationAmountRaw ?? freshBridgeQuote.minimumDestinationAmountRaw);
     const bridgePreSummary = formatBridgePreExecutionSummary({
         sourceTxHash: sourceTxHash || 'UNKNOWN',
         sourceBlock: sourceBlockNumber || 0,
         actualSourceOutput: `${actualSwapOutputBig.toString()} raw units (${formatUnits(actualSwapOutputBig, 6)} USDC)`,
         bridgeInputAmount: `${actualSwapOutputBig.toString()} raw units`,
         bridgeOutput: `${freshBridgeQuote.destinationAmountRaw} raw units (${formatUnits(freshBridgeQuote.destinationAmountRaw, 6)} USDC)`,
-        minBridgeOutput: `${freshBridgeQuote.minDestinationAmountRaw} raw units (${formatUnits(freshBridgeQuote.minDestinationAmountRaw, 6)} USDC)`,
+        minBridgeOutput: `${freshMinBridgeRaw} raw units (${formatUnits(freshMinBridgeRaw, 6)} USDC)`,
         provider: 'Across Protocol V3',
         bridgeTarget: srcSpokePool,
         approvalTarget: srcSpokePool,
@@ -1230,12 +1782,22 @@ export async function runControlledCompositeTestnetExecution(options?: {
         receiptStates: { blockNumber: sourceBlockNumber },
         actualAmounts: { actualSwapOutputRaw: actualSwapOutputBig.toString() }
     });
+    const validatedFreshBridgeQuoteObservedAtMs = validateAuthoritativeTimestampMs(
+        freshBridgeQuoteObservedAtMs,
+        'freshBridgeQuoteTimestampMs'
+    );
     let approvalTxHash: string | null = null;
-    const usdcWithSigner = new Contract(srcUsdcAddress, ERC20_ABI, wallet);
+    const usdcReadOnly = options?.liveExecutionAdapter?.readAllowance && options?.liveExecutionAdapter?.sendApproveTransaction
+        ? null
+        : new Contract(srcUsdcAddress, ERC20_ABI, srcProvider as any);
     try {
-        const currentAllowance: bigint = await usdcWithSigner.allowance(userAddress, srcSpokePool);
+        const currentAllowance: bigint = options?.liveExecutionAdapter?.readAllowance
+            ? await options.liveExecutionAdapter.readAllowance(srcUsdcAddress, userAddress, srcSpokePool)
+            : await usdcReadOnly!.allowance(userAddress, srcSpokePool);
         if (currentAllowance < actualSwapOutputBig) {
-            const approveSim = await usdcWithSigner.approve.staticCall(srcSpokePool, actualSwapOutputBig);
+            const approveSim = options?.liveExecutionAdapter?.approveStaticCall
+                ? await options.liveExecutionAdapter.approveStaticCall(srcUsdcAddress, srcSpokePool, actualSwapOutputBig)
+                : await usdcReadOnly!.approve.staticCall(srcSpokePool, actualSwapOutputBig, { from: userAddress });
             if (!approveSim) {
                 return {
                     status: 'BLOCKED_BRIDGE_PREFLIGHT',
@@ -1249,10 +1811,31 @@ export async function runControlledCompositeTestnetExecution(options?: {
                     operatorAuditLogs: auditLogs
                 };
             }
-            const approveGasEst = await usdcWithSigner.approve.estimateGas(srcSpokePool, actualSwapOutputBig);
-            const approveTx = await usdcWithSigner.approve(srcSpokePool, actualSwapOutputBig, {
-                gasLimit: (approveGasEst * 120n) / 100n
-            });
+            const approvalSimObservedAtMs = validateAuthoritativeTimestampMs(
+                options?.simulationTimestampMs ?? Date.now(),
+                'approvalSimulationTimestampMs',
+                {
+                    notBeforeMs: validatedFreshBridgeQuoteObservedAtMs,
+                    notBeforeLabel: 'freshBridgeQuoteTimestampMs'
+                }
+            );
+            const approvalWallet = options?.liveExecutionAdapter?.sendApproveTransaction
+                ? null
+                : buildStepSigner({
+                    quoteTimestampMs: validatedFreshBridgeQuoteObservedAtMs,
+                    simulationTimestampMs: approvalSimObservedAtMs
+                });
+            const usdcWithSigner = options?.liveExecutionAdapter?.sendApproveTransaction
+                ? null
+                : new Contract(srcUsdcAddress, ERC20_ABI, approvalWallet || (srcProvider as any));
+            const approveGasEst = options?.liveExecutionAdapter?.sendApproveTransaction
+                ? 60000n
+                : await usdcWithSigner!.approve.estimateGas(srcSpokePool, actualSwapOutputBig);
+            const approveTx = options?.liveExecutionAdapter?.sendApproveTransaction
+                ? await options.liveExecutionAdapter.sendApproveTransaction(srcUsdcAddress, srcSpokePool, actualSwapOutputBig, (approveGasEst * 120n) / 100n)
+                : await usdcWithSigner!.approve(srcSpokePool, actualSwapOutputBig, {
+                    gasLimit: (approveGasEst * 120n) / 100n
+                });
             approvalTxHash = approveTx.hash;
             liveOnChainEvidence['approvalTxHash'] = approvalTxHash;
             const approveReceipt = await approveTx.wait(1);
@@ -1287,12 +1870,46 @@ export async function runControlledCompositeTestnetExecution(options?: {
             operatorAuditLogs: auditLogs
         };
     }
+    let bridgeSimObservedAtMs: number | undefined = options?.simulationTimestampMs !== undefined
+        ? validateAuthoritativeTimestampMs(options.simulationTimestampMs, 'options.simulationTimestampMs', {
+            notBeforeMs: validatedFreshBridgeQuoteObservedAtMs,
+            notBeforeLabel: 'freshBridgeQuoteTimestampMs'
+        })
+        : undefined;
     let freshBridgeCalldata = '0x';
     try {
         const safeRecipient = validateRecipientAddress(userAddress, 'sepolia');
         const inputToken = validateTokenAddress(srcUsdcAddress, 'sepolia');
         const outputToken = validateTokenAddress(dstUsdcAddress, 'arbitrum_sepolia');
-        const minDstAmount = BigInt(freshBridgeQuote.minDestinationAmountRaw);
+        const freshDestRawStr = String(freshBridgeQuote?.destinationAmountRaw ?? '').trim();
+        if (!EXACT_POSITIVE_INT_REGEX.test(freshDestRawStr) || !EXACT_POSITIVE_INT_REGEX.test(freshMinBridgeRaw)) {
+            return {
+                status: 'BLOCKED_BRIDGE_PREFLIGHT',
+                executionMode,
+                blockReason: 'Fresh bridge quote output bounds are missing or invalid prior to calldata encoding.',
+                sourceTxHash,
+                sourceBlockNumber,
+                actualSwapOutputRaw: actualSwapOutputBig.toString(),
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
+        const expectedDstAmount = BigInt(freshDestRawStr);
+        const minDstAmount = BigInt(freshMinBridgeRaw);
+        if (minDstAmount <= 0n || expectedDstAmount <= 0n || minDstAmount > expectedDstAmount) {
+            return {
+                status: 'BLOCKED_BRIDGE_PREFLIGHT',
+                executionMode,
+                blockReason: `Fresh bridge quote minimum output (${minDstAmount}) exceeds quoted output (${expectedDstAmount}).`,
+                sourceTxHash,
+                sourceBlockNumber,
+                actualSwapOutputRaw: actualSwapOutputBig.toString(),
+                preBroadcastGates: gates,
+                diagnostics,
+                operatorAuditLogs: auditLogs
+            };
+        }
         freshBridgeCalldata = spokePoolInterface.encodeFunctionData('depositV3', [
             safeRecipient.toLowerCase(),
             safeRecipient.toLowerCase(),
@@ -1303,7 +1920,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
             BigInt(dstChainId),
             ZERO_ADDRESS,
             Math.floor(Date.now() / 1000),
-            Math.floor(Date.now() / 1000) + 7200,
+            Math.floor(Date.now() / 1000) + Q5_APPROVED_MAX_FRESHNESS_SECONDS,
             0,
             '0x'
         ]);
@@ -1355,6 +1972,14 @@ export async function runControlledCompositeTestnetExecution(options?: {
             };
         }
         const bridgeGasEst = await srcProvider.estimateGas(bridgeSimTx);
+        bridgeSimObservedAtMs = validateAuthoritativeTimestampMs(
+            options?.simulationTimestampMs ?? Date.now(),
+            'bridgeSimulationTimestampMs',
+            {
+                notBeforeMs: validatedFreshBridgeQuoteObservedAtMs,
+                notBeforeLabel: 'freshBridgeQuoteTimestampMs'
+            }
+        );
         gates['FINAL_BRIDGE_PREFLIGHT'] = `Passed (eth_call OK, gasEstimate: ${bridgeGasEst})`;
     }
     catch (bPreErr: any) {
@@ -1375,10 +2000,12 @@ export async function runControlledCompositeTestnetExecution(options?: {
     let bridgeTxHash: string | null = null;
     let bridgeBlockNumber: number | undefined = undefined;
     let bridgeGasUsed: string | undefined = undefined;
-    const dstUsdcContract = new Contract(dstUsdcAddress, ERC20_ABI, dstProvider as any);
+    const dstUsdcContract = options?.liveExecutionAdapter?.readTokenBalance ? null : new Contract(dstUsdcAddress, ERC20_ABI, dstProvider as any);
     let dstUsdcBalBefore = 0n;
     try {
-        dstUsdcBalBefore = await dstUsdcContract.balanceOf(userAddress);
+        dstUsdcBalBefore = options?.liveExecutionAdapter?.readTokenBalance
+            ? await options.liveExecutionAdapter.readTokenBalance('arbitrum_sepolia', dstUsdcAddress, userAddress)
+            : await dstUsdcContract!.balanceOf(userAddress);
     }
     catch {
         dstUsdcBalBefore = 0n;
@@ -1390,12 +2017,35 @@ export async function runControlledCompositeTestnetExecution(options?: {
             data: freshBridgeCalldata,
             value: 0n
         });
-        const bridgeTx = await wallet.sendTransaction({
-            to: srcSpokePool,
-            data: freshBridgeCalldata,
-            value: 0n,
-            gasLimit: (bridgeGasEst * 120n) / 100n
-        });
+        const validatedBridgeSimTimestampMs = validateAuthoritativeTimestampMs(
+            bridgeSimObservedAtMs,
+            'bridgeSimulationTimestampMs',
+            {
+                notBeforeMs: validatedFreshBridgeQuoteObservedAtMs,
+                notBeforeLabel: 'freshBridgeQuoteTimestampMs'
+            }
+        );
+        const bridgeWallet = options?.liveExecutionAdapter?.sendBridgeTransaction
+            ? null
+            : buildStepSigner({
+                quoteTimestampMs: validatedFreshBridgeQuoteObservedAtMs,
+                simulationTimestampMs: validatedBridgeSimTimestampMs,
+                quotedAmountOutRaw: BigInt(freshBridgeQuote.destinationAmountRaw),
+                expectedMinimumAmountOutRaw: BigInt(freshMinBridgeRaw)
+            });
+        const bridgeTx = options?.liveExecutionAdapter?.sendBridgeTransaction
+            ? await options.liveExecutionAdapter.sendBridgeTransaction({
+                to: srcSpokePool,
+                data: freshBridgeCalldata,
+                value: 0n,
+                gasLimit: (bridgeGasEst * 120n) / 100n
+            })
+            : await bridgeWallet!.sendTransaction({
+                to: srcSpokePool,
+                data: freshBridgeCalldata,
+                value: 0n,
+                gasLimit: (bridgeGasEst * 120n) / 100n
+            });
         bridgeTxHash = bridgeTx.hash;
         liveOnChainEvidence['bridgeTxHash'] = bridgeTxHash;
         liveOnChainEvidence['bridgeDepositTxHash'] = bridgeTxHash;
@@ -1452,7 +2102,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
     const maxPollDurationMs = 600000;
     while (Date.now() - pollStart < maxPollDurationMs) {
         try {
-            const status = await defaultAcrossProvider.getStatus(bridgeTxHash!, freshBridgeQuote);
+            const status = await (quoteProvider.getStatus ? quoteProvider.getStatus(bridgeTxHash!, freshBridgeQuote) : defaultAcrossProvider.getStatus(bridgeTxHash!, freshBridgeQuote));
             if (status.state === 'DESTINATION_FILLED' && status.destinationTxHash) {
                 destinationTxHash = status.destinationTxHash;
                 break;
@@ -1502,7 +2152,9 @@ export async function runControlledCompositeTestnetExecution(options?: {
         destinationBlockNumber = destReceipt.blockNumber;
         liveOnChainEvidence['destinationBlockNumber'] = destinationBlockNumber;
         liveOnChainEvidence['destinationReceiptStatus'] = 'SUCCESS (1)';
-        const dstUsdcBalAfter = await dstUsdcContract.balanceOf(userAddress);
+        const dstUsdcBalAfter = options?.liveExecutionAdapter?.readTokenBalance
+            ? await options.liveExecutionAdapter.readTokenBalance('arbitrum_sepolia', dstUsdcAddress, userAddress)
+            : await dstUsdcContract!.balanceOf(userAddress);
         const deliveredBig = dstUsdcBalAfter - dstUsdcBalBefore;
         deliveredAmountRaw = deliveredBig.toString();
         liveOnChainEvidence['deliveredDestinationAmountRaw'] = deliveredAmountRaw;
@@ -1587,6 +2239,7 @@ export async function runControlledCompositeTestnetExecution(options?: {
         };
     }
     finally {
+        await safeDestroyProvider(broadcastProvider);
         await safeDestroyProvider(srcProvider);
         await safeDestroyProvider(dstProvider);
     }

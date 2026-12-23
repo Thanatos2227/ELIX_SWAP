@@ -1,12 +1,24 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { Interface } from 'ethers';
 import { verifyDestinationSettlement, AuthoritativeDestinationVerificationParams } from '../packages/execution/src/crosschain/authoritativeDestinationVerifier';
 import { defaultSettlementTelemetry, SettlementTelemetry } from '../packages/execution/src/crosschain/settlementTelemetry';
 import { CrossChainTracker } from '../packages/execution/src/crosschain/crossChainTracker';
+import {
+    ExecutionIntegrationPipeline,
+    areEquivalentStage17DestinationTxHashes,
+    canonicalizeStage17DestinationTxHash,
+    isValidDestinationTxHash
+} from '../packages/execution/src/crosschain/executionIntegrationPipeline';
+import { sealPlan } from '../packages/execution/src/executionPlanBuilder';
+import { ACROSS_V3_INTERFACE, CrossChainStatusReconciler, CrossChainRecoveryEngine, SQLiteCrossChainStateRepository, ActiveCrossChainOrder, ExecutionCoordinator } from '../packages/execution/src';
 import { TERMINAL_SETTLEMENT_STATES, validateSettlementStateTransition, InMemoryCrossChainStateRepository } from '../packages/execution/src/persistence/repository';
 import { SettlementFinalityBreachError, DestinationEvidenceMismatchError, ReorgDetectedError, EvidenceConflictError } from '../packages/contracts/src/errors';
 import { defaultChainRegistry } from '../packages/chains/src/registry';
+import { ExecutionPlan, Token } from '../packages/types/src/index';
 const ARB_CHAIN_ID = 42161;
 const POL_CHAIN_ID = 137;
 const ETH_CHAIN_ID = 1;
@@ -1073,15 +1085,22 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
         it('13.1 Quorum consensus: Provider A (Success) + Provider B (Success) -> Confirmed', async () => {
             const tracker = new CrossChainTracker();
             const mockProvider = {
-                getTransactionReceipt: async () => ({ status: 1, blockNumber: 1000 })
+                getTransactionReceipt: async () => ({
+                    status: 1,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                })
             };
             const res = await tracker.verifyDestinationSettlement({
                 destinationChainId: String(ARB_CHAIN_ID),
                 destinationTxHash: CANONICAL_TX_HASH,
                 expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
                 provider: mockProvider
             });
             assert.strictEqual(res.isVerified, true);
+            assert.strictEqual(res.txConfirmed, true);
         });
         it('13.2 Disagreeing provider (Receipt missing) fails closed as pending', async () => {
             const tracker = new CrossChainTracker();
@@ -1620,8 +1639,8 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     expectedMinAmountRaw: MIN_AMOUNT,
                     expectedBlockHash: CANONICAL_BLOCK_HASH,
                     providerStatus,
-                    preBridgeBalanceRaw: 0n,
-                    currentBalanceRaw: hasBalanceDelta ? EXPECTED_AMOUNT : 0n,
+                    preBridgeBalanceRaw: hasBalanceDelta ? 0n : undefined,
+                    currentBalanceRaw: hasBalanceDelta ? EXPECTED_AMOUNT : undefined,
                     receipt: hasReceipt ? {
                         status: receiptStatus,
                         blockNumber: 1000,
@@ -1725,6 +1744,2716 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
             tel.clear();
             assert.strictEqual(tel.getRecords().length, 0);
             assert.strictEqual(tel.getLatestRecord(), null);
+        });
+    });
+
+    describe('Suite 26: Task 110 Residual Destination Receipt & Reconciliation Integrity', () => {
+        const OTHER_TX_HASH = '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+
+        it('26.1 Fails closed with STATUS_CONFLICT when receipt transactionHash mismatches destinationTxHash', () => {
+            const res = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                receipt: {
+                    status: 1,
+                    transactionHash: OTHER_TX_HASH,
+                    blockNumber: 1000,
+                    blockHash: CANONICAL_BLOCK_HASH,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(res.settlementStatus, 'STATUS_CONFLICT');
+            assert.strictEqual(res.primaryEvidenceTier, 'TIER_1_ONCHAIN_RECEIPT');
+            assert.strictEqual(res.deliveredToExpectedRecipient, false);
+        });
+
+        it('26.2 Preserves legitimate RPC receipts that omit transactionHash', () => {
+            const res = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                receipt: {
+                    status: 1,
+                    blockNumber: 1000,
+                    blockHash: CANONICAL_BLOCK_HASH,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(res.settlementStatus, 'DESTINATION_SETTLED');
+            assert.strictEqual(res.actualDeliveredAmountRaw, EXPECTED_AMOUNT.toString());
+        });
+
+        it('26.3 Detects Transfer-vs-balance contradictions across sub-minimum, negative, and pre-funded zero-delta combinations while keeping Tier 4 fallback intact', () => {
+            // Transfer >= min vs positive delta < min
+            const conflictLowDelta = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 500_000_000n,
+                currentBalanceRaw: 520_000_000n,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(conflictLowDelta.settlementStatus, 'STATUS_CONFLICT');
+
+            // Transfer < min vs balance delta >= min
+            const conflictLowTransfer = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 0n,
+                currentBalanceRaw: EXPECTED_AMOUNT,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, 10_000_000n)]
+                }
+            });
+            assert.strictEqual(conflictLowTransfer.settlementStatus, 'STATUS_CONFLICT');
+
+            // Transfer > 0 vs zero delta on non-zero pre-bridge balance
+            const conflictZeroDeltaNonZeroPre = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 50_000_000n,
+                currentBalanceRaw: 50_000_000n,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(conflictZeroDeltaNonZeroPre.settlementStatus, 'STATUS_CONFLICT');
+
+            // Transfer > 0 vs negative delta
+            const conflictNegativeDelta = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 50_000_000n,
+                currentBalanceRaw: 10_000_000n,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(conflictNegativeDelta.settlementStatus, 'STATUS_CONFLICT');
+
+            // Missing Transfer log still settles cleanly via Tier 4 balance delta
+            const tier4Fallback = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 10_000_000n,
+                currentBalanceRaw: 10_000_000n + EXPECTED_AMOUNT,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: []
+                }
+            });
+            assert.strictEqual(tier4Fallback.settlementStatus, 'DESTINATION_SETTLED');
+            assert.strictEqual(tier4Fallback.primaryEvidenceTier, 'TIER_4_RECIPIENT_BALANCE_DELTA');
+            assert.strictEqual(tier4Fallback.actualDeliveredAmountRaw, EXPECTED_AMOUNT.toString());
+        });
+
+        it('26.4 CrossChainStatusReconciler refuses SETTLED on SQLite FK violation or DB write failure and preserves idempotency on valid persistence', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task110_reconcile_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const arbUsdcToken = { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' };
+            const polUsdcToken = { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' };
+            const quote: any = {
+                provider: 'ACROSS',
+                providerName: 'Across',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceToken: polUsdcToken,
+                destinationToken: arbUsdcToken,
+                sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+                destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+                minDestinationAmountRaw: MIN_AMOUNT.toString(),
+                recipient: USER_WALLET,
+                executionTarget: ARB_SPOKE_POOL,
+                approvalTarget: ARB_SPOKE_POOL,
+                calldata: '0x',
+                value: '0',
+                quoteTimestamp: Date.now(),
+                expiration: Date.now() + 300000,
+                routeIdentifier: 'across-pol-arb',
+                bridgeFeeUSD: 0.1,
+                relayerFee: '0.01%',
+                gasEstimateUSD: 0.1,
+                estimatedTransferTimeSec: 30,
+                securityRating: 'A+'
+            };
+            const rpcClient: any = {
+                getTransactionReceipt: async () => ({
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    blockHash: CANONICAL_BLOCK_HASH,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                })
+            };
+            const aggregator: any = {
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'DESTINATION_FILLED',
+                        destinationTxHash: CANONICAL_TX_HASH,
+                        timestamp: Date.now()
+                    })
+                })
+            };
+            try {
+                // 1. Orphaned provider order (seed without parent intent row using a raw sqlite connection with FK temporarily disabled)
+                //    so real SQLite FOREIGN KEY constraint fires on recordSettlement -> reconciler must refuse SETTLED
+                const sqliteMod = await import('node:sqlite');
+                const seedDb = new sqliteMod.DatabaseSync(dbPath);
+                seedDb.exec('PRAGMA foreign_keys = OFF;');
+                seedDb.prepare(`
+                    INSERT INTO provider_orders (
+                        order_id, intent_id, provider, source_chain_id, destination_chain_id,
+                        source_tx_hash, destination_tx_hash, recipient, quote_json, status, error_message,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `).run(
+                    'order-orphan-fk',
+                    'intent-missing-parent',
+                    'ACROSS',
+                    'polygon',
+                    'arbitrum',
+                    OTHER_TX_HASH,
+                    CANONICAL_TX_HASH,
+                    USER_WALLET,
+                    JSON.stringify(quote),
+                    'SOURCE_CONFIRMED',
+                    null,
+                    Date.now(),
+                    Date.now()
+                );
+                seedDb.close();
+                const reconciler = new CrossChainStatusReconciler({ repository: repo, rpcClient, aggregator });
+                const orphanRes = await reconciler.reconcileOrder('order-orphan-fk');
+                assert.strictEqual(orphanRes.status, 'STATUS_UNKNOWN');
+                assert.strictEqual(orphanRes.actionTaken, 'SETTLEMENT_PERSISTENCE_FAILED');
+                const persistedOrphan = await repo.getProviderOrder('order-orphan-fk');
+                assert.strictEqual(persistedOrphan?.status, 'SOURCE_CONFIRMED');
+
+                // 2. Valid parent intent + order succeeds on SQLite and remains idempotent on repeat
+                await repo.createIntent({
+                    intentId: 'intent-valid-sqlite',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '110001',
+                    deadline: Date.now() + 600000,
+                    destinationTxHash: CANONICAL_TX_HASH,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                await repo.createProviderOrder({
+                    orderId: 'order-valid-sqlite',
+                    intentId: 'intent-valid-sqlite',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: OTHER_TX_HASH,
+                    destinationTxHash: CANONICAL_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'SOURCE_CONFIRMED' as any,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                const validRes = await reconciler.reconcileOrder('order-valid-sqlite');
+                assert.strictEqual(validRes.status, 'SETTLED');
+                assert.strictEqual(validRes.actionTaken, 'RECONCILED_ON_CHAIN_RECEIPT_SETTLED');
+                const repeatRes = await reconciler.reconcileOrder('order-valid-sqlite');
+                assert.strictEqual(repeatRes.status, 'SETTLED');
+                assert.strictEqual(repeatRes.actionTaken, 'ALREADY_SETTLED_PRESERVED');
+
+                // 3. In-memory DB write failure on recordSettlement refuses SETTLED and leaves intent uncommitted
+                const memRepo = new InMemoryCrossChainStateRepository();
+                await memRepo.createIntent({
+                    intentId: 'intent-mem-fail',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '110002',
+                    deadline: Date.now() + 600000,
+                    destinationTxHash: CANONICAL_TX_HASH,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                memRepo.recordSettlement = async () => {
+                    throw new Error('Simulated DB write failure');
+                };
+                const failReconciler = new CrossChainStatusReconciler({ repository: memRepo, rpcClient, aggregator });
+                const failIntentRes = await failReconciler.reconcileIntent('intent-mem-fail');
+                assert.strictEqual(failIntentRes.status, 'STATUS_UNKNOWN');
+                assert.strictEqual(failIntentRes.actionTaken, 'SETTLEMENT_PERSISTENCE_FAILED');
+                const intentAfterFail = await memRepo.getIntent('intent-mem-fail');
+                assert.strictEqual(intentAfterFail?.status, 'FULFILLING');
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) {
+                    fs.unlinkSync(dbPath);
+                }
+            }
+        });
+    });
+
+    describe('Suite 27: Task 112 Tracker/Recovery Persistence, SQLite Transaction Atomicity, and Hash/Zero-Balance Hardening', () => {
+        const OTHER_TX_HASH = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+        const SOURCE_TX_HASH = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+
+        it('27.1 Enforces cross-field receipt/transaction hashes, rejects zero-to-zero balance exemption, and preserves missing-hash & Tier 4 settlement', () => {
+            // 1. Conflicting receipt.transactionHash vs transaction.hash when destinationTxHash omitted -> STATUS_CONFLICT
+            const conflictReceiptVsTx = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                },
+                transaction: {
+                    hash: OTHER_TX_HASH,
+                    from: RELAYER_WALLET,
+                    to: ARB_SPOKE_POOL,
+                    chainId: ARB_CHAIN_ID
+                }
+            });
+            assert.strictEqual(conflictReceiptVsTx.settlementStatus, 'STATUS_CONFLICT');
+
+            // 2. Conflicting transaction.hash vs destinationTxHash when receipt omits hash -> STATUS_CONFLICT
+            const conflictDestVsTx = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                receipt: {
+                    status: 1,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                },
+                transaction: {
+                    hash: OTHER_TX_HASH,
+                    from: RELAYER_WALLET,
+                    to: ARB_SPOKE_POOL,
+                    chainId: ARB_CHAIN_ID
+                }
+            });
+            assert.strictEqual(conflictDestVsTx.settlementStatus, 'STATUS_CONFLICT');
+
+            // 3. Zero-to-zero balance paired with Transfer > 0 -> STATUS_CONFLICT (no fuzz exemption bypass)
+            const zeroBalanceWithTransfer = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 0n,
+                currentBalanceRaw: 0n,
+                receipt: {
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(zeroBalanceWithTransfer.settlementStatus, 'STATUS_CONFLICT');
+
+            // 4. Zero-to-zero balance without Transfer logs never proves delivery -> DESTINATION_STATUS_UNCERTAIN
+            const zeroBalanceNoLogs = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                preBridgeBalanceRaw: 0n,
+                currentBalanceRaw: 0n,
+                receipt: { status: 1, transactionHash: CANONICAL_TX_HASH, blockNumber: 1000, logs: [] }
+            });
+            assert.strictEqual(zeroBalanceNoLogs.settlementStatus, 'DESTINATION_STATUS_UNCERTAIN');
+
+            // 5. Missing hash fields + valid logs settle; missing receipt/balance fails closed
+            const absentHashesValid = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT,
+                receipt: {
+                    status: 1,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                }
+            });
+            assert.strictEqual(absentHashesValid.settlementStatus, 'DESTINATION_SETTLED');
+            const missingEvidence = verifyDestinationSettlement({
+                destinationChainId: ARB_CHAIN_ID,
+                destinationTxHash: CANONICAL_TX_HASH,
+                expectedRecipient: USER_WALLET,
+                expectedToken: ARB_USDC,
+                expectedMinAmountRaw: MIN_AMOUNT
+            });
+            assert.strictEqual(missingEvidence.settlementStatus, 'DESTINATION_STATUS_UNCERTAIN');
+        });
+
+        it('27.2 CrossChainTracker.trackUntilSettled awaits atomic persistence, rolls back partial failures, and supports safe retry and idempotency', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task112_tracker_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote: any = {
+                provider: 'ACROSS',
+                providerName: 'Across',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' },
+                destinationToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' },
+                sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+                destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+                minDestinationAmountRaw: MIN_AMOUNT.toString(),
+                recipient: USER_WALLET,
+                executionTarget: ARB_SPOKE_POOL,
+                approvalTarget: ARB_SPOKE_POOL,
+                calldata: '0x',
+                value: '0',
+                quoteTimestamp: Date.now(),
+                expiration: Date.now() + 300000,
+                routeIdentifier: 'across-pol-arb',
+                bridgeFeeUSD: 0.1,
+                relayerFee: '0.01%',
+                gasEstimateUSD: 0.1,
+                estimatedTransferTimeSec: 30,
+                securityRating: 'A+'
+            };
+            const destRpc = {
+                getTransactionReceipt: async () => ({
+                    status: 1,
+                    transactionHash: CANONICAL_TX_HASH,
+                    blockNumber: 1000,
+                    logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+                })
+            };
+            const aggregator: any = {
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'DESTINATION_FILLED',
+                        destinationTxHash: CANONICAL_TX_HASH,
+                        timestamp: Date.now()
+                    })
+                })
+            };
+            try {
+                await repo.createIntent({
+                    intentId: 'intent-tracker-112',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '112001',
+                    deadline: Date.now() + 600000,
+                    status: 'FULFILLING',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                await repo.createProviderOrder({
+                    orderId: 'intent-tracker-112',
+                    intentId: 'intent-tracker-112',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                const orderObj: ActiveCrossChainOrder = {
+                    orderId: 'intent-tracker-112',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                };
+
+                // 1. Partial failure after recordSettlement (updateIntent fails) -> transaction rolls back BOTH settlement & order
+                const origUpdateIntent = repo.updateIntent.bind(repo);
+                repo.updateIntent = async () => {
+                    throw new Error('Injected updateIntent DB failure');
+                };
+                const tracker = new CrossChainTracker(aggregator, repo);
+                const seenStates: string[] = [];
+                const failTrack = await tracker.trackUntilSettled({
+                    order: orderObj,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    destRpcProvider: destRpc,
+                    onStateChange: (s) => seenStates.push(s)
+                });
+                assert.strictEqual(failTrack.isSuccess, false);
+                assert.strictEqual(failTrack.persistenceFailed, true);
+                assert.strictEqual(seenStates.includes('SETTLED'), false);
+                assert.strictEqual(await repo.getSettlement('intent-tracker-112'), null);
+                assert.strictEqual((await repo.getProviderOrder('intent-tracker-112'))?.status, 'FULFILLING');
+                assert.strictEqual(tracker.getOrder('intent-tracker-112')?.status, 'DESTINATION_FILLED');
+                assert.strictEqual(tracker.getOrder('intent-tracker-112')?.destinationTxHash, CANONICAL_TX_HASH);
+
+                // 2. Restore DB health and retry -> commits atomically across settlements, provider_orders, intents
+                repo.updateIntent = origUpdateIntent;
+                const retryTrack = await tracker.trackUntilSettled({
+                    order: orderObj,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    destRpcProvider: destRpc
+                });
+                assert.strictEqual(retryTrack.isSuccess, true);
+                assert.strictEqual(retryTrack.actualAmountRaw, EXPECTED_AMOUNT.toString());
+                assert.strictEqual((await repo.getSettlement('intent-tracker-112'))?.verified, true);
+                assert.strictEqual((await repo.getProviderOrder('intent-tracker-112'))?.status, 'SETTLED');
+                assert.strictEqual((await repo.getIntent('intent-tracker-112'))?.status, 'SETTLED');
+
+                // 3. Repeated tracking on settled order stays idempotent
+                const repeatTrack = await tracker.trackUntilSettled({
+                    order: orderObj,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    destRpcProvider: destRpc
+                });
+                assert.strictEqual(repeatTrack.isSuccess, true);
+                assert.strictEqual(repeatTrack.actualAmountRaw, EXPECTED_AMOUNT.toString());
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) {
+                    fs.unlinkSync(dbPath);
+                }
+            }
+        });
+
+        it('27.3 CrossChainRecoveryEngine & CrossChainStatusReconciler roll back partial SQLite writes before SETTLED, support retry, and preserve history', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task112_recovery_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote: any = {
+                provider: 'ACROSS',
+                providerName: 'Across',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' },
+                destinationToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' },
+                sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+                destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+                minDestinationAmountRaw: MIN_AMOUNT.toString(),
+                recipient: USER_WALLET,
+                executionTarget: ARB_SPOKE_POOL,
+                approvalTarget: ARB_SPOKE_POOL,
+                calldata: '0x',
+                value: '0',
+                quoteTimestamp: Date.now(),
+                expiration: Date.now() + 300000,
+                routeIdentifier: 'across-pol-arb',
+                bridgeFeeUSD: 0.1,
+                relayerFee: '0.01%',
+                gasEstimateUSD: 0.1,
+                estimatedTransferTimeSec: 30,
+                securityRating: 'A+'
+            };
+            const destReceipt = {
+                status: 1,
+                transactionHash: CANONICAL_TX_HASH,
+                blockNumber: 1000,
+                logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
+            };
+            const rpcClient: any = {
+                getTransactionReceipt: async (_chainId: string, txHash: string) =>
+                    txHash === CANONICAL_TX_HASH ? destReceipt : { status: 1, transactionHash: SOURCE_TX_HASH, blockNumber: 900, logs: [] }
+            };
+            const aggregator: any = {
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'DESTINATION_FILLED',
+                        destinationTxHash: CANONICAL_TX_HASH,
+                        timestamp: Date.now()
+                    })
+                })
+            };
+            try {
+                await repo.createIntent({
+                    intentId: 'intent-rec-112',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '112002',
+                    deadline: Date.now() + 600000,
+                    status: 'FULFILLING',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                await repo.createProviderOrder({
+                    orderId: 'intent-rec-112',
+                    intentId: 'intent-rec-112',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+
+                const engine = new CrossChainRecoveryEngine({
+                    repository: repo,
+                    aggregator,
+                    rpcClient,
+                    rpcProviders: { polygon: { getTransactionReceipt: async () => ({ status: 1 }) }, arbitrum: { getTransactionReceipt: async () => destReceipt } }
+                });
+
+                // 1. Failure during updateIntent after recordSettlement + updateProviderOrder -> SQLite ROLLBACK restores ALL tables
+                const origUpdateIntent = repo.updateIntent.bind(repo);
+                repo.updateIntent = async () => {
+                    throw new Error('Injected recovery updateIntent error');
+                };
+                const failRec = await engine.recoverIntent('intent-rec-112');
+                assert.strictEqual(failRec.actionTaken, 'SETTLEMENT_PERSISTENCE_FAILED');
+                assert.strictEqual(failRec.reconciledStatus, 'FULFILLING');
+                assert.strictEqual(failRec.destinationTxHash, CANONICAL_TX_HASH);
+                assert.strictEqual(await repo.getSettlement('intent-rec-112'), null);
+                assert.strictEqual((await repo.getProviderOrder('intent-rec-112'))?.status, 'FULFILLING');
+                assert.strictEqual((await repo.getIntent('intent-rec-112'))?.status, 'FULFILLING');
+
+                // 2. Concurrent runInTransaction serialization never causes nested-transaction failure, and retry commits cleanly
+                repo.updateIntent = origUpdateIntent;
+                const [r1, r2] = await Promise.all([
+                    engine.recoverIntent('intent-rec-112'),
+                    repo.runInTransaction(async () => repo.getIntent('intent-rec-112'))
+                ]);
+                assert.strictEqual(r1.reconciledStatus, 'SETTLED');
+                assert.strictEqual(r1.actionTaken, 'RECONCILED_SETTLED');
+                assert.ok(r2);
+                assert.strictEqual((await repo.getSettlement('intent-rec-112'))?.actualAmountRaw, EXPECTED_AMOUNT.toString());
+
+                // 3. Duplicate recovery preserves historical settlement cleanly
+                const dupRec = await engine.recoverIntent('intent-rec-112');
+                assert.strictEqual(dupRec.reconciledStatus, 'SETTLED');
+                assert.strictEqual(dupRec.actionTaken, 'ALREADY_SETTLED_PRESERVED');
+
+                // 4. StatusReconciler rolls back settlement & provider_order atomically on partial updateIntent failure
+                await repo.createIntent({
+                    intentId: 'intent-reconcile-rollback-112',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '112003',
+                    deadline: Date.now() + 600000,
+                    status: 'FULFILLING',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                await repo.createProviderOrder({
+                    orderId: 'order-reconcile-rollback-112',
+                    intentId: 'intent-reconcile-rollback-112',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    destinationTxHash: CANONICAL_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                repo.updateIntent = async () => {
+                    throw new Error('Injected reconciler updateIntent error');
+                };
+                const reconciler = new CrossChainStatusReconciler({ repository: repo, rpcClient, aggregator });
+                const rollbackRes = await reconciler.reconcileOrder('order-reconcile-rollback-112');
+                assert.strictEqual(rollbackRes.status, 'STATUS_UNKNOWN');
+                assert.strictEqual(rollbackRes.actionTaken, 'SETTLEMENT_PERSISTENCE_FAILED');
+                assert.strictEqual(await repo.getSettlement('intent-reconcile-rollback-112'), null);
+                assert.strictEqual((await repo.getProviderOrder('order-reconcile-rollback-112'))?.status, 'FULFILLING');
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) {
+                    fs.unlinkSync(dbPath);
+                }
+            }
+        });
+    });
+
+    describe('Suite 28: Task 124 Cross-Chain Tracker Persistence & Polling Hardening (L4-A & L4-C)', () => {
+        const SOURCE_TX_HASH = '0x1111111111111111111111111111111111111111111111111111111111111111';
+        const makeQuote = (): any => ({
+            provider: 'ACROSS',
+            providerName: 'Across',
+            sourceChainId: 'polygon',
+            destinationChainId: 'arbitrum',
+            sourceToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' },
+            destinationToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' },
+            sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+            destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+            minDestinationAmountRaw: MIN_AMOUNT.toString(),
+            estimatedTimeSeconds: 10
+        });
+
+        async function seedIntentAndOrder(
+            repo: SQLiteCrossChainStateRepository | InMemoryCrossChainStateRepository,
+            intentId: string,
+            orderId: string,
+            nonce: string,
+            status: 'FULFILLING' | 'SETTLED' = 'FULFILLING',
+            quote = makeQuote()
+        ) {
+            await repo.createIntent({
+                intentId,
+                userAddress: USER_WALLET,
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTokenAddress: POL_USDC,
+                sourceTokenSymbol: 'USDC',
+                destinationTokenAddress: ARB_USDC,
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: EXPECTED_AMOUNT.toString(),
+                expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                minAmountOutRaw: MIN_AMOUNT.toString(),
+                provider: 'ACROSS',
+                routeId: 'across-pol-arb',
+                nonce,
+                deadline: Date.now() + 600000,
+                status,
+                sourceTxHash: SOURCE_TX_HASH,
+                destinationTxHash: status === 'SETTLED' ? CANONICAL_TX_HASH : undefined,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+            await repo.createProviderOrder({
+                orderId,
+                intentId,
+                provider: 'ACROSS',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTxHash: SOURCE_TX_HASH,
+                destinationTxHash: status === 'SETTLED' ? CANONICAL_TX_HASH : undefined,
+                recipient: USER_WALLET,
+                quoteJson: JSON.stringify(quote),
+                status,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+        }
+
+        it('28.1 L4-A: FAILED verification awaits durable update on provider_order and distinct intentId !== orderId', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task124_l4a_fail_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote = makeQuote();
+            try {
+                await seedIntentAndOrder(repo, 'intent-124-fail', 'order-124-fail', '124001', 'FULFILLING', quote);
+                const destRpc = {
+                    getTransactionReceipt: async () => ({
+                        status: 0,
+                        transactionHash: CANONICAL_TX_HASH,
+                        blockNumber: 1000,
+                        logs: []
+                    })
+                };
+                const aggregator: any = {
+                    getProvider: () => ({
+                        getStatus: async () => ({
+                            state: 'DESTINATION_FILLED',
+                            destinationTxHash: CANONICAL_TX_HASH,
+                            timestamp: Date.now()
+                        })
+                    })
+                };
+                const tracker = new CrossChainTracker(aggregator, repo);
+                const orderObj: ActiveCrossChainOrder & { intentId?: string } = {
+                    orderId: 'order-124-fail',
+                    intentId: 'intent-124-fail',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                };
+                const res = await tracker.trackUntilSettled({
+                    order: orderObj,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    destRpcProvider: destRpc
+                });
+                assert.strictEqual(res.isSuccess, false);
+                assert.strictEqual(res.persistenceFailed, undefined);
+                assert.strictEqual((await repo.getProviderOrder('order-124-fail'))?.status, 'FAILED');
+                assert.strictEqual((await repo.getIntent('intent-124-fail'))?.status, 'FAILED');
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('28.2 L4-A: REFUND_PENDING and direct REFUNDED persist durably to distinct intentId and step through valid state transitions', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task124_l4a_refund_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote = makeQuote();
+            try {
+                // Part A: REFUND_PENDING preserves REFUND_PENDING (does not collapse into REFUNDED)
+                await seedIntentAndOrder(repo, 'intent-124-rpend', 'order-124-rpend', '124002', 'FULFILLING', quote);
+                const pendTracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({
+                            state: 'REFUND_PENDING',
+                            errorMessage: 'Refund queued on bridge',
+                            timestamp: Date.now()
+                        })
+                    })
+                } as any, repo);
+                const pendRes = await pendTracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-124-rpend',
+                        intentId: 'intent-124-rpend',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    } as ActiveCrossChainOrder,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200
+                });
+                assert.strictEqual(pendRes.isSuccess, false);
+                assert.strictEqual(pendRes.persistenceFailed, undefined);
+                assert.strictEqual((await repo.getProviderOrder('order-124-rpend'))?.status, 'REFUND_PENDING');
+                assert.strictEqual((await repo.getIntent('intent-124-rpend'))?.status, 'REFUND_PENDING');
+
+                // Part B: Direct REFUNDED from FULFILLING transitions atomically FULFILLING -> REFUND_PENDING -> REFUNDED
+                await seedIntentAndOrder(repo, 'intent-124-refunded', 'order-124-refunded', '124003', 'FULFILLING', quote);
+                const refTracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({
+                            state: 'REFUNDED',
+                            errorMessage: 'Bridge order refunded',
+                            timestamp: Date.now()
+                        })
+                    })
+                } as any, repo);
+                const refRes = await refTracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-124-refunded',
+                        intentId: 'intent-124-refunded',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    } as ActiveCrossChainOrder,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200
+                });
+                assert.strictEqual(refRes.isSuccess, false);
+                assert.strictEqual(refRes.isRefunded, true);
+                assert.strictEqual(refRes.persistenceFailed, undefined);
+                assert.strictEqual((await repo.getProviderOrder('order-124-refunded'))?.status, 'REFUNDED');
+                assert.strictEqual((await repo.getIntent('intent-124-refunded'))?.status, 'REFUNDED');
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('28.3 L4-A: Terminal persistence failure surfaces persistenceFailed, rolls back cleanly, and never downgrades SETTLED', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task124_l4a_rollback_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote = makeQuote();
+            try {
+                await seedIntentAndOrder(repo, 'intent-124-rb', 'order-124-rb', '124004', 'FULFILLING', quote);
+                const origUpdateIntent = repo.updateIntent.bind(repo);
+                repo.updateIntent = async () => {
+                    throw new Error('Injected SQLite updateIntent outage');
+                };
+                const tracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({
+                            state: 'FAILED',
+                            isFailed: true,
+                            errorMessage: 'Bridge fulfillment reverted',
+                            timestamp: Date.now()
+                        })
+                    })
+                } as any, repo);
+                const seenStates: string[] = [];
+                const order: ActiveCrossChainOrder = {
+                    orderId: 'order-124-rb',
+                    intentId: 'intent-124-rb',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                };
+                const failRes = await tracker.trackUntilSettled({
+                    order,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    onStateChange: (s) => seenStates.push(s)
+                });
+                assert.strictEqual(failRes.isSuccess, false);
+                assert.strictEqual(failRes.persistenceFailed, true);
+                assert.strictEqual(seenStates.includes('FAILED'), false);
+                assert.strictEqual((await repo.getProviderOrder('order-124-rb'))?.status, 'FULFILLING');
+                assert.strictEqual((await repo.getIntent('intent-124-rb'))?.status, 'FULFILLING');
+
+                // Restore DB and retry -> commits FAILED cleanly
+                repo.updateIntent = origUpdateIntent;
+                const retryRes = await tracker.trackUntilSettled({
+                    order,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200,
+                    onStateChange: (s) => seenStates.push(s)
+                });
+                assert.strictEqual(retryRes.isSuccess, false);
+                assert.strictEqual(retryRes.persistenceFailed, undefined);
+                assert.strictEqual((await repo.getProviderOrder('order-124-rb'))?.status, 'FAILED');
+                assert.strictEqual((await repo.getIntent('intent-124-rb'))?.status, 'FAILED');
+
+                // Existing SETTLED records must never be downgraded by subsequent FAILED or REFUNDED report
+                await seedIntentAndOrder(repo, 'intent-124-settled', 'order-124-settled', '124005', 'SETTLED', quote);
+                const noDowngradeRes = await tracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-124-settled',
+                        intentId: 'intent-124-settled',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    },
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 200
+                });
+                assert.strictEqual(noDowngradeRes.isSuccess, true);
+                assert.strictEqual((await repo.getProviderOrder('order-124-settled'))?.status, 'SETTLED');
+                assert.strictEqual((await repo.getIntent('intent-124-settled'))?.status, 'SETTLED');
+            } finally {
+                repo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('28.4 L4-C: registerOrder synchronization, non-downgrading FULFILLING polls, and error deduplication (SQLite & InMemory)', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task124_l4c_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const sqliteRepo = new SQLiteCrossChainStateRepository(dbPath);
+            const memRepo = new InMemoryCrossChainStateRepository();
+            const quote = makeQuote();
+            const origConsoleError = console.error;
+            const loggedErrors: string[] = [];
+            console.error = (...args: any[]) => {
+                loggedErrors.push(args.map((a) => String(a)).join(' '));
+            };
+            try {
+                // 1. InMemory: registerOrder FK/create settles cleanly before trackUntilSettled polls,
+                // and FULFILLING polls do not issue redundant updateProviderOrder writes when already FULFILLING
+                await memRepo.createIntent({
+                    intentId: 'intent-124-mem',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '124006',
+                    deadline: Date.now() + 600000,
+                    status: 'ACCEPTED',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                let updateCount = 0;
+                const origMemUpdate = memRepo.updateProviderOrder.bind(memRepo);
+                memRepo.updateProviderOrder = async (orderId, updates) => {
+                    updateCount++;
+                    return origMemUpdate(orderId, updates);
+                };
+                const memTracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({ state: 'PENDING', timestamp: Date.now() })
+                    })
+                } as any, memRepo);
+                const memOrder: ActiveCrossChainOrder = {
+                    orderId: 'order-124-mem',
+                    intentId: 'intent-124-mem',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                };
+                memTracker.registerOrder(memOrder);
+                const timeoutRes = await memTracker.trackUntilSettled({
+                    order: memOrder,
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 28
+                });
+                assert.strictEqual(timeoutRes.isTimeout, true);
+                assert.strictEqual((await memRepo.getProviderOrder('order-124-mem'))?.intentId, 'intent-124-mem');
+                assert.strictEqual(updateCount, 0);
+
+                // 2. SQLite: ALREADY SETTLED order is never downgraded by FULFILLING poll,
+                // and repeated update errors during polling are deduplicated (logged once)
+                await seedIntentAndOrder(sqliteRepo, 'intent-124-l4c-settled', 'order-124-l4c-settled', '124007', 'SETTLED', quote);
+                const noopTracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({ state: 'PENDING', timestamp: Date.now() })
+                    })
+                } as any, sqliteRepo);
+                await noopTracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-124-l4c-settled',
+                        intentId: 'intent-124-l4c-settled',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    },
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 20
+                });
+                assert.strictEqual((await sqliteRepo.getProviderOrder('order-124-l4c-settled'))?.status, 'SETTLED');
+
+                // 3. Deduplicated polling error logs when FULFILLING transition fails repeatedly
+                await seedIntentAndOrder(sqliteRepo, 'intent-124-l4c-err', 'order-124-l4c-err', '124008', 'FULFILLING', quote);
+                sqliteRepo.getProviderOrder = async () => ({
+                    orderId: 'order-124-l4c-err',
+                    intentId: 'intent-124-l4c-err',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'ACCEPTED',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                sqliteRepo.updateProviderOrder = async () => {
+                    throw new Error('Injected recurring poll DB write error');
+                };
+                loggedErrors.length = 0;
+                const errTracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({ state: 'PENDING', timestamp: Date.now() })
+                    })
+                } as any, sqliteRepo);
+                await errTracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-124-l4c-err',
+                        intentId: 'intent-124-l4c-err',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    },
+                    pollIntervalMs: 4,
+                    maxPollDurationMs: 32
+                });
+                const matchingLogs = loggedErrors.filter((m) => m.includes('order-124-l4c-err') && m.includes('Injected recurring poll DB write error'));
+                assert.strictEqual(matchingLogs.length, 1);
+            } finally {
+                console.error = origConsoleError;
+                sqliteRepo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+    });
+
+    describe('Suite 29: Task 126 Registration Propagation, Intent Identity, Retry Logs & Custom Repo Atomicity (L-NEW-3, L-NEW-4, INFO-3)', () => {
+        const SOURCE_TX_HASH = '0x1111111111111111111111111111111111111111111111111111111111111111';
+        const makeQuote = (): any => ({
+            provider: 'ACROSS',
+            providerName: 'Across',
+            sourceChainId: 'polygon',
+            destinationChainId: 'arbitrum',
+            sourceToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' },
+            destinationToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' },
+            sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+            destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+            minDestinationAmountRaw: MIN_AMOUNT.toString(),
+            estimatedTimeSeconds: 10
+        });
+
+        it('29.1 L-NEW-3: Failed createProviderOrder rejects pending registration, blocks trackUntilSettled, fails skipDestinationWait, and preserves isolation for subsequent orders', async () => {
+            const repo = new InMemoryCrossChainStateRepository();
+            const origCreate = repo.createProviderOrder.bind(repo);
+            let failOrder1 = true;
+            repo.createProviderOrder = async (order) => {
+                if (failOrder1 && order.orderId === 'order-126-reg-fail') {
+                    throw new Error('Simulated DB registration outage');
+                }
+                return origCreate(order);
+            };
+            const tracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'DESTINATION_FILLED',
+                        destinationTxHash: CANONICAL_TX_HASH,
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, repo);
+
+            const failOrder: ActiveCrossChainOrder = {
+                orderId: 'order-126-reg-fail',
+                intentId: 'intent-126-reg-fail',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTxHash: SOURCE_TX_HASH,
+                provider: 'ACROSS',
+                recipient: USER_WALLET,
+                quote: makeQuote(),
+                status: 'FULFILLING',
+                createdAt: Date.now(),
+                lastUpdated: Date.now()
+            };
+
+            tracker.registerOrder(failOrder);
+            await assert.rejects(
+                () => (tracker as any).waitForOrderRegistration('order-126-reg-fail'),
+                /Simulated DB registration outage/
+            );
+
+            // trackUntilSettled must NOT silently continue as if registration succeeded
+            const trackRes = await tracker.trackUntilSettled({
+                order: failOrder,
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(trackRes.isSuccess, false);
+            assert.strictEqual(trackRes.persistenceFailed, true);
+
+            // Subsequent independent registration succeeds cleanly
+            await repo.createIntent({
+                intentId: 'intent-126-reg-ok',
+                userAddress: USER_WALLET,
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTokenAddress: POL_USDC,
+                sourceTokenSymbol: 'USDC',
+                destinationTokenAddress: ARB_USDC,
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: EXPECTED_AMOUNT.toString(),
+                expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                minAmountOutRaw: MIN_AMOUNT.toString(),
+                provider: 'ACROSS',
+                routeId: 'across-pol-arb',
+                nonce: '126001',
+                deadline: Date.now() + 600000,
+                status: 'FULFILLING',
+                sourceTxHash: SOURCE_TX_HASH,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+            const okOrder: ActiveCrossChainOrder = {
+                orderId: 'order-126-reg-ok',
+                intentId: 'intent-126-reg-ok',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTxHash: SOURCE_TX_HASH,
+                provider: 'ACROSS',
+                recipient: USER_WALLET,
+                quote: makeQuote(),
+                status: 'FULFILLING',
+                createdAt: Date.now(),
+                lastUpdated: Date.now()
+            };
+            tracker.registerOrder(okOrder);
+            await (tracker as any).waitForOrderRegistration('order-126-reg-ok');
+            assert.strictEqual((await repo.getProviderOrder('order-126-reg-ok'))?.status, 'FULFILLING');
+
+            // skipDestinationWait: true in ExecutionCoordinator must fail closed when registration fails
+            const mockEvmAdapter: any = {
+                checkAllowance: async () => 10n ** 18n,
+                executeTransaction: async () => ({ txHash: SOURCE_TX_HASH, gasUsed: 50000n, effectiveGasPriceWei: 1n })
+            };
+            const failingRegRepo = new InMemoryCrossChainStateRepository();
+            failingRegRepo.createProviderOrder = async () => {
+                throw new Error('Coordinator skipDestinationWait registration outage');
+            };
+            const skipTracker = new CrossChainTracker(undefined, failingRegRepo);
+            const coordinator = new ExecutionCoordinator(mockEvmAdapter, undefined, undefined, skipTracker, undefined, failingRegRepo);
+            const ccQuote = makeQuote();
+            const plan: any = {
+                planId: 'plan-126-skip-wait',
+                routeId: 'route-126-skip-wait',
+                routeType: 'CROSS_CHAIN_DIRECT',
+                sourceChainId: '137',
+                destinationChainId: '42161',
+                tokenIn: { address: POL_USDC, symbol: 'USDC', name: 'USD Coin', decimals: 6, chainId: '137', verificationTier: 'VERIFIED_CANONICAL' },
+                tokenOut: { address: ARB_USDC, symbol: 'USDC', name: 'USD Coin', decimals: 6, chainId: '42161', verificationTier: 'VERIFIED_CANONICAL' },
+                expectedAmountInRaw: EXPECTED_AMOUNT.toString(),
+                expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                minimumAmountOutRaw: MIN_AMOUNT.toString(),
+                recipientAddress: USER_WALLET,
+                executionTarget: ARB_SPOKE_POOL,
+                approvalTarget: ARB_SPOKE_POOL,
+                calldata: '0x12345678',
+                expiration: Math.floor(Date.now() / 1000) + 3600,
+                selectedProvider: 'ACROSS',
+                isExecutable: true,
+                steps: [
+                    {
+                        id: 'step-bridge',
+                        type: 'BRIDGE_DEPOSIT',
+                        title: 'Bridge',
+                        description: 'Bridge deposit',
+                        chainId: '137',
+                        executionEnvironment: 'EVM',
+                        dependencies: [],
+                        targetAddress: ARB_SPOKE_POOL,
+                        calldata: '0x12345678',
+                        valueRaw: '0',
+                        requiredAmountRaw: EXPECTED_AMOUNT.toString(),
+                        retryPolicy: { maxRetries: 0, backoffMs: 10, timeoutMs: 1000 }
+                    },
+                    {
+                        id: 'step-relay',
+                        type: 'BRIDGE_RELAY_WAIT',
+                        title: 'Relay',
+                        description: 'Relay wait',
+                        chainId: '42161',
+                        executionEnvironment: 'EVM',
+                        dependencies: ['step-bridge'],
+                        retryPolicy: { maxRetries: 0, backoffMs: 10, timeoutMs: 1000 }
+                    }
+                ]
+            };
+            await assert.rejects(
+                () => coordinator.executeTrade({
+                    plan,
+                    quote: { bestRoute: { crossChainQuote: ccQuote }, crossChainQuote: ccQuote } as any,
+                    userAddress: USER_WALLET,
+                    signer: { getAddress: async () => USER_WALLET },
+                    provider: {},
+                    skipDestinationWait: true,
+                    repository: failingRegRepo
+                }),
+                /Coordinator skipDestinationWait registration outage/
+            );
+        });
+
+        it('29.2 L-NEW-4: Resolves authoritative existingOrder.intentId, rejects conflicting IDs, and keeps retry error logs observable', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task126_lnew4_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const quote = makeQuote();
+            const origErr = console.error;
+            const logged: string[] = [];
+            console.error = (...args: any[]) => {
+                logged.push(args.map((a) => String(a)).join(' '));
+            };
+            try {
+                // Create two distinct intents: intent-126-auth (linked to order-126-collision) and unrelated intent whose intentId === orderId
+                for (const [iid, nonce] of [['intent-126-auth', '126010'], ['order-126-collision', '126011']] as const) {
+                    await repo.createIntent({
+                        intentId: iid,
+                        userAddress: USER_WALLET,
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTokenAddress: POL_USDC,
+                        sourceTokenSymbol: 'USDC',
+                        destinationTokenAddress: ARB_USDC,
+                        destinationTokenSymbol: 'USDC',
+                        amountInRaw: EXPECTED_AMOUNT.toString(),
+                        expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                        minAmountOutRaw: MIN_AMOUNT.toString(),
+                        provider: 'ACROSS',
+                        routeId: 'across-pol-arb',
+                        nonce,
+                        deadline: Date.now() + 600000,
+                        status: 'FULFILLING',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+                }
+                await repo.createProviderOrder({
+                    orderId: 'order-126-collision',
+                    intentId: 'intent-126-auth',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+
+                const tracker = new CrossChainTracker({
+                    getProvider: () => ({
+                        getStatus: async () => ({
+                            state: 'FAILED',
+                            isFailed: true,
+                            errorMessage: 'Bridge failed',
+                            timestamp: Date.now()
+                        })
+                    })
+                } as any, repo);
+
+                // 1. Conflicting order.intentId !== existingOrder.intentId must fail closed without touching either intent
+                const conflictRes = await tracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-126-collision',
+                        intentId: 'order-126-collision',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    },
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 100
+                });
+                assert.strictEqual(conflictRes.isSuccess, false);
+                assert.strictEqual(conflictRes.persistenceFailed, true);
+                assert.strictEqual((await repo.getIntent('intent-126-auth'))?.status, 'FULFILLING');
+                assert.strictEqual((await repo.getIntent('order-126-collision'))?.status, 'FULFILLING');
+
+                // 2. Omitting order.intentId resolves authoritative existingOrder.intentId ('intent-126-auth') and leaves unrelated intent untouched
+                const omittedRes = await tracker.trackUntilSettled({
+                    order: {
+                        orderId: 'order-126-collision',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        provider: 'ACROSS',
+                        recipient: USER_WALLET,
+                        quote,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        lastUpdated: Date.now()
+                    },
+                    pollIntervalMs: 5,
+                    maxPollDurationMs: 100
+                });
+                assert.strictEqual(omittedRes.isSuccess, false);
+                assert.strictEqual(omittedRes.persistenceFailed, undefined);
+                assert.strictEqual((await repo.getIntent('intent-126-auth'))?.status, 'FAILED');
+                assert.strictEqual((await repo.getIntent('order-126-collision'))?.status, 'FULFILLING');
+
+                // 3. Separate retry sessions emit error logs again (not permanently suppressed across retries)
+                await repo.createIntent({
+                    intentId: 'intent-126-retrylog',
+                    userAddress: USER_WALLET,
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTokenAddress: POL_USDC,
+                    sourceTokenSymbol: 'USDC',
+                    destinationTokenAddress: ARB_USDC,
+                    destinationTokenSymbol: 'USDC',
+                    amountInRaw: EXPECTED_AMOUNT.toString(),
+                    expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                    minAmountOutRaw: MIN_AMOUNT.toString(),
+                    provider: 'ACROSS',
+                    routeId: 'across-pol-arb',
+                    nonce: '126012',
+                    deadline: Date.now() + 600000,
+                    status: 'ACCEPTED',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                await repo.createProviderOrder({
+                    orderId: 'order-126-retrylog',
+                    intentId: 'intent-126-retrylog',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(quote),
+                    status: 'ACCEPTED',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                });
+                repo.updateProviderOrder = async () => {
+                    throw new Error('Recurring transient outage');
+                };
+                const retryTracker = new CrossChainTracker({
+                    getProvider: () => ({ getStatus: async () => ({ state: 'PENDING', timestamp: Date.now() }) })
+                } as any, repo);
+                const retryOrder: ActiveCrossChainOrder = {
+                    orderId: 'order-126-retrylog',
+                    intentId: 'intent-126-retrylog',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote,
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                };
+                logged.length = 0;
+                await retryTracker.trackUntilSettled({ order: retryOrder, pollIntervalMs: 4, maxPollDurationMs: 28 });
+                await retryTracker.trackUntilSettled({ order: retryOrder, pollIntervalMs: 4, maxPollDurationMs: 28 });
+                const retryMatches = logged.filter((m) => m.includes('order-126-retrylog') && m.includes('Recurring transient outage'));
+                assert.strictEqual(retryMatches.length, 2);
+            } finally {
+                console.error = origErr;
+                repo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('29.3 INFO-3: Custom repository lacking runInTransaction fails closed before mutating multi-record outcomes', async () => {
+            const mutated: string[] = [];
+            const nonTxRepo: any = {
+                getProviderOrder: async () => ({
+                    orderId: 'order-126-nontx',
+                    intentId: 'intent-126-nontx',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(makeQuote()),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                }),
+                getIntent: async () => ({
+                    intentId: 'intent-126-nontx',
+                    status: 'FULFILLING'
+                }),
+                getSettlement: async () => null,
+                updateProviderOrder: async () => {
+                    mutated.push('updateProviderOrder');
+                },
+                updateIntent: async () => {
+                    mutated.push('updateIntent');
+                },
+                recordSettlement: async () => {
+                    mutated.push('recordSettlement');
+                }
+            };
+            const tracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'FAILED',
+                        isFailed: true,
+                        errorMessage: 'Bridge failed',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, nonTxRepo);
+            const res = await tracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-126-nontx',
+                    intentId: 'intent-126-nontx',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(res.isSuccess, false);
+            assert.strictEqual(res.persistenceFailed, true);
+            assert.deepStrictEqual(mutated, []);
+        });
+    });
+
+    describe('Suite 30: Task 128 Custom Repository Two-Step Refund Atomicity Hardening (L-NEW-5)', () => {
+        const SOURCE_TX_HASH = '0x1111111111111111111111111111111111111111111111111111111111111111';
+        const makeQuote = (): any => ({
+            provider: 'ACROSS',
+            providerName: 'Across',
+            sourceChainId: 'polygon',
+            destinationChainId: 'arbitrum',
+            sourceToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: POL_USDC, chainId: 'polygon' },
+            destinationToken: { symbol: 'USDC', name: 'USD Coin', decimals: 6, address: ARB_USDC, chainId: 'arbitrum' },
+            sourceAmountRaw: EXPECTED_AMOUNT.toString(),
+            destinationAmountRaw: EXPECTED_AMOUNT.toString(),
+            minDestinationAmountRaw: MIN_AMOUNT.toString(),
+            estimatedTimeSeconds: 10
+        });
+
+        it('30.1 L-NEW-5: Custom repository lacking runInTransaction rejects two-step FULFILLING -> REFUND_PENDING -> REFUNDED before any write', async () => {
+            const mutated: string[] = [];
+            let currentOrderStatus: any = 'FULFILLING';
+            const singleRecordNonTxRepo: any = {
+                getProviderOrder: async () => ({
+                    orderId: 'order-128-refund-2step',
+                    intentId: 'intent-128-absent',
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(makeQuote()),
+                    status: currentOrderStatus,
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                }),
+                getIntent: async () => null,
+                getSettlement: async () => null,
+                updateProviderOrder: async (_orderId: string, updates: any) => {
+                    mutated.push(`order:${updates.status}`);
+                    currentOrderStatus = updates.status;
+                },
+                updateIntent: async (_intentId: string, updates: any) => {
+                    mutated.push(`intent:${updates.status}`);
+                }
+            };
+
+            const tracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'REFUNDED',
+                        errorMessage: 'Bridge refunded deposit',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, singleRecordNonTxRepo);
+
+            const failRes = await tracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-refund-2step',
+                    intentId: 'intent-128-absent',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(failRes.isSuccess, false);
+            assert.strictEqual(failRes.persistenceFailed, true);
+            assert.strictEqual(failRes.isRefunded, undefined);
+            assert.strictEqual(currentOrderStatus, 'FULFILLING');
+            assert.deepStrictEqual(mutated, []);
+
+            // Subsequent single-write REFUND_PENDING -> REFUNDED on same custom repository remains supported
+            currentOrderStatus = 'REFUND_PENDING';
+            const singleStepRes = await tracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-refund-2step',
+                    intentId: 'intent-128-absent',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'REFUND_PENDING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(singleStepRes.isSuccess, false);
+            assert.strictEqual(singleStepRes.isRefunded, true);
+            assert.strictEqual(singleStepRes.persistenceFailed, undefined);
+            assert.strictEqual(currentOrderStatus, 'REFUNDED');
+            assert.deepStrictEqual(mutated, ['order:REFUNDED']);
+        });
+
+        it('30.2 L-NEW-5: Custom repository preserves single-write REFUND_PENDING and blocks single-record intent two-step REFUNDED & SETTLED terminal downgrade', async () => {
+            const mutated: string[] = [];
+            let currentIntentStatus: any = 'FULFILLING';
+            const intentOnlyNonTxRepo: any = {
+                getProviderOrder: async () => null,
+                getIntent: async () => ({
+                    intentId: 'intent-128-only',
+                    status: currentIntentStatus
+                }),
+                getSettlement: async () => null,
+                updateIntent: async (_id: string, updates: any) => {
+                    mutated.push(`intent:${updates.status}`);
+                    currentIntentStatus = updates.status;
+                }
+            };
+
+            const refundedTracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'REFUNDED',
+                        errorMessage: 'Bridge refunded',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, intentOnlyNonTxRepo);
+
+            const twoStepFail = await refundedTracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-only',
+                    intentId: 'intent-128-only',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(twoStepFail.isSuccess, false);
+            assert.strictEqual(twoStepFail.persistenceFailed, true);
+            assert.strictEqual(currentIntentStatus, 'FULFILLING');
+            assert.deepStrictEqual(mutated, []);
+
+            // Single-write FULFILLING -> REFUND_PENDING works cleanly on custom repo without runInTransaction
+            const pendTracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'REFUND_PENDING',
+                        errorMessage: 'Refund queued',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, intentOnlyNonTxRepo);
+            const pendRes = await pendTracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-only',
+                    intentId: 'intent-128-only',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(pendRes.isSuccess, false);
+            assert.strictEqual(pendRes.isRefunded, true);
+            assert.strictEqual(pendRes.persistenceFailed, undefined);
+            assert.strictEqual(currentIntentStatus, 'REFUND_PENDING');
+            assert.deepStrictEqual(mutated, ['intent:REFUND_PENDING']);
+
+            // Terminal SETTLED protection holds on non-tx custom repo too
+            currentIntentStatus = 'SETTLED';
+            mutated.length = 0;
+            const settledRes = await refundedTracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-only',
+                    intentId: 'intent-128-only',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(settledRes.isSuccess, true);
+            assert.deepStrictEqual(mutated, []);
+        });
+
+        it('30.3 L-NEW-5: Built-in SQLite and InMemory repositories atomically roll back on second-step REFUNDED failure and succeed on retry', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task128_atomic_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const sqliteRepo = new SQLiteCrossChainStateRepository(dbPath);
+            const memRepo = new InMemoryCrossChainStateRepository();
+            const quote = makeQuote();
+
+            try {
+                for (const [label, repo] of [['sqlite', sqliteRepo], ['inmemory', memRepo]] as const) {
+                    const iid = `intent-128-${label}`;
+                    const oid = `order-128-${label}`;
+                    await repo.createIntent({
+                        intentId: iid,
+                        userAddress: USER_WALLET,
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTokenAddress: POL_USDC,
+                        sourceTokenSymbol: 'USDC',
+                        destinationTokenAddress: ARB_USDC,
+                        destinationTokenSymbol: 'USDC',
+                        amountInRaw: EXPECTED_AMOUNT.toString(),
+                        expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                        minAmountOutRaw: MIN_AMOUNT.toString(),
+                        provider: 'ACROSS',
+                        routeId: 'across-pol-arb',
+                        nonce: label === 'sqlite' ? '128001' : '128002',
+                        deadline: Date.now() + 600000,
+                        status: 'FULFILLING',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+                    await repo.createProviderOrder({
+                        orderId: oid,
+                        intentId: iid,
+                        provider: 'ACROSS',
+                        sourceChainId: 'polygon',
+                        destinationChainId: 'arbitrum',
+                        sourceTxHash: SOURCE_TX_HASH,
+                        recipient: USER_WALLET,
+                        quoteJson: JSON.stringify(quote),
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+
+                    // Fail on the REFUNDED step after REFUND_PENDING step succeeded inside runInTransaction
+                    const origUpdateOrder = repo.updateProviderOrder.bind(repo);
+                    repo.updateProviderOrder = async (orderId, updates) => {
+                        if (updates.status === 'REFUNDED') {
+                            throw new Error(`Injected ${label} failure on second refund step`);
+                        }
+                        return origUpdateOrder(orderId, updates);
+                    };
+
+                    const tracker = new CrossChainTracker({
+                        getProvider: () => ({
+                            getStatus: async () => ({
+                                state: 'REFUNDED',
+                                errorMessage: 'Bridge refunded',
+                                timestamp: Date.now()
+                            })
+                        })
+                    } as any, repo);
+
+                    const failRes = await tracker.trackUntilSettled({
+                        order: {
+                            orderId: oid,
+                            intentId: iid,
+                            sourceChainId: 'polygon',
+                            destinationChainId: 'arbitrum',
+                            sourceTxHash: SOURCE_TX_HASH,
+                            provider: 'ACROSS',
+                            recipient: USER_WALLET,
+                            quote,
+                            status: 'FULFILLING',
+                            createdAt: Date.now(),
+                            lastUpdated: Date.now()
+                        },
+                        pollIntervalMs: 5,
+                        maxPollDurationMs: 100
+                    });
+                    assert.strictEqual(failRes.isSuccess, false, `${label}: expected failure`);
+                    assert.strictEqual(failRes.persistenceFailed, true, `${label}: expected persistenceFailed`);
+                    assert.strictEqual((await repo.getProviderOrder(oid))?.status, 'FULFILLING', `${label}: order must roll back to FULFILLING`);
+                    assert.strictEqual((await repo.getIntent(iid))?.status, 'FULFILLING', `${label}: intent must roll back to FULFILLING`);
+
+                    // Restore and retry -> commits REFUND_PENDING -> REFUNDED atomically
+                    repo.updateProviderOrder = origUpdateOrder;
+                    const okRes = await tracker.trackUntilSettled({
+                        order: {
+                            orderId: oid,
+                            intentId: iid,
+                            sourceChainId: 'polygon',
+                            destinationChainId: 'arbitrum',
+                            sourceTxHash: SOURCE_TX_HASH,
+                            provider: 'ACROSS',
+                            recipient: USER_WALLET,
+                            quote,
+                            status: 'FULFILLING',
+                            createdAt: Date.now(),
+                            lastUpdated: Date.now()
+                        },
+                        pollIntervalMs: 5,
+                        maxPollDurationMs: 100
+                    });
+                    assert.strictEqual(okRes.isSuccess, false);
+                    assert.strictEqual(okRes.isRefunded, true);
+                    assert.strictEqual(okRes.persistenceFailed, undefined);
+                    assert.strictEqual((await repo.getProviderOrder(oid))?.status, 'REFUNDED');
+                    assert.strictEqual((await repo.getIntent(iid))?.status, 'REFUNDED');
+                }
+            } finally {
+                sqliteRepo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('30.4 L-NEW-5 Part B: Non-tx single-write does not re-read to trigger a second write if concurrent external writer inserts a second record mid-flight, and subsequent independent orders work', async () => {
+            const mutated: string[] = [];
+            let intentAppearedConcurrently = false;
+            const customRaceRepo: any = {
+                getProviderOrder: async (orderId: string) => ({
+                    orderId,
+                    intentId: `intent-${orderId}`,
+                    provider: 'ACROSS',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    recipient: USER_WALLET,
+                    quoteJson: JSON.stringify(makeQuote()),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now()
+                }),
+                getIntent: async () => (
+                    intentAppearedConcurrently
+                        ? { intentId: 'intent-order-128-race', status: 'FULFILLING' }
+                        : null
+                ),
+                updateProviderOrder: async (_id: string, updates: any) => {
+                    mutated.push(`order:${updates.status}`);
+                    // Simulate concurrent external writer inserting intent after order write started
+                    intentAppearedConcurrently = true;
+                },
+                updateIntent: async (_id: string, updates: any) => {
+                    mutated.push(`intent:${updates.status}`);
+                }
+            };
+
+            const tracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'FAILED',
+                        isFailed: true,
+                        errorMessage: 'Bridge failed',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, customRaceRepo);
+
+            const singleRes = await tracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-race',
+                    intentId: 'intent-order-128-race',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(singleRes.isSuccess, false);
+            assert.strictEqual(singleRes.persistenceFailed, undefined);
+            assert.deepStrictEqual(mutated, ['order:FAILED']);
+
+            // Next call sees BOTH order & newly inserted intent -> fails closed BEFORE mutating anything
+            mutated.length = 0;
+            const rejectRes = await tracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-race',
+                    intentId: 'intent-order-128-race',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(rejectRes.isSuccess, false);
+            assert.strictEqual(rejectRes.persistenceFailed, true);
+            assert.deepStrictEqual(mutated, []);
+
+            // Independent transactional repository still commits refund transitions cleanly after non-tx rejection
+            const cleanRepo = new InMemoryCrossChainStateRepository();
+            await cleanRepo.createIntent({
+                intentId: 'intent-128-after-reject',
+                userAddress: USER_WALLET,
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTokenAddress: POL_USDC,
+                sourceTokenSymbol: 'USDC',
+                destinationTokenAddress: ARB_USDC,
+                destinationTokenSymbol: 'USDC',
+                amountInRaw: EXPECTED_AMOUNT.toString(),
+                expectedAmountOutRaw: EXPECTED_AMOUNT.toString(),
+                minAmountOutRaw: MIN_AMOUNT.toString(),
+                provider: 'ACROSS',
+                routeId: 'across-pol-arb',
+                nonce: '128099',
+                deadline: Date.now() + 600000,
+                status: 'FULFILLING',
+                sourceTxHash: SOURCE_TX_HASH,
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+            await cleanRepo.createProviderOrder({
+                orderId: 'order-128-after-reject',
+                intentId: 'intent-128-after-reject',
+                provider: 'ACROSS',
+                sourceChainId: 'polygon',
+                destinationChainId: 'arbitrum',
+                sourceTxHash: SOURCE_TX_HASH,
+                recipient: USER_WALLET,
+                quoteJson: JSON.stringify(makeQuote()),
+                status: 'FULFILLING',
+                createdAt: Date.now(),
+                updatedAt: Date.now()
+            });
+            const cleanTracker = new CrossChainTracker({
+                getProvider: () => ({
+                    getStatus: async () => ({
+                        state: 'REFUNDED',
+                        errorMessage: 'Refunded cleanly',
+                        timestamp: Date.now()
+                    })
+                })
+            } as any, cleanRepo);
+            const cleanRes = await cleanTracker.trackUntilSettled({
+                order: {
+                    orderId: 'order-128-after-reject',
+                    intentId: 'intent-128-after-reject',
+                    sourceChainId: 'polygon',
+                    destinationChainId: 'arbitrum',
+                    sourceTxHash: SOURCE_TX_HASH,
+                    provider: 'ACROSS',
+                    recipient: USER_WALLET,
+                    quote: makeQuote(),
+                    status: 'FULFILLING',
+                    createdAt: Date.now(),
+                    lastUpdated: Date.now()
+                },
+                pollIntervalMs: 5,
+                maxPollDurationMs: 100
+            });
+            assert.strictEqual(cleanRes.isRefunded, true);
+            assert.strictEqual(cleanRes.persistenceFailed, undefined);
+            assert.strictEqual((await cleanRepo.getProviderOrder('order-128-after-reject'))?.status, 'REFUNDED');
+            assert.strictEqual((await cleanRepo.getIntent('intent-128-after-reject'))?.status, 'REFUNDED');
+        });
+    });
+
+    const ALT_TX_HASH = '0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+    const STAGE17_DEPOSIT_CALLDATA = ACROSS_V3_INTERFACE.encodeFunctionData('depositV3', [
+        USER_WALLET.toLowerCase(),
+        USER_WALLET.toLowerCase(),
+        POL_USDC.toLowerCase(),
+        ARB_USDC.toLowerCase(),
+        100000000n,
+        99500000n,
+        ARB_CHAIN_ID,
+        '0x0000000000000000000000000000000000000000',
+        1700000000,
+        1700001800,
+        0,
+        '0x'
+    ]);
+    const makeStage17Token = (address: string, symbol: string, chainId: string | number): Token => ({
+        address,
+        symbol,
+        name: symbol,
+        decimals: 6,
+        chainId: String(chainId),
+        verificationTier: 'VERIFIED_CANONICAL'
+    });
+    const makeStage17Plan = (): ExecutionPlan => sealPlan({
+        planId: 'plan-stage17-130',
+        routeId: 'route-pol-arb-stage17-130',
+        routeType: 'CROSS_CHAIN_DIRECT',
+        sourceChainId: String(POL_CHAIN_ID),
+        destinationChainId: String(ARB_CHAIN_ID),
+        tokenIn: makeStage17Token(POL_USDC, 'USDC', POL_CHAIN_ID),
+        tokenOut: makeStage17Token(ARB_USDC, 'USDC', ARB_CHAIN_ID),
+        expectedAmountInRaw: EXPECTED_AMOUNT.toString(),
+        expectedAmountOutRaw: '99800000',
+        minimumAmountOutRaw: MIN_AMOUNT.toString(),
+        isExecutable: true,
+        executionTarget: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
+        approvalTarget: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
+        calldata: STAGE17_DEPOSIT_CALLDATA,
+        selectedProvider: 'across',
+        recipient: USER_WALLET,
+        steps: [
+            {
+                id: 'step-deposit-130',
+                type: 'BRIDGE_DEPOSIT',
+                title: 'Across Bridge Deposit',
+                description: 'Deposit USDC into Across SpokePool',
+                chainId: String(POL_CHAIN_ID),
+                executionEnvironment: 'EVM',
+                targetAddress: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
+                calldata: STAGE17_DEPOSIT_CALLDATA,
+                valueWei: '0',
+                requiredAmountRaw: EXPECTED_AMOUNT.toString(),
+                expectedAmountOutRaw: '99800000',
+                minimumAmountOutRaw: MIN_AMOUNT.toString(),
+                status: 'PENDING',
+                dependencies: [],
+                retryPolicy: { maxRetries: 3, backoffMs: 1000, timeoutMs: 30000 }
+            }
+        ],
+        currentStepIndex: 0,
+        overallStatus: 'IDLE',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        diagnostics: []
+    } as ExecutionPlan);
+    const makeStage17Params = (intentId: string, txHash: string = CANONICAL_TX_HASH, amountRaw: string = '99800000') => ({
+        intent: {
+            intentId,
+            userAddress: USER_WALLET,
+            recipientAddress: USER_WALLET,
+            sourceChainId: POL_CHAIN_ID,
+            destinationChainId: ARB_CHAIN_ID,
+            tokenInAddress: POL_USDC,
+            tokenOutAddress: ARB_USDC,
+            amountInRaw: EXPECTED_AMOUNT.toString()
+        },
+        plan: makeStage17Plan(),
+        destReceipt: {
+            status: 1,
+            transactionHash: txHash,
+            blockNumber: 1000,
+            logs: [makeTransferLog(ARB_USDC, ARB_SPOKE_POOL, USER_WALLET, amountRaw)]
+        }
+    });
+
+    describe('Suite 31: Task 130 ExecutionIntegrationPipeline Stage 17 Non-Transactional Concurrency & Terminal State Hardening (INFO-COV-1)', () => {
+
+        it('31.1 INFO-COV-1: Stage 17 on non-transactional custom repo does not re-read or invoke updateIntent after concurrent mid-flight intent insertion', async () => {
+            // Case A: Concurrent writer inserts a FULFILLING intent right after initial getIntent pre-check returns null (before recordSettlement executes)
+            let storedIntentBeforeWrite: any = null;
+            let storedSettlementBeforeWrite: any = null;
+            let getIntentCallsBeforeWrite = 0;
+            const mutationsBeforeWrite: string[] = [];
+            const customBeforeWriteRepo: any = {
+                getIntent: async (intentId: string) => {
+                    getIntentCallsBeforeWrite += 1;
+                    const current = storedIntentBeforeWrite;
+                    if (!current) {
+                        // Simulate external uncoordinated writer inserting an intent after pre-check read returns null, before write executes
+                        storedIntentBeforeWrite = { intentId, status: 'FULFILLING' };
+                    }
+                    return current;
+                },
+                getSettlement: async () => storedSettlementBeforeWrite,
+                recordSettlement: async (s: any) => {
+                    mutationsBeforeWrite.push(`recordSettlement:${s.intentId}`);
+                    storedSettlementBeforeWrite = { ...s };
+                },
+                updateIntent: async (intentId: string, updates: any) => {
+                    mutationsBeforeWrite.push(`updateIntent:${intentId}:${updates.status}`);
+                    storedIntentBeforeWrite = { ...storedIntentBeforeWrite, ...updates };
+                }
+            };
+
+            const pipelineA = new ExecutionIntegrationPipeline(customBeforeWriteRepo);
+            const resA = await pipelineA.executePipeline(makeStage17Params('intent-130-race-before-write'));
+            assert.strictEqual(resA.success, true);
+            assert.strictEqual(resA.settlementStatus, 'DESTINATION_SETTLED');
+            assert.strictEqual(resA.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'PASS');
+            assert.strictEqual(getIntentCallsBeforeWrite, 1, 'Stage 17 !hasRunInTx must not re-read getIntent after pre-check');
+            assert.deepStrictEqual(mutationsBeforeWrite, ['recordSettlement:intent-130-race-before-write']);
+            assert.strictEqual(storedSettlementBeforeWrite?.verified, true);
+            assert.strictEqual(storedSettlementBeforeWrite?.destinationTxHash, CANONICAL_TX_HASH);
+            assert.strictEqual(storedIntentBeforeWrite?.status, 'FULFILLING', 'Concurrently inserted intent must remain untouched (zero post-write updateIntent)');
+
+            // Subsequent invocation observes the concurrently inserted non-settled intent at pre-check and fails closed before any mutation
+            mutationsBeforeWrite.length = 0;
+            const retryAfterRace = await pipelineA.executePipeline(makeStage17Params('intent-130-race-before-write'));
+            assert.strictEqual(retryAfterRace.success, false);
+            assert.strictEqual(retryAfterRace.settlementStatus, 'FAILED');
+            assert.strictEqual(retryAfterRace.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'FAIL');
+            assert.deepStrictEqual(mutationsBeforeWrite, []);
+
+            // Case B: Concurrent external writer inserts an intent during recordSettlement execution
+            let storedIntentDuringWrite: any = null;
+            let storedSettlementDuringWrite: any = null;
+            let getIntentCallsDuringWrite = 0;
+            const mutationsDuringWrite: string[] = [];
+            const customDuringWriteRepo: any = {
+                getIntent: async () => {
+                    getIntentCallsDuringWrite += 1;
+                    return storedIntentDuringWrite;
+                },
+                getSettlement: async () => storedSettlementDuringWrite,
+                recordSettlement: async (s: any) => {
+                    mutationsDuringWrite.push(`recordSettlement:${s.intentId}`);
+                    storedSettlementDuringWrite = { ...s };
+                    storedIntentDuringWrite = { intentId: s.intentId, status: 'FULFILLING' };
+                },
+                updateIntent: async (intentId: string, updates: any) => {
+                    mutationsDuringWrite.push(`updateIntent:${intentId}:${updates.status}`);
+                    storedIntentDuringWrite = { ...storedIntentDuringWrite, ...updates };
+                }
+            };
+
+            const pipelineB = new ExecutionIntegrationPipeline(customDuringWriteRepo);
+            const resB = await pipelineB.executePipeline(makeStage17Params('intent-130-race-during-write'));
+            assert.strictEqual(resB.success, true);
+            assert.strictEqual(resB.settlementStatus, 'DESTINATION_SETTLED');
+            assert.strictEqual(getIntentCallsDuringWrite, 1);
+            assert.deepStrictEqual(mutationsDuringWrite, ['recordSettlement:intent-130-race-during-write']);
+            assert.strictEqual(storedIntentDuringWrite?.status, 'FULFILLING');
+            assert.strictEqual(storedSettlementDuringWrite?.verified, true);
+        });
+
+        it('31.2 INFO-COV-1: Stage 17 enforces single-write limit on non-transactional custom repo and propagates recordSettlement errors', async () => {
+            // Single-write limit check across all instrumented mutation methods
+            const singleWrites: string[] = [];
+            let savedSettlement: any = null;
+            const customSingleRepo: any = {
+                getIntent: async () => null,
+                getSettlement: async () => savedSettlement,
+                recordSettlement: async (s: any) => {
+                    singleWrites.push(`recordSettlement:${s.intentId}`);
+                    savedSettlement = { ...s };
+                },
+                updateIntent: async (id: string) => {
+                    singleWrites.push(`updateIntent:${id}`);
+                },
+                createIntent: async (i: any) => {
+                    singleWrites.push(`createIntent:${i.intentId}`);
+                },
+                updateProviderOrder: async (id: string) => {
+                    singleWrites.push(`updateProviderOrder:${id}`);
+                }
+            };
+            const singlePipeline = new ExecutionIntegrationPipeline(customSingleRepo);
+            const okRes = await singlePipeline.executePipeline(makeStage17Params('intent-130-single-limit'));
+            assert.strictEqual(okRes.success, true);
+            assert.strictEqual(singleWrites.length, 1);
+            assert.deepStrictEqual(singleWrites, ['recordSettlement:intent-130-single-limit']);
+            assert.strictEqual(savedSettlement?.verified, true);
+
+            // Multi-record requirement aborts with zero writes
+            const blockedWrites: string[] = [];
+            let blockedSettlement: any = null;
+            const customBlockedRepo: any = {
+                getIntent: async (intentId: string) => ({ intentId, status: 'FULFILLING' }),
+                getSettlement: async () => blockedSettlement,
+                recordSettlement: async (s: any) => {
+                    blockedWrites.push(`recordSettlement:${s.intentId}`);
+                    blockedSettlement = { ...s };
+                },
+                updateIntent: async (intentId: string) => {
+                    blockedWrites.push(`updateIntent:${intentId}`);
+                }
+            };
+            const blockedRes = await new ExecutionIntegrationPipeline(customBlockedRepo)
+                .executePipeline(makeStage17Params('intent-130-multi-blocked'));
+            assert.strictEqual(blockedRes.success, false);
+            assert.strictEqual(blockedRes.settlementStatus, 'FAILED');
+            assert.strictEqual(blockedRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'FAIL');
+            assert.deepStrictEqual(blockedWrites, []);
+            assert.strictEqual(blockedSettlement, null);
+
+            // recordSettlement failure propagates cleanly without swallowing
+            let failedStore: any = null;
+            let updateIntentCalled = false;
+            const failingCustomRepo: any = {
+                getIntent: async () => null,
+                getSettlement: async () => failedStore,
+                recordSettlement: async () => {
+                    throw new Error('Disk write failure on Stage 17');
+                },
+                updateIntent: async () => {
+                    updateIntentCalled = true;
+                }
+            };
+            const failRes = await new ExecutionIntegrationPipeline(failingCustomRepo)
+                .executePipeline(makeStage17Params('intent-130-write-error'));
+            assert.strictEqual(failRes.success, false);
+            assert.strictEqual(failRes.settlementStatus, 'FAILED');
+            assert.ok(failRes.error?.includes('Disk write failure on Stage 17'));
+            const failStage17 = failRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT');
+            assert.strictEqual(failStage17?.status, 'FAIL');
+            assert.ok(failStage17?.error?.includes('Disk write failure on Stage 17'));
+            assert.strictEqual(updateIntentCalled, false);
+            assert.strictEqual(failedStore, null);
+        });
+
+        it('31.3 INFO-COV-1: Stage 17 rejects downgrading or overwriting terminal records (REFUNDED, CANCELLED, and existing verified settlement)', async () => {
+            // Terminal intents (REFUNDED / CANCELLED) cannot be overwritten via Stage 17
+            for (const terminalStatus of ['REFUNDED', 'CANCELLED'] as const) {
+                const mutations: string[] = [];
+                let intentRecord: any = { intentId: `intent-130-${terminalStatus.toLowerCase()}`, status: terminalStatus };
+                let settlementRecord: any = null;
+                const terminalIntentRepo: any = {
+                    getIntent: async () => intentRecord,
+                    getSettlement: async () => settlementRecord,
+                    recordSettlement: async (s: any) => {
+                        mutations.push(`recordSettlement:${s.intentId}`);
+                        settlementRecord = { ...s };
+                    },
+                    updateIntent: async (_id: string, updates: any) => {
+                        mutations.push(`updateIntent:${updates.status}`);
+                        intentRecord = { ...intentRecord, ...updates };
+                    }
+                };
+                const res = await new ExecutionIntegrationPipeline(terminalIntentRepo)
+                    .executePipeline(makeStage17Params(`intent-130-${terminalStatus.toLowerCase()}`));
+                assert.strictEqual(res.success, false, `${terminalStatus}: Stage 17 must fail closed`);
+                assert.strictEqual(res.settlementStatus, 'FAILED');
+                assert.strictEqual(res.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'FAIL');
+                assert.deepStrictEqual(mutations, []);
+                assert.strictEqual(intentRecord.status, terminalStatus);
+                assert.strictEqual(settlementRecord, null);
+            }
+
+            // Existing verified terminal settlement (with or without SETTLED intent) must NOT be overwritten with conflicting evidence
+            for (const withSettledIntent of [false, true]) {
+                const mutations: string[] = [];
+                const initialVerifiedAt = 1700000001000;
+                const existingSettlement: any = {
+                    intentId: 'intent-130-verified-terminal',
+                    destinationChainId: String(ARB_CHAIN_ID),
+                    destinationTxHash: CANONICAL_TX_HASH,
+                    tokenAddress: ARB_USDC,
+                    tokenSymbol: 'USDC',
+                    recipient: USER_WALLET,
+                    expectedAmountRaw: '99800000',
+                    actualAmountRaw: '99800000',
+                    verified: true,
+                    verifiedAt: initialVerifiedAt
+                };
+                let currentSettlement = { ...existingSettlement };
+                const customTerminalSettlementRepo: any = {
+                    getIntent: async () => (withSettledIntent ? { intentId: 'intent-130-verified-terminal', status: 'SETTLED' } : null),
+                    getSettlement: async () => currentSettlement,
+                    recordSettlement: async (s: any) => {
+                        mutations.push(`recordSettlement:${s.destinationTxHash}`);
+                        currentSettlement = { ...s };
+                    },
+                    updateIntent: async (_id: string, updates: any) => {
+                        mutations.push(`updateIntent:${updates.status}`);
+                    }
+                };
+
+                const conflictPipeline = new ExecutionIntegrationPipeline(customTerminalSettlementRepo);
+                const conflictRes = await conflictPipeline.executePipeline(
+                    makeStage17Params('intent-130-verified-terminal', ALT_TX_HASH, '99700000')
+                );
+                assert.strictEqual(conflictRes.success, false, `withSettledIntent=${withSettledIntent}: conflicting overwrite must fail closed`);
+                assert.strictEqual(conflictRes.settlementStatus, 'FAILED');
+                assert.strictEqual(conflictRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'FAIL');
+                assert.deepStrictEqual(mutations, []);
+                assert.strictEqual(currentSettlement.destinationTxHash, CANONICAL_TX_HASH);
+                assert.strictEqual(currentSettlement.actualAmountRaw, '99800000');
+                assert.strictEqual(currentSettlement.verifiedAt, initialVerifiedAt);
+
+                // Re-running Stage 17 with identical verified evidence is idempotent and performs zero overwrites
+                const idemRes = await conflictPipeline.executePipeline(
+                    makeStage17Params('intent-130-verified-terminal', CANONICAL_TX_HASH, '99800000')
+                );
+                assert.strictEqual(idemRes.success, true);
+                assert.strictEqual(idemRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'PASS');
+                assert.deepStrictEqual(mutations, []);
+                assert.strictEqual(currentSettlement.verifiedAt, initialVerifiedAt);
+            }
+        });
+
+        it('31.4 INFO-COV-1: Built-in SQLite and InMemory repositories preserve atomic multi-record settlement, rollback, retry, and terminal protections', async () => {
+            const dbPath = path.join(os.tmpdir(), `elis_task130_stage17_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const sqliteRepo = new SQLiteCrossChainStateRepository(dbPath);
+            const memRepo = new InMemoryCrossChainStateRepository();
+
+            try {
+                for (const [label, repo] of [['sqlite', sqliteRepo], ['inmemory', memRepo]] as const) {
+                    const iid = `intent-130-tx-${label}`;
+                    await repo.createIntent({
+                        intentId: iid,
+                        userAddress: USER_WALLET,
+                        sourceChainId: String(POL_CHAIN_ID),
+                        destinationChainId: String(ARB_CHAIN_ID),
+                        sourceTokenAddress: POL_USDC,
+                        sourceTokenSymbol: 'USDC',
+                        destinationTokenAddress: ARB_USDC,
+                        destinationTokenSymbol: 'USDC',
+                        amountInRaw: EXPECTED_AMOUNT.toString(),
+                        expectedAmountOutRaw: '99800000',
+                        minAmountOutRaw: MIN_AMOUNT.toString(),
+                        provider: 'ACROSS',
+                        routeId: 'route-pol-arb-stage17-130',
+                        nonce: label === 'sqlite' ? '130001' : '130002',
+                        deadline: Date.now() + 600000,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+
+                    // Failure during updateIntent rolls back recordSettlement inside runInTransaction
+                    const origUpdateIntent = repo.updateIntent.bind(repo);
+                    repo.updateIntent = async () => {
+                        throw new Error(`Injected ${label} updateIntent failure`);
+                    };
+                    const pipeline = new ExecutionIntegrationPipeline(repo);
+                    const failRes = await pipeline.executePipeline(makeStage17Params(iid));
+                    assert.strictEqual(failRes.success, false, `${label}: expected failure on updateIntent throw`);
+                    assert.strictEqual(failRes.settlementStatus, 'FAILED');
+                    assert.strictEqual(await repo.getSettlement(iid), null, `${label}: settlement must roll back`);
+                    assert.strictEqual((await repo.getIntent(iid))?.status, 'FULFILLING', `${label}: intent must remain FULFILLING`);
+
+                    // Restore and retry -> commits atomically
+                    repo.updateIntent = origUpdateIntent;
+                    const okRes = await pipeline.executePipeline(makeStage17Params(iid));
+                    assert.strictEqual(okRes.success, true, `${label}: expected retry success`);
+                    assert.strictEqual(okRes.settlementStatus, 'DESTINATION_SETTLED');
+                    const committedSettlement = await repo.getSettlement(iid);
+                    assert.strictEqual(committedSettlement?.verified, true);
+                    assert.strictEqual(committedSettlement?.destinationTxHash, CANONICAL_TX_HASH);
+                    assert.strictEqual((await repo.getIntent(iid))?.status, 'SETTLED');
+
+                    // Conflicting settlement overwrite fails closed while preserving original SETTLED state
+                    const conflictRes = await pipeline.executePipeline(makeStage17Params(iid, ALT_TX_HASH, '99700000'));
+                    assert.strictEqual(conflictRes.success, false, `${label}: conflicting overwrite must fail closed`);
+                    assert.strictEqual((await repo.getSettlement(iid))?.destinationTxHash, CANONICAL_TX_HASH);
+                    assert.strictEqual((await repo.getIntent(iid))?.status, 'SETTLED');
+
+                    // Terminal REFUNDED intent refuses Stage 17 settlement
+                    const refundedId = `intent-130-refunded-${label}`;
+                    await repo.createIntent({
+                        intentId: refundedId,
+                        userAddress: USER_WALLET,
+                        sourceChainId: String(POL_CHAIN_ID),
+                        destinationChainId: String(ARB_CHAIN_ID),
+                        sourceTokenAddress: POL_USDC,
+                        sourceTokenSymbol: 'USDC',
+                        destinationTokenAddress: ARB_USDC,
+                        destinationTokenSymbol: 'USDC',
+                        amountInRaw: EXPECTED_AMOUNT.toString(),
+                        expectedAmountOutRaw: '99800000',
+                        minAmountOutRaw: MIN_AMOUNT.toString(),
+                        provider: 'ACROSS',
+                        routeId: 'route-pol-arb-stage17-130',
+                        nonce: label === 'sqlite' ? '130003' : '130004',
+                        deadline: Date.now() + 600000,
+                        status: 'REFUNDED',
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+                    const refundedRes = await pipeline.executePipeline(makeStage17Params(refundedId));
+                    assert.strictEqual(refundedRes.success, false, `${label}: REFUNDED intent must fail closed`);
+                    assert.strictEqual(await repo.getSettlement(refundedId), null);
+                    assert.strictEqual((await repo.getIntent(refundedId))?.status, 'REFUNDED');
+                }
+            } finally {
+                sqliteRepo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+    });
+
+    describe('Suite 32: Task 132 Stage 17 Failure Telemetry & EVM Hash Canonicalization Repair (OBS-131-1 & OBS-131-2)', () => {
+        it('32.1 OBS-131-1: Attributes Stage 17 pre-check read exceptions to STAGE_17_SETTLEMENT (zero mutations) without misclassifying Stage 02 failures', async () => {
+            // Pre-check getIntent failure on non-tx custom repo must be attributed to STAGE_17_SETTLEMENT
+            const mutationsOnIntentThrow: string[] = [];
+            const intentThrowRepo: any = {
+                getIntent: async () => {
+                    throw new Error('Stage 17 getIntent read timeout');
+                },
+                getSettlement: async () => null,
+                recordSettlement: async (s: any) => {
+                    mutationsOnIntentThrow.push(`recordSettlement:${s.intentId}`);
+                },
+                updateIntent: async (id: string) => {
+                    mutationsOnIntentThrow.push(`updateIntent:${id}`);
+                }
+            };
+            const resIntentThrow = await new ExecutionIntegrationPipeline(intentThrowRepo)
+                .executePipeline(makeStage17Params('intent-132-precheck-intent-throw'));
+            assert.strictEqual(resIntentThrow.success, false);
+            assert.strictEqual(resIntentThrow.settlementStatus, 'FAILED');
+            assert.ok(resIntentThrow.error?.includes('Stage 17 getIntent read timeout'));
+            assert.deepStrictEqual(mutationsOnIntentThrow, []);
+            const stage02AfterIntentThrow = resIntentThrow.stages.filter((s) => s.stage === 'STAGE_02_ROUTE_DISCOVERY');
+            assert.strictEqual(stage02AfterIntentThrow.length, 1);
+            assert.strictEqual(stage02AfterIntentThrow[0].status, 'PASS');
+            const stage17AfterIntentThrow = resIntentThrow.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT');
+            assert.ok(stage17AfterIntentThrow, 'Expected explicit STAGE_17_SETTLEMENT failure telemetry');
+            assert.strictEqual(stage17AfterIntentThrow.status, 'FAIL');
+            assert.ok(stage17AfterIntentThrow.error?.includes('Stage 17 getIntent read timeout'));
+
+            // Pre-check getSettlement failure on non-tx custom repo must also be attributed to STAGE_17_SETTLEMENT
+            const mutationsOnSettlementThrow: string[] = [];
+            const settlementThrowRepo: any = {
+                getIntent: async () => null,
+                getSettlement: async () => {
+                    throw new Error('Stage 17 getSettlement storage read failure');
+                },
+                recordSettlement: async (s: any) => {
+                    mutationsOnSettlementThrow.push(`recordSettlement:${s.intentId}`);
+                }
+            };
+            const resSettlementThrow = await new ExecutionIntegrationPipeline(settlementThrowRepo)
+                .executePipeline(makeStage17Params('intent-132-precheck-settlement-throw'));
+            assert.strictEqual(resSettlementThrow.success, false);
+            assert.strictEqual(resSettlementThrow.settlementStatus, 'FAILED');
+            assert.ok(resSettlementThrow.error?.includes('Stage 17 getSettlement storage read failure'));
+            assert.deepStrictEqual(mutationsOnSettlementThrow, []);
+            const stage17AfterSettlementThrow = resSettlementThrow.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT');
+            assert.ok(stage17AfterSettlementThrow);
+            assert.strictEqual(stage17AfterSettlementThrow.status, 'FAIL');
+            assert.ok(stage17AfterSettlementThrow.error?.includes('Stage 17 getSettlement storage read failure'));
+            assert.strictEqual(
+                resSettlementThrow.stages.find((s) => s.stage === 'STAGE_02_ROUTE_DISCOVERY')?.status,
+                'PASS'
+            );
+
+            // Genuine Stage 02 failure still attributes FAIL to STAGE_02_ROUTE_DISCOVERY
+            const genuineStage02Fail = await new ExecutionIntegrationPipeline(new InMemoryCrossChainStateRepository()).executePipeline({
+                intent: {
+                    intentId: 'intent-132-real-stage02-fail',
+                    userAddress: USER_WALLET,
+                    recipientAddress: USER_WALLET,
+                    sourceChainId: POL_CHAIN_ID,
+                    destinationChainId: ARB_CHAIN_ID,
+                    tokenInAddress: POL_USDC,
+                    tokenOutAddress: ARB_USDC,
+                    amountInRaw: EXPECTED_AMOUNT.toString()
+                }
+            });
+            assert.strictEqual(genuineStage02Fail.success, false);
+            assert.strictEqual(genuineStage02Fail.stages.find((s) => s.stage === 'STAGE_02_ROUTE_DISCOVERY')?.status, 'FAIL');
+            assert.strictEqual(genuineStage02Fail.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT'), undefined);
+        });
+
+        it('32.2 OBS-131-2: Treats mixed-case identical EVM tx hashes as idempotent without overwriting verifiedAt, while rejecting different, invalid, or non-terminal violations', async () => {
+            const MIXED_CASE_CANONICAL_HASH = '0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa';
+            const UPPER_CASE_CANONICAL_HASH = '0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+            const DIFFERENT_EVM_HASH = '0xBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBbBb';
+            assert.strictEqual(isValidDestinationTxHash(MIXED_CASE_CANONICAL_HASH, 'EVM'), true);
+
+            // 1. Custom non-tx repository: preserves original stored casing & verifiedAt across mixed-case retries
+            const initialVerifiedAt = 1700000132000;
+            const customMutations: string[] = [];
+            let storedSettlement: any = {
+                intentId: 'intent-132-evm-case-nontx',
+                destinationChainId: String(ARB_CHAIN_ID),
+                destinationTxHash: MIXED_CASE_CANONICAL_HASH,
+                tokenAddress: ARB_USDC,
+                tokenSymbol: 'USDC',
+                recipient: USER_WALLET,
+                expectedAmountRaw: '99800000',
+                actualAmountRaw: '99800000',
+                verified: true,
+                verifiedAt: initialVerifiedAt
+            };
+            const customRepo: any = {
+                getIntent: async () => null,
+                getSettlement: async () => storedSettlement,
+                recordSettlement: async (s: any) => {
+                    customMutations.push(`recordSettlement:${s.destinationTxHash}`);
+                    storedSettlement = { ...s };
+                }
+            };
+            const customPipeline = new ExecutionIntegrationPipeline(customRepo);
+
+            const retryLowerRes = await customPipeline.executePipeline(
+                makeStage17Params('intent-132-evm-case-nontx', CANONICAL_TX_HASH, '99800000')
+            );
+            assert.strictEqual(retryLowerRes.success, true, 'Lowercase equivalent EVM hash must be idempotent');
+            assert.strictEqual(retryLowerRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'PASS');
+            assert.deepStrictEqual(customMutations, [], 'Idempotent retry must not rewrite recordSettlement');
+            assert.strictEqual(storedSettlement.destinationTxHash, MIXED_CASE_CANONICAL_HASH, 'Original hash casing must be preserved');
+            assert.strictEqual(storedSettlement.verifiedAt, initialVerifiedAt, 'verifiedAt must not be overwritten');
+
+            const retryUpperRes = await customPipeline.executePipeline(
+                makeStage17Params('intent-132-evm-case-nontx', UPPER_CASE_CANONICAL_HASH, '99800000')
+            );
+            assert.strictEqual(retryUpperRes.success, true, 'Uppercase hex equivalent EVM hash must be idempotent');
+            assert.deepStrictEqual(customMutations, []);
+            assert.strictEqual(storedSettlement.verifiedAt, initialVerifiedAt);
+
+            // Different valid EVM hash is still rejected fail-closed
+            const diffEvmRes = await customPipeline.executePipeline(
+                makeStage17Params('intent-132-evm-case-nontx', DIFFERENT_EVM_HASH, '99800000')
+            );
+            assert.strictEqual(diffEvmRes.success, false, 'Genuinely different EVM hash must be rejected');
+            assert.strictEqual(diffEvmRes.settlementStatus, 'FAILED');
+            assert.deepStrictEqual(customMutations, []);
+            assert.strictEqual(storedSettlement.destinationTxHash, MIXED_CASE_CANONICAL_HASH);
+
+            // 2. Built-in SQLite and InMemory repositories preserve first-write mixed casing & idempotent lower/upper retries
+            const dbPath = path.join(os.tmpdir(), `elis_task132_hash_case_${Date.now()}_${Math.random().toString(16).slice(2)}.sqlite`);
+            const sqliteRepo = new SQLiteCrossChainStateRepository(dbPath);
+            const memRepo = new InMemoryCrossChainStateRepository();
+            try {
+                for (const [label, repo] of [['sqlite', sqliteRepo], ['inmemory', memRepo]] as const) {
+                    const iid = `intent-132-tx-${label}`;
+                    await repo.createIntent({
+                        intentId: iid,
+                        userAddress: USER_WALLET,
+                        sourceChainId: String(POL_CHAIN_ID),
+                        destinationChainId: String(ARB_CHAIN_ID),
+                        sourceTokenAddress: POL_USDC,
+                        sourceTokenSymbol: 'USDC',
+                        destinationTokenAddress: ARB_USDC,
+                        destinationTokenSymbol: 'USDC',
+                        amountInRaw: EXPECTED_AMOUNT.toString(),
+                        expectedAmountOutRaw: '99800000',
+                        minAmountOutRaw: MIN_AMOUNT.toString(),
+                        provider: 'ACROSS',
+                        routeId: 'route-pol-arb-stage17-130',
+                        nonce: label === 'sqlite' ? '132001' : '132002',
+                        deadline: Date.now() + 600000,
+                        status: 'FULFILLING',
+                        createdAt: Date.now(),
+                        updatedAt: Date.now()
+                    });
+                    const txPipeline = new ExecutionIntegrationPipeline(repo);
+                    const firstCommit = await txPipeline.executePipeline(
+                        makeStage17Params(iid, MIXED_CASE_CANONICAL_HASH, '99800000')
+                    );
+                    assert.strictEqual(firstCommit.success, true, `${label}: initial commit failed`);
+                    const savedFirst = await repo.getSettlement(iid);
+                    assert.ok(savedFirst);
+                    assert.strictEqual(savedFirst.destinationTxHash, MIXED_CASE_CANONICAL_HASH, `${label}: preserve original mixed-case hash`);
+                    const savedVerifiedAt = savedFirst.verifiedAt;
+
+                    const retrySame = await txPipeline.executePipeline(
+                        makeStage17Params(iid, CANONICAL_TX_HASH, '99800000')
+                    );
+                    assert.strictEqual(retrySame.success, true, `${label}: lowercase retry should be idempotent`);
+                    const afterRetry = await repo.getSettlement(iid);
+                    assert.strictEqual(afterRetry?.verifiedAt, savedVerifiedAt, `${label}: verifiedAt must not change on idempotent retry`);
+                    assert.strictEqual(afterRetry?.destinationTxHash, MIXED_CASE_CANONICAL_HASH);
+
+                    const conflictDiff = await txPipeline.executePipeline(
+                        makeStage17Params(iid, DIFFERENT_EVM_HASH, '99800000')
+                    );
+                    assert.strictEqual(conflictDiff.success, false, `${label}: different EVM hash must be rejected`);
+                    assert.strictEqual((await repo.getSettlement(iid))?.destinationTxHash, MIXED_CASE_CANONICAL_HASH);
+                }
+            } finally {
+                sqliteRepo.close();
+                if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+            }
+        });
+
+        it('32.3 OBS-131-2: Preserves Solana Base58 case-sensitivity, blocks placeholders/cross-env hashes, and preserves terminal protections', async () => {
+            const SOLANA_VALID_SIG = '5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW';
+            const SOLANA_FLIPPED_CASE = SOLANA_VALID_SIG.replace('VER', 'ver');
+            const MIXED_CASE_EVM = '0xAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa';
+
+            // 1. Solana signatures keep exact Base58 representation without EVM lowercasing
+            assert.strictEqual(canonicalizeStage17DestinationTxHash(SOLANA_VALID_SIG, 'SOLANA'), SOLANA_VALID_SIG);
+            assert.strictEqual(canonicalizeStage17DestinationTxHash(SOLANA_VALID_SIG, 'SVM'), SOLANA_VALID_SIG);
+            assert.strictEqual(areEquivalentStage17DestinationTxHashes(SOLANA_VALID_SIG, SOLANA_VALID_SIG, 'SOLANA'), true);
+            assert.strictEqual(areEquivalentStage17DestinationTxHashes(SOLANA_VALID_SIG, SOLANA_FLIPPED_CASE, 'SOLANA'), false);
+            assert.strictEqual(areEquivalentStage17DestinationTxHashes(SOLANA_VALID_SIG, SOLANA_VALID_SIG.toLowerCase(), 'SOLANA'), false);
+
+            // 2. EVM canonicalizes strictly after validation
+            assert.strictEqual(canonicalizeStage17DestinationTxHash(MIXED_CASE_EVM, 'EVM'), CANONICAL_TX_HASH);
+            assert.strictEqual(areEquivalentStage17DestinationTxHashes(MIXED_CASE_EVM, CANONICAL_TX_HASH, 'EVM'), true);
+
+            // 3. Invalid, zero, uppercase-0X, and cross-environment hashes remain strictly rejected
+            const invalidInputs: Array<[string, string]> = [
+                ['0xfake', 'EVM'],
+                ['0x', 'EVM'],
+                ['0xplaceholder', 'EVM'],
+                ['0x' + '0'.repeat(64), 'EVM'],
+                ['0X' + 'a'.repeat(64), 'EVM'],
+                ['1'.repeat(64), 'SOLANA'],
+                ['11111111111111111111111111111111', 'SOLANA'],
+                [SOLANA_VALID_SIG, 'EVM'],
+                [CANONICAL_TX_HASH, 'SOLANA']
+            ];
+            for (const [candidate, env] of invalidInputs) {
+                assert.strictEqual(
+                    canonicalizeStage17DestinationTxHash(candidate, env),
+                    null,
+                    `Canonicalizer must reject ${candidate} under ${env}`
+                );
+                assert.strictEqual(
+                    areEquivalentStage17DestinationTxHashes(candidate, candidate, env),
+                    false,
+                    `Equivalent helper must reject invalid/cross-env ${candidate} under ${env}`
+                );
+            }
+
+            // 4. End-to-end Stage 17 rejects placeholders/invalid hashes and preserves terminal REFUNDED state even under mixed-case hash
+            for (const invalidTxHash of ['0xfake', '0x', '0x' + '0'.repeat(64), SOLANA_VALID_SIG]) {
+                const mutations: string[] = [];
+                const repo: any = {
+                    getIntent: async () => null,
+                    getSettlement: async () => null,
+                    recordSettlement: async (s: any) => {
+                        mutations.push(`recordSettlement:${s.intentId}`);
+                    }
+                };
+                const res = await new ExecutionIntegrationPipeline(repo)
+                    .executePipeline(makeStage17Params(`intent-132-invalid-${invalidTxHash.slice(0, 8)}`, invalidTxHash, '99800000'));
+                assert.strictEqual(res.success, false, `Pipeline must reject invalid hash ${invalidTxHash}`);
+                assert.deepStrictEqual(mutations, []);
+            }
+
+            // Terminal REFUNDED intent remains protected when mixed-case EVM hash is presented
+            const termMutations: string[] = [];
+            let termStatus: any = 'REFUNDED';
+            const termRepo: any = {
+                getIntent: async (id: string) => ({ intentId: id, status: termStatus }),
+                getSettlement: async () => null,
+                recordSettlement: async (s: any) => {
+                    termMutations.push(`recordSettlement:${s.intentId}`);
+                },
+                updateIntent: async (_id: string, updates: any) => {
+                    termMutations.push(`updateIntent:${updates.status}`);
+                    termStatus = updates.status;
+                }
+            };
+            const termRes = await new ExecutionIntegrationPipeline(termRepo)
+                .executePipeline(makeStage17Params('intent-132-refunded-mixedcase', MIXED_CASE_EVM, '99800000'));
+            assert.strictEqual(termRes.success, false);
+            assert.strictEqual(termRes.settlementStatus, 'FAILED');
+            assert.strictEqual(termRes.stages.find((s) => s.stage === 'STAGE_17_SETTLEMENT')?.status, 'FAIL');
+            assert.strictEqual(termStatus, 'REFUNDED');
+            assert.deepStrictEqual(termMutations, []);
         });
     });
 });

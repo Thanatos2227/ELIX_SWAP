@@ -1,5 +1,6 @@
 import { JsonRpcProvider, Contract, formatEther, formatUnits, parseUnits, parseEther, Wallet } from 'ethers';
-import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, normalizePrivateKey, SafeSignerDiagnostic, PolygonProbeExecutionPlan, buildPolygonArbitrumBridgeQuoteRequest } from './execute-controlled-polygon-crosschain';
+import { validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
+import { POLYGON_CROSSCHAIN_CONFIG, EXPECTED_OPERATOR_ADDRESS, computeExecutionPlanHash, SafeSignerDiagnostic, PolygonProbeExecutionPlan, buildPolygonArbitrumBridgeQuoteRequest } from './execute-controlled-polygon-crosschain';
 import { defaultAcrossProvider } from '@elis/routing';
 export const OLD_COMPROMISED_WALLET = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
 export async function runTask21CValidationProbe() {
@@ -19,22 +20,21 @@ export async function runTask21CValidationProbe() {
     const authoritativeOperator = EXPECTED_OPERATOR_ADDRESS;
     console.log(`[CHECK 3] Configured Signer Address: ${authoritativeOperator} -> PASS`);
     let derivedAddress: string | null = null;
-    const rawKey = process.env.ELIS_MAINNET_PRIVATE_KEY || process.env.TESTNET_PRIVATE_KEY;
-    const normalizedKey = normalizePrivateKey(rawKey);
-    let signerEnvConfigured = Boolean(normalizedKey);
+    const rawKey = process.env.ELIS_MAINNET_PRIVATE_KEY;
+    let signerEnvConfigured = Boolean(rawKey && rawKey.length > 0);
     let signerObjectInitialized = false;
     let signerProviderAttached = false;
     let liveSigningGateReady = false;
-    if (normalizedKey) {
-        try {
-            const w = new Wallet(normalizedKey, polyProvider);
-            derivedAddress = w.address;
-            signerObjectInitialized = true;
-            signerProviderAttached = Boolean(w.provider);
-            liveSigningGateReady = derivedAddress.toLowerCase() === authoritativeOperator.toLowerCase();
-        }
-        catch {
-        }
+    if (rawKey !== undefined && rawKey !== '') {
+        const { normalizedKey } = validateAndNormalizeScopedPrivateKey(rawKey, {
+            scope: 'MAINNET',
+            context: 'probe-polygon-recovery'
+        });
+        const w = new Wallet(normalizedKey, polyProvider);
+        derivedAddress = w.address;
+        signerObjectInitialized = true;
+        signerProviderAttached = Boolean(w.provider);
+        liveSigningGateReady = derivedAddress.toLowerCase() === authoritativeOperator.toLowerCase();
     }
     console.log(`[CHECK 4] Local Signer Resolution:`);
     console.log(`          Signer Key Present in Env: ${signerEnvConfigured}`);

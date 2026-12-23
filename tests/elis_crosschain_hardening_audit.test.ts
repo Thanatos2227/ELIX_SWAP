@@ -296,7 +296,7 @@ test('ELIS — PHASE 1 / TASK 14: CROSS-CHAIN EXECUTION AUDIT & HARDENING TEST S
     });
     await t.test('7. Gas Margin: 120% multiplier correctly applied with ceiling check', () => {
         const baseGas = 200000n;
-        const safeGas = defaultEVMAdapter.calculateSafeGasLimit(baseGas, 'sepolia');
+        const safeGas = defaultEVMAdapter.calculateSafeGasLimit(baseGas, 'sepolia', 1000000n);
         assert.equal(safeGas, 240000n);
         assert.equal((safeGas * 100n) / baseGas, 120n);
     });

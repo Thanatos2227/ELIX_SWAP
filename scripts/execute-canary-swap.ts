@@ -1,9 +1,9 @@
 import { JsonRpcProvider, FetchRequest, Contract, formatUnits, formatEther, Wallet, getAddress, parseEther } from 'ethers';
-import { defaultDexCanaryExecutionEngine } from '../packages/execution/src/canary';
+import { defaultDexCanaryExecutionEngine, validateAndNormalizeScopedPrivateKey } from '../packages/execution/src';
 import { defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
 import type { CanaryExecutionConfig } from '../packages/execution/src/canary';
-import { normalizePrivateKey, EXPECTED_OPERATOR_ADDRESS } from './execute-controlled-polygon-crosschain';
-import { resolveSecureSignerKey } from './secure-runtime-loader';
+import { EXPECTED_OPERATOR_ADDRESS, validateIsolatedPolygonBroadcastUrl, assertIsolatedBroadcastWalletBinding, selectHealthyPolygonReadProvider } from './execute-controlled-polygon-crosschain';
+import { resolveScopedSignerKey } from './secure-runtime-loader';
 const HARD_PROCESS_TIMEOUT_MS = 300000;
 const PROVIDER_OPERATION_TIMEOUT_MS = 60000;
 const processTimer = setTimeout(() => {
@@ -25,22 +25,108 @@ const ERC20_ABI = [
     'function decimals() view returns (uint8)',
     'function symbol() view returns (string)'
 ];
-async function getQuorumProvider(): Promise<JsonRpcProvider> {
-    for (const rpcUrl of POLYGON_HEALTHY_RPCS) {
-        try {
-            const fetchReq = new FetchRequest(rpcUrl);
-            fetchReq.timeout = PROVIDER_OPERATION_TIMEOUT_MS;
-            const p = new JsonRpcProvider(fetchReq, 137, { staticNetwork: true });
-            await p.getBlockNumber();
-            return p;
-        }
-        catch {
-            continue;
-        }
-    }
-    throw new Error('All Polygon RPC providers failed health check');
+export type OwnedOrRawCanaryProvider =
+    | CanaryRpcProvider
+    | { provider: CanaryRpcProvider; owned: boolean };
+export async function getQuorumProviderWithOwnership(probeOptions?: {
+    rpcUrls?: readonly string[];
+    sharedProvider?: CanaryRpcProvider;
+    probeFactory?: (rpcUrl: string, timeoutMs: number) => CanaryRpcProvider;
+}): Promise<{ provider: CanaryRpcProvider; owned: boolean }> {
+    return selectHealthyPolygonReadProvider<CanaryRpcProvider>({
+        rpcUrls: probeOptions?.rpcUrls ?? POLYGON_HEALTHY_RPCS,
+        timeoutMs: PROVIDER_OPERATION_TIMEOUT_MS,
+        sharedProvider: probeOptions?.sharedProvider,
+        probeFactory: probeOptions?.probeFactory
+    });
 }
-export async function runControlledCanarySwap() {
+export async function getQuorumProvider(probeOptions?: {
+    rpcUrls?: readonly string[];
+    sharedProvider?: CanaryRpcProvider;
+    probeFactory?: (rpcUrl: string, timeoutMs: number) => CanaryRpcProvider;
+}): Promise<CanaryRpcProvider> {
+    const res = await getQuorumProviderWithOwnership(probeOptions);
+    return res.provider;
+}
+export interface CanaryRpcProvider {
+    getNetwork(): Promise<{ chainId: bigint | number }>;
+    getBlockNumber(): Promise<number>;
+    getBalance(address: string): Promise<bigint>;
+    getTransactionCount(address: string): Promise<number>;
+    getFeeData(): Promise<any>;
+    call(tx: any): Promise<string>;
+    estimateGas(tx: any): Promise<bigint>;
+    destroy?: () => void | Promise<void>;
+}
+export interface ControlledCanarySwapOptions {
+    env?: Record<string, string | undefined>;
+    readProvider?: CanaryRpcProvider;
+    readProviderFactory?: () => Promise<OwnedOrRawCanaryProvider>;
+    broadcastProviderFactory?: (rpcUrl: string) => CanaryRpcProvider;
+    canaryEngine?: Pick<typeof defaultDexCanaryExecutionEngine, 'executeCanary'>;
+    signerKeyOverride?: string;
+}
+async function safeDestroyProvider(p: { destroy?: () => void | Promise<void> } | null | undefined): Promise<void> {
+    if (!p || typeof p.destroy !== 'function') {
+        return;
+    }
+    try {
+        await p.destroy();
+    }
+    catch {
+    }
+}
+export async function withOwnedPolygonProviders<T>(params: {
+    readProvider?: CanaryRpcProvider;
+    readProviderFactory: () => Promise<OwnedOrRawCanaryProvider>;
+    fn: (ctx: {
+        provider: CanaryRpcProvider;
+        trackBroadcastProvider: (b: CanaryRpcProvider) => CanaryRpcProvider;
+    }) => Promise<T>;
+}): Promise<T> {
+    let ownedReadProvider: CanaryRpcProvider | null = null;
+    let ownedBroadcastProvider: CanaryRpcProvider | null = null;
+    try {
+        let provider: CanaryRpcProvider;
+        if (params.readProvider) {
+            provider = params.readProvider;
+        }
+        else {
+            const selectedRead = await params.readProviderFactory();
+            if (selectedRead && typeof selectedRead === 'object' && 'provider' in selectedRead && 'owned' in selectedRead) {
+                provider = selectedRead.provider;
+                ownedReadProvider = selectedRead.owned ? selectedRead.provider : null;
+            }
+            else {
+                provider = selectedRead;
+                ownedReadProvider = selectedRead;
+            }
+        }
+        return await params.fn({
+            provider,
+            trackBroadcastProvider: (b) => {
+                if (b === provider) {
+                    throw new Error('SHARED_READ_PROVIDER_FORBIDDEN_FOR_BROADCAST: Broadcast provider cannot reuse shared read provider');
+                }
+                ownedBroadcastProvider = b;
+                return b;
+            }
+        });
+    }
+    finally {
+        const destroyedHandles = new Set<object>();
+        const destroyOwnedOnce = async (p: CanaryRpcProvider | null | undefined) => {
+            if (!p || destroyedHandles.has(p)) {
+                return;
+            }
+            destroyedHandles.add(p);
+            await safeDestroyProvider(p);
+        };
+        await destroyOwnedOnce(ownedBroadcastProvider);
+        await destroyOwnedOnce(ownedReadProvider);
+    }
+}
+export async function runControlledCanarySwap(options?: ControlledCanarySwapOptions) {
     console.log('================================================================');
     console.log('ELIS — PHASE 2: CONTROLLED LIVE CANARY SWAP EXECUTION');
     console.log('================================================================');
@@ -51,8 +137,13 @@ export async function runControlledCanarySwap() {
     console.log('INPUT_AMOUNT:         1.0 WMATIC (1000000000000000000 wei)');
     console.log('MODE:                 LIVE_ONCHAIN (Operator Authorized)');
     console.log('================================================================\n');
+    const envObj = options?.env ?? process.env;
+    try {
+    return await withOwnedPolygonProviders({
+        readProvider: options?.readProvider,
+        readProviderFactory: options?.readProviderFactory ?? (() => getQuorumProviderWithOwnership()),
+        fn: async ({ provider, trackBroadcastProvider }) => {
     console.log('[STAGE 1] Multi-Provider Quorum & RPC Consensus Verification...');
-    const provider = await getQuorumProvider();
     const network = await provider.getNetwork();
     const headBlock = await provider.getBlockNumber();
     console.log(`  -> Chain ID Consensus: ${network.chainId}`);
@@ -70,7 +161,7 @@ export async function runControlledCanarySwap() {
             transport: 'HTTPS',
             readCapability: true,
             preflightCapability: true,
-            broadcastCapability: true,
+            broadcastCapability: false,
             websocketCapability: false,
             priority: 1,
             timeoutMs: PROVIDER_OPERATION_TIMEOUT_MS,
@@ -84,23 +175,48 @@ export async function runControlledCanarySwap() {
     }
     catch {
     }
-    console.log('[STAGE 2] Authoritative Execution Wallet & Signer Verification...');
-    const { rawKey, runtimeSource } = resolveSecureSignerKey();
-    const normalizedKey = normalizePrivateKey(rawKey);
-    if (!normalizedKey) {
-        console.error('[FAIL-CLOSED] Signer key unavailable in secure runtime');
-        process.exit(1);
+    console.log('[STAGE 2] Authoritative Execution Wallet & Isolated Broadcast Provider Verification...');
+    const broadcastCheck = validateIsolatedPolygonBroadcastUrl({ env: envObj, sharedReadUrls: POLYGON_HEALTHY_RPCS });
+    if (!broadcastCheck.valid || !broadcastCheck.url) {
+        throw new Error(`ISOLATED_BROADCAST_REQUIRED: ${broadcastCheck.reason}`);
     }
-    const wallet = new Wallet(normalizedKey, provider);
+    const broadcastProvider = trackBroadcastProvider(
+        options?.broadcastProviderFactory
+            ? options.broadcastProviderFactory(broadcastCheck.url)
+            : (() => {
+                const broadcastReq = new FetchRequest(broadcastCheck.url);
+                broadcastReq.timeout = PROVIDER_OPERATION_TIMEOUT_MS;
+                return new JsonRpcProvider(broadcastReq, 137, { staticNetwork: true });
+            })()
+    );
+    const broadcastNet = await broadcastProvider.getNetwork();
+    if (BigInt(broadcastNet.chainId) !== 137n) {
+        throw new Error(`CHAIN_ID_MISMATCH: Isolated broadcast provider reported chainId ${broadcastNet.chainId}, expected 137`);
+    }
+    const resolvedKeyInfo = options?.signerKeyOverride !== undefined
+        ? { rawKey: options.signerKeyOverride, runtimeSource: 'TEST_OVERRIDE' }
+        : resolveScopedSignerKey('MAINNET', process.cwd());
+    if (!resolvedKeyInfo.rawKey) {
+        throw new Error('SIGNER_UNAVAILABLE: Signer key unavailable in secure runtime');
+    }
+    const { normalizedKey } = validateAndNormalizeScopedPrivateKey(resolvedKeyInfo.rawKey, {
+        scope: 'MAINNET',
+        context: options?.signerKeyOverride !== undefined ? 'execute-canary-swap:override' : 'execute-canary-swap'
+    });
+    const wallet = new Wallet(normalizedKey, broadcastProvider as any);
+    assertIsolatedBroadcastWalletBinding({
+        wallet,
+        readProvider: provider,
+        broadcastProvider
+    });
     if (wallet.address.toLowerCase() !== EXPECTED_OPERATOR_ADDRESS.toLowerCase()) {
-        console.error(`[FAIL-CLOSED] Signer mismatch: derived ${wallet.address} != authorized ${EXPECTED_OPERATOR_ADDRESS}`);
-        process.exit(1);
+        throw new Error(`SIGNER_ADDRESS_MISMATCH: Signer mismatch: derived ${wallet.address} != authorized ${EXPECTED_OPERATOR_ADDRESS}`);
     }
-    console.log(`  -> Signer Configured (${runtimeSource}). Derived: ${wallet.address}`);
+    console.log(`  -> Signer Configured (${resolvedKeyInfo.runtimeSource}). Derived: ${wallet.address}`);
     console.log(`  -> Signer Match: TRUE\n`);
     console.log('[STAGE 3] Querying Baseline Balances Before Swap...');
-    const wmaticContract = new Contract(WMATIC_ADDR, ERC20_ABI, provider);
-    const usdcContract = new Contract(USDC_ADDR, ERC20_ABI, provider);
+    const wmaticContract = new Contract(WMATIC_ADDR, ERC20_ABI, provider as any);
+    const usdcContract = new Contract(USDC_ADDR, ERC20_ABI, provider as any);
     const [polBalBefore, wmaticBalBefore, usdcBalBefore, allowanceBefore, initialNonce] = await Promise.all([
         provider.getBalance(EXPECTED_OPERATOR_ADDRESS),
         wmaticContract.balanceOf(EXPECTED_OPERATOR_ADDRESS),
@@ -114,12 +230,10 @@ export async function runControlledCanarySwap() {
     console.log(`  - USDC Balance:             ${formatUnits(usdcBalBefore, 6)} USDC (${usdcBalBefore.toString()} raw)`);
     console.log(`  - WMATIC Router Allowance:  ${formatUnits(allowanceBefore, 18)} WMATIC (${allowanceBefore.toString()} wei)\n`);
     if (wmaticBalBefore < parseEther('1.0')) {
-        console.error('[FAIL-CLOSED] Insufficient WMATIC balance for 1.0 WMATIC canary swap');
-        process.exit(1);
+        throw new Error('INSUFFICIENT_WMATIC_BALANCE: Insufficient WMATIC balance for 1.0 WMATIC canary swap');
     }
     if (allowanceBefore < parseEther('1.0')) {
-        console.error('[FAIL-CLOSED] Insufficient WMATIC router allowance');
-        process.exit(1);
+        throw new Error('INSUFFICIENT_WMATIC_ALLOWANCE: Insufficient WMATIC router allowance');
     }
     console.log('[STAGE 4] Executing Live Canary Swap via DexCanaryExecutionEngine...');
     const canaryConfig: CanaryExecutionConfig = {
@@ -133,14 +247,15 @@ export async function runControlledCanarySwap() {
         userAddress: EXPECTED_OPERATOR_ADDRESS,
         recipientAddress: EXPECTED_OPERATOR_ADDRESS,
         signer: wallet,
-        provider: provider,
+        provider: provider as any,
         userTokenBalance: wmaticBalBefore,
         userNativeBalance: polBalBefore,
         currentAllowance: allowanceBefore,
         gasReserveMin: parseEther('0.01'),
         liveOnchainAuthorized: true
     };
-    const result = await defaultDexCanaryExecutionEngine.executeCanary(canaryConfig, 'LIVE_ONCHAIN');
+    const canaryEngine = options?.canaryEngine ?? defaultDexCanaryExecutionEngine;
+    const result = await canaryEngine.executeCanary(canaryConfig, 'LIVE_ONCHAIN');
     console.log('\n[STAGE 5] Verifying Post-Swap Balances and Settlement Evidence...');
     const [polBalAfter, wmaticBalAfter, usdcBalAfter, allowanceAfter] = await Promise.all([
         provider.getBalance(EXPECTED_OPERATOR_ADDRESS),
@@ -169,6 +284,13 @@ export async function runControlledCanarySwap() {
     console.log(`SETTLEMENT_VERIFIED:      ${result.settlementVerified}`);
     console.log(`FINALITY_VERIFIED:        ${result.finalityVerified}`);
     console.log('================================================================');
+    return result;
+        }
+    });
+    }
+    finally {
+        clearTimeout(processTimer);
+    }
 }
 if (require.main === module) {
     runControlledCanarySwap().catch((err) => {

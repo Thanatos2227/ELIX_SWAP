@@ -1,6 +1,6 @@
 import { RequestCategory, ErrorCategory } from '@elis/types';
-import { MultiProviderRpcManager, defaultMultiProviderRpcManager, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { AllProvidersUnavailableError, RpcTimeoutError, RpcRateLimitError, BroadcastUncertainError, ChainIdMismatchError } from '@elis/contracts';
+import { MultiProviderRpcManager, defaultMultiProviderRpcManager, defaultAuthoritativeRpcProviderRegistry, CURATED_TESTNET_NETWORK_INVENTORY, validateTestnetRpcQuorumConfig } from '@elis/chains';
+import { AllProvidersUnavailableError, RpcTimeoutError, RpcRateLimitError, BroadcastUncertainError, ChainIdMismatchError, TestnetDeploymentManifest, isManifestReadyForExecution } from '@elis/contracts';
 export interface RpcClientOptions {
     manager?: MultiProviderRpcManager;
     defaultTimeoutMs?: number;
@@ -87,8 +87,88 @@ export class MultiProviderRpcClient {
     }): Promise<T> {
         return this.executeWithFailover<T>(chainId, 'PRE_BROADCAST', method, params, options);
     }
-    public async executeBroadcast<T>(chainId: string | number, rawTxHex: string, customBroadcastFn?: (rpcUrl: string) => Promise<T>): Promise<T> {
-        const eligible = this.manager.selectEligibleEndpoints(chainId);
+    private resolveCuratedTestnetEntry(chainId: string | number) {
+        const key = String(chainId).trim().toLowerCase();
+        return Object.values(CURATED_TESTNET_NETWORK_INVENTORY).find(
+            (entry) =>
+                entry.networkId.toLowerCase() === key ||
+                entry.networkIdentityKey.toLowerCase() === key ||
+                String(entry.chainId).toLowerCase() === key
+        );
+    }
+    public assertTestnetBroadcastReadiness(
+        chainId: string | number,
+        options?: {
+            manifest?: TestnetDeploymentManifest;
+            allowLocalhostHttpForTest?: boolean;
+        }
+    ): void {
+        const curated = this.resolveCuratedTestnetEntry(chainId);
+        if (!curated) {
+            return;
+        }
+        if (curated.family === 'SOLANA' || curated.registryStatus === 'NOT_ONBOARDED') {
+            throw new AllProvidersUnavailableError(
+                chainId,
+                `eth_sendRawTransaction blocked: network "${curated.networkId}" (${curated.networkIdentityKey}) has status ${curated.registryStatus}`,
+                0
+            );
+        }
+        if (!options?.manifest) {
+            throw new AllProvidersUnavailableError(
+                chainId,
+                `eth_sendRawTransaction blocked: deployment manifest is required for curated testnet "${curated.networkId}" (${curated.chainId})`,
+                0
+            );
+        }
+        const manifestCheck = isManifestReadyForExecution(options.manifest);
+        if (!manifestCheck.ready) {
+            throw new AllProvidersUnavailableError(
+                chainId,
+                `eth_sendRawTransaction blocked: ${manifestCheck.reason}`,
+                0
+            );
+        }
+        if (options.manifest.chainId !== Number(curated.chainId)) {
+            throw new ChainIdMismatchError(
+                'manifest-check',
+                Number(curated.chainId),
+                options.manifest.chainId
+            );
+        }
+        const registered = this.manager.getEndpoints(chainId).filter((ep) => !ep.isReadOnlyFallback);
+        const quorumRes = validateTestnetRpcQuorumConfig({
+            networkId: curated.networkId,
+            environment: curated.environment,
+            expectedChainId: curated.chainId,
+            minIndependentEndpoints: curated.requiredMinimumEndpoints,
+            requireIsolatedBroadcastProvider: true,
+            allowLocalhostHttpForTest: options.allowLocalhostHttpForTest,
+            endpoints: registered.map((ep) => ({
+                url: ep.url,
+                operatorId: ep.operatorId,
+                role: ep.role === 'BROADCAST' || ep.allowBroadcast === true ? 'BROADCAST' : 'READ_ONLY'
+            }))
+        });
+        if (!quorumRes.valid) {
+            throw new AllProvidersUnavailableError(
+                chainId,
+                `eth_sendRawTransaction blocked by testnet quorum/isolation policy: ${quorumRes.violations.map((v) => `[${v.code}] ${v.message}`).join('; ')}`,
+                registered.length
+            );
+        }
+    }
+    public async executeBroadcast<T>(
+        chainId: string | number,
+        rawTxHex: string,
+        customBroadcastFn?: (rpcUrl: string) => Promise<T>,
+        options?: {
+            manifest?: TestnetDeploymentManifest;
+            allowLocalhostHttpForTest?: boolean;
+        }
+    ): Promise<T> {
+        this.assertTestnetBroadcastReadiness(chainId, options);
+        const eligible = this.manager.selectEligibleEndpoints(chainId, { forBroadcast: true });
         if (eligible.length === 0) {
             throw new AllProvidersUnavailableError(chainId, 'eth_sendRawTransaction', 0);
         }

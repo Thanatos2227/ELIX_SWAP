@@ -271,7 +271,8 @@ test('EVM Execution Adapter: Transaction Consistency & Signer Enforcement', asyn
         quote: mockQuoteResponse,
         userAddress: user,
         signer: mockSigner,
-        onStatusChange: (s) => statuses.push(s)
+        onStatusChange: (s) => statuses.push(s),
+        maxGasCeiling: 1000000n
     });
     assert.equal(result.isSuccess, true);
     assert.equal(result.txHash, '0x9999999999999999999999999999999999999999999999999999999999999999');

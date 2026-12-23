@@ -39,7 +39,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
             data: '0x12345678',
             value: '1000000000000000',
             userAddress: validAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.ok(result.isSuccess);
         assert.equal(callParams.to.toLowerCase(), validRouter.toLowerCase());
@@ -80,7 +81,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
             data: '0xabcdef01',
             value: '0',
             userAddress: validAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.ok(callExecuted);
         assert.ok(estimateExecuted);
@@ -151,7 +153,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
             data: '0x1234',
             value: '0',
             userAddress: validAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(submittedGasLimit, 120000n);
     });
@@ -177,7 +180,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
                 data: '0x1234',
                 value: '0',
                 userAddress: validAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, (err: any) => {
             assert.ok(err instanceof ElisSimulationFailedError);
@@ -188,15 +192,15 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
     });
     it('7. 120% gas margin calculates safe gas limit with ceiling division', () => {
         const estimated = 100000n;
-        const safeLimit = adapter.calculateSafeGasLimit(estimated);
+        const safeLimit = adapter.calculateSafeGasLimit(estimated, undefined, 1000000n);
         assert.equal(safeLimit, 120000n);
         const oddEstimated = 101n;
-        const oddSafeLimit = adapter.calculateSafeGasLimit(oddEstimated);
+        const oddSafeLimit = adapter.calculateSafeGasLimit(oddEstimated, undefined, 1000000n);
         assert.equal(oddSafeLimit, 122n);
     });
     it('8. Gas overflow protection rejects gas limits exceeding standard ceiling', () => {
         assert.throws(() => {
-            adapter.calculateSafeGasLimit(26000000n);
+            adapter.calculateSafeGasLimit(26000000n, undefined, 25000000n);
         }, (err: any) => {
             assert.ok(err instanceof GasLimitOverflowError);
             return true;
@@ -357,7 +361,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
                 data: '0x1234',
                 value: '0',
                 userAddress: validAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, (err: any) => {
             assert.ok(err.message.includes('Connection reset'));
@@ -385,7 +390,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
             to: validRouter,
             data: '0x1234',
             userAddress: validAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.equal(broadcastCount, 1);
         assert.ok(res1.isSuccess);
@@ -510,7 +516,8 @@ describe('ELIS — Phase 0 / Task 3: EVM Pre-Flight Simulation & Gas Safety Test
             data: '0x1234',
             value: '0',
             userAddress: validAddress,
-            signer: mockSigner
+            signer: mockSigner,
+            maxGasCeiling: 1000000n
         });
         assert.ok(res.isSuccess);
         assert.ok(mainTxExecuted);

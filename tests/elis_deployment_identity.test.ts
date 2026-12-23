@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ethers } from 'ethers';
 import { resolveScopedSignerKey, ChainScope } from '../scripts/secure-runtime-loader';
 import { defaultAuthoritativeNetworkRegistry, defaultChainRegistry } from '../packages/chains/src';
-import { verifyElisBytecode, registerElisDeployment, ELIS_DEPLOYMENTS } from '../packages/contracts/src/deployments';
+import {
+  verifyElisBytecode,
+  registerElisDeployment,
+  ELIS_DEPLOYMENTS,
+  REQUIRED_ELIS_MANIFEST_CONTRACTS,
+  COMPANION_SECURITY_CONTRACTS,
+  DEPLOY_SCRIPT_TOTAL_CONTRACTS,
+  KNOWN_TESTNET_CHAIN_IDENTITY,
+  createEmptyTestnetManifest,
+  validateTestnetDeploymentManifest,
+  validateManifestCollection,
+  serializeDeploymentManifestSafe,
+  detectManifestSecretLeakage,
+  isManifestReadyForExecution,
+  verifyManifestAgainstOnChainEvidence,
+  validateCompanionSecurityContractEvidence,
+  verifyCompanionContractOnChainEvidence,
+  type TestnetDeploymentManifest,
+  type CompanionSecurityContractRecord
+} from '../packages/contracts/src';
 
 test('ELIS Protocol — Deployment Identity & Signer Boundary Suite', async (t) => {
   await t.test('1. Null Mainnet Deployments are Strictly Classified as NOT_DEPLOYED', () => {
@@ -206,5 +228,394 @@ test('ELIS Protocol — Deployment Identity & Signer Boundary Suite', async (t) 
     assert.equal(result.deployedContracts.crossChainRouter, true);
     assert.equal(result.missingBytecode.length, 0);
     delete ELIS_DEPLOYMENTS[testChainId];
+  });
+
+  function buildPopulatedVerifiedSepoliaManifest(): TestnetDeploymentManifest {
+    const manifest = createEmptyTestnetManifest({
+      networkId: 'sepolia',
+      chainId: 11155111,
+      compilerVersion: '0.8.24',
+      requiredDependencies: {
+        weth: {
+          dependencyName: 'Wrapped Ether (Sepolia)',
+          address: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14',
+          requiredForExecution: true,
+          sourceConfigRef: 'chains.data.ts:sepolia',
+          bytecodeVerified: true
+        }
+      }
+    });
+    const sampleRuntimeHex = '0x608060405234801561001057600080fd5b50';
+    const sampleRuntimeHash = ethers.keccak256(sampleRuntimeHex);
+    const sampleGov = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+    manifest.sourceCommit = 'a19e6716578348ea4687453893a33fb6153e2110';
+    manifest.deploymentTimestamp = '2026-12-09T00:00:00.000Z';
+    manifest.verificationStatus = 'VERIFIED';
+    manifest.evidenceReferences = ['https://sepolia.etherscan.io/tx/0x' + '1b'.repeat(32)];
+    manifest.ownershipGovernance = {
+      expectedGovernanceAddress: sampleGov,
+      observedGovernanceOwner: sampleGov,
+      pendingGovernanceAddress: null,
+      emergencyPauseGuardian: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+      ownershipVerified: true,
+      ownershipEvidenceRef: 'eth_call:owner()==0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B'
+    };
+
+    REQUIRED_ELIS_MANIFEST_CONTRACTS.forEach((spec, idx) => {
+      const digest = ethers.keccak256(ethers.toUtf8Bytes(`elis-manifest-sep-${spec.key}-${idx}`));
+      const addr = ethers.getAddress('0x' + digest.slice(2, 42));
+      const txHash = ethers.keccak256(ethers.toUtf8Bytes(`elis-manifest-sep-tx-${spec.key}-${idx}`));
+      manifest.contracts[spec.key] = {
+        contractName: spec.contractName,
+        address: addr,
+        deploymentTxHash: txHash,
+        deploymentBlockNumber: 7100000 + idx,
+        runtimeBytecodeHash: sampleRuntimeHash,
+        verificationStatus: 'VERIFIED',
+        evidenceReferences: [`https://sepolia.etherscan.io/address/${addr}#code`]
+      };
+    });
+    return manifest;
+  }
+
+  await t.test('12. Checked-in Testnet Deployment Manifests exist as unpopulated NOT_DEPLOYED schemas and fail closed for execution', () => {
+    const manifestDir = path.resolve(process.cwd(), 'deployments', 'testnets');
+    const loaded: unknown[] = [];
+    for (const [chainIdStr, meta] of Object.entries(KNOWN_TESTNET_CHAIN_IDENTITY)) {
+      const fullPath = path.join(manifestDir, `${chainIdStr}.manifest.json`);
+      assert.ok(fs.existsSync(fullPath), `Expected unpopulated testnet manifest ${fullPath}`);
+      const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as TestnetDeploymentManifest;
+      loaded.push(parsed);
+      assert.equal(parsed.chainId, Number(chainIdStr));
+      assert.equal(parsed.networkId, meta.networkId);
+      assert.equal(parsed.verificationStatus, 'NOT_DEPLOYED');
+      assert.equal(isManifestReadyForExecution(parsed).ready, false);
+    }
+    const collectionResult = validateManifestCollection(loaded);
+    assert.equal(collectionResult.valid, true, JSON.stringify(collectionResult.violations));
+  });
+
+  await t.test('13. Manifest validator rejects Anvil addresses, mainnet/invalid chainIds, missing slots, invalid tx hashes, and missing runtime hashes', () => {
+    // 13a. Anvil 31337 address on Sepolia manifest
+    const withAnvil = buildPopulatedVerifiedSepoliaManifest();
+    withAnvil.contracts.treasury.address = ELIS_DEPLOYMENTS[31337].treasury;
+    const anvilRes = validateTestnetDeploymentManifest(withAnvil);
+    assert.equal(anvilRes.valid, false);
+    assert.ok(anvilRes.violations.some(v => v.code === 'ANVIL_ADDRESS_ON_TESTNET'));
+
+    // 13b. Mainnet/Anvil environment confusion & unapproved chainId
+    const mainnetConfused = buildPopulatedVerifiedSepoliaManifest();
+    mainnetConfused.chainId = 1;
+    mainnetConfused.environment = 'MAINNET';
+    const envRes = validateTestnetDeploymentManifest(mainnetConfused);
+    assert.equal(envRes.valid, false);
+    assert.ok(envRes.violations.some(v => v.code === 'ENVIRONMENT_CONFUSION'));
+    assert.ok(envRes.violations.some(v => v.code === 'INVALID_ENVIRONMENT'));
+
+    // 13c. Invalid txHash, missing runtimeBytecodeHash, and missing contract slot
+    const brokenEvidence = buildPopulatedVerifiedSepoliaManifest();
+    brokenEvidence.contracts.v3Router.deploymentTxHash = '0xshort_tx_hash';
+    brokenEvidence.contracts.v3Factory.runtimeBytecodeHash = '0x' + '0'.repeat(64);
+    delete (brokenEvidence.contracts as Record<string, unknown>).crossChainRouter;
+    const evRes = validateTestnetDeploymentManifest(brokenEvidence);
+    assert.equal(evRes.valid, false);
+    const evCodes = new Set(evRes.violations.map(v => v.code));
+    assert.ok(evCodes.has('INVALID_DEPLOYMENT_TX_HASH'));
+    assert.ok(evCodes.has('MISSING_OR_INVALID_RUNTIME_BYTECODE_HASH'));
+    assert.ok(evCodes.has('MISSING_CONTRACT_SLOT'));
+  });
+
+  await t.test('14. Manifest validator rejects unverified contracts marked verified, cross-network reuse, and secret leakage', async () => {
+    // 14a. Unverified contract or unverified ownership cannot produce VERIFIED top-level manifest
+    const unverifiedMarkedVerified = buildPopulatedVerifiedSepoliaManifest();
+    unverifiedMarkedVerified.contracts.v3Router.verificationStatus = 'UNVERIFIED';
+    unverifiedMarkedVerified.ownershipGovernance.ownershipVerified = false;
+    const unvRes = validateTestnetDeploymentManifest(unverifiedMarkedVerified);
+    assert.equal(unvRes.valid, false);
+    assert.ok(unvRes.violations.some(v => v.code === 'UNVERIFIED_DEPLOYMENT_MARKED_VERIFIED'));
+    assert.ok(unvRes.violations.some(v => v.code === 'UNVERIFIED_GOVERNANCE_ON_VERIFIED_MANIFEST'));
+
+    // 14b. Cross-network address reuse across 11155111 and 421614 fails closed
+    const sep = buildPopulatedVerifiedSepoliaManifest();
+    const arb = buildPopulatedVerifiedSepoliaManifest();
+    arb.chainId = 421614;
+    arb.networkId = 'arbitrum_sepolia';
+    arb.networkIdentityKey = 'EVM:eip155:421614';
+    const reuseRes = validateManifestCollection([sep, arb]);
+    assert.equal(reuseRes.valid, false);
+    assert.ok(reuseRes.violations.some(v => v.code === 'CROSS_NETWORK_ADDRESS_REUSE'));
+
+    // 14c. Secret leakage in manifest serialization fails closed
+    const leaky = buildPopulatedVerifiedSepoliaManifest() as TestnetDeploymentManifest & { deployerPrivateKey?: string };
+    leaky.deployerPrivateKey = '0x' + '9f'.repeat(32);
+    assert.throws(() => serializeDeploymentManifestSafe(leaky), /MANIFEST_SECRET_LEAK_BLOCKED/);
+
+    // 14d. Static manifest claims VERIFIED, yet on-chain RPC returns empty bytecode -> fails closed
+    const verifiedStatic = buildPopulatedVerifiedSepoliaManifest();
+    const onChainCheck = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      { getCode: async () => '0x' },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(onChainCheck.provenance, 'ON_CHAIN_RPC_VERIFIED');
+    assert.equal(onChainCheck.verified, false);
+    assert.ok(onChainCheck.failures.some(f => f.includes('empty on-chain bytecode')));
+  });
+
+  await t.test('15. Task 140 L-139-1: Strict schema rejects unknown keys at every nesting level and prototype keys', () => {
+    const topExtra = buildPopulatedVerifiedSepoliaManifest() as unknown as Record<string, unknown>;
+    topExtra.unrecognizedFlag = true;
+    const r1 = validateTestnetDeploymentManifest(topExtra);
+    assert.equal(r1.valid, false);
+    assert.ok(r1.violations.some(v => v.code === 'UNKNOWN_MANIFEST_KEY' && v.field === 'unrecognizedFlag'));
+
+    const govExtra = buildPopulatedVerifiedSepoliaManifest();
+    (govExtra.ownershipGovernance as unknown as Record<string, unknown>).shadowOwner = '0x' + 'aa'.repeat(20);
+    const r2 = validateTestnetDeploymentManifest(govExtra);
+    assert.equal(r2.valid, false);
+    assert.ok(r2.violations.some(v => v.code === 'UNKNOWN_MANIFEST_KEY' && v.field === 'ownershipGovernance.shadowOwner'));
+
+    const depExtra = buildPopulatedVerifiedSepoliaManifest();
+    (depExtra.requiredDependencies.weth as unknown as Record<string, unknown>).extraDepField = 123;
+    const r3 = validateTestnetDeploymentManifest(depExtra);
+    assert.equal(r3.valid, false);
+    assert.ok(r3.violations.some(v => v.code === 'UNKNOWN_MANIFEST_KEY' && v.field.includes('extraDepField')));
+
+    const contractSlotExtra = buildPopulatedVerifiedSepoliaManifest();
+    (contractSlotExtra.contracts as unknown as Record<string, unknown>).rogueContract = { contractName: 'Rogue' };
+    const r4 = validateTestnetDeploymentManifest(contractSlotExtra);
+    assert.equal(r4.valid, false);
+    assert.ok(r4.violations.some(v => v.code === 'UNKNOWN_MANIFEST_KEY' && v.field === 'contracts.rogueContract'));
+
+    const contractEntryExtra = buildPopulatedVerifiedSepoliaManifest();
+    (contractEntryExtra.contracts.treasury as unknown as Record<string, unknown>).unexpectedProp = 'bad';
+    const r5 = validateTestnetDeploymentManifest(contractEntryExtra);
+    assert.equal(r5.valid, false);
+    assert.ok(r5.violations.some(v => v.code === 'UNKNOWN_MANIFEST_KEY' && v.field === 'contracts.treasury.unexpectedProp'));
+
+    const protoParsed = JSON.parse(JSON.stringify(buildPopulatedVerifiedSepoliaManifest()).replace('{', '{"__proto__": {"admin": true}, '));
+    const rProto = validateTestnetDeploymentManifest(protoParsed);
+    assert.equal(rProto.valid, false);
+    assert.ok(rProto.violations.some(v => v.code === 'PROTOTYPE_KEY_REJECTED'));
+  });
+
+  await t.test('16. Task 140 L-139-2: Secret detector blocks unlabeled raw 64-hex secrets in evidenceReferences while preserving typed hashes and explorer /tx/ URLs', () => {
+    const clean = buildPopulatedVerifiedSepoliaManifest();
+    assert.deepEqual(detectManifestSecretLeakage(clean), []);
+    assert.doesNotThrow(() => serializeDeploymentManifestSafe(clean));
+
+    const leakedHexRef = buildPopulatedVerifiedSepoliaManifest();
+    leakedHexRef.evidenceReferences = ['note: raw 64-hex key ' + '9f'.repeat(32)];
+    const findings1 = detectManifestSecretLeakage(leakedHexRef);
+    assert.ok(findings1.some(f => f.includes('unlabeled 64-hex')));
+    assert.throws(() => serializeDeploymentManifestSafe(leakedHexRef), /MANIFEST_SECRET_LEAK_BLOCKED/);
+
+    const leakedBareHex = buildPopulatedVerifiedSepoliaManifest();
+    leakedBareHex.contracts.treasury.evidenceReferences = ['0x' + '8e'.repeat(32)];
+    assert.throws(() => serializeDeploymentManifestSafe(leakedBareHex), /MANIFEST_SECRET_LEAK_BLOCKED/);
+  });
+
+  await t.test('17. Task 140 L-139-2: verifyManifestAgainstOnChainEvidence requires chainId, receipt contractAddress, status=1, and governance owner()', async () => {
+    const verifiedStatic = buildPopulatedVerifiedSepoliaManifest();
+    const runtimeHex = '0x608060405234801561001057600080fd5b50';
+    const receiptByTx = new Map<string, { transactionHash: string; status: number; blockNumber: number; contractAddress: string }>();
+    for (const spec of REQUIRED_ELIS_MANIFEST_CONTRACTS) {
+      const rec = verifiedStatic.contracts[spec.key];
+      receiptByTx.set(rec.deploymentTxHash!, {
+        transactionHash: rec.deploymentTxHash!,
+        status: 1,
+        blockNumber: rec.deploymentBlockNumber!,
+        contractAddress: rec.address!
+      });
+    }
+
+    const fullOk = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => receiptByTx.get(txHash) ?? null,
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(fullOk.verified, true, JSON.stringify(fullOk.failures));
+    assert.equal(fullOk.verificationLevel, 'INDEPENDENTLY_VERIFIED');
+    assert.equal(fullOk.chainIdVerified, true);
+    assert.equal(fullOk.governanceVerified, true);
+
+    // Missing receipt capability fails closed
+    const missingReceipt = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(missingReceipt.verified, false);
+    assert.equal(missingReceipt.verificationLevel, 'PARTIALLY_VERIFIED');
+    assert.ok(missingReceipt.failures.some(f => f.includes('getTransactionReceipt is required')));
+
+    // Wrong receipt contractAddress fails closed
+    const wrongContractAddr = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => {
+          const r = receiptByTx.get(txHash)!;
+          return r.contractAddress === verifiedStatic.contracts.v3Router.address
+            ? { ...r, contractAddress: '0x' + 'fe'.repeat(20) }
+            : r;
+        },
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(wrongContractAddr.verified, false);
+    assert.equal(wrongContractAddr.contractChecks.v3Router.contractAddressMatched, false);
+
+    // Governance owner mismatch fails closed
+    const wrongGov = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => receiptByTx.get(txHash) ?? null,
+        getGovernanceOwner: async () => '0x' + 'fd'.repeat(20)
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(wrongGov.verified, false);
+    assert.equal(wrongGov.governanceVerified, false);
+
+    // Wrong chainId fails closed
+    const wrongChain = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 1,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => receiptByTx.get(txHash) ?? null,
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(wrongChain.verified, false);
+    assert.equal(wrongChain.chainIdVerified, false);
+
+    // Receipt status=0 fails closed
+    const revertedReceipt = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => {
+          const r = receiptByTx.get(txHash)!;
+          return r.contractAddress === verifiedStatic.contracts.treasury.address ? { ...r, status: 0 } : r;
+        },
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(revertedReceipt.verified, false);
+    assert.equal(revertedReceipt.contractChecks.treasury.receiptConfirmed, false);
+
+    // Transaction hash mismatch in receipt fails closed
+    const mismatchedTxHash = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) => {
+          const r = receiptByTx.get(txHash)!;
+          return r.contractAddress === verifiedStatic.contracts.feeController.address
+            ? { ...r, transactionHash: '0x' + 'ac'.repeat(32) }
+            : r;
+        },
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(mismatchedTxHash.verified, false);
+    assert.equal(mismatchedTxHash.contractChecks.feeController.receiptConfirmed, false);
+
+    // Null/missing receipt fails closed
+    const nullReceipt = await verifyManifestAgainstOnChainEvidence(
+      verifiedStatic,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async (txHash) =>
+          txHash === verifiedStatic.contracts.v2Router.deploymentTxHash ? null : receiptByTx.get(txHash)!,
+        getGovernanceOwner: async () => verifiedStatic.ownershipGovernance.expectedGovernanceAddress!
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(nullReceipt.verified, false);
+    assert.equal(nullReceipt.contractChecks.v2Router.receiptConfirmed, false);
+  });
+
+  await t.test('18. Task 161 Workstream D: Reconciles 12-contract Deploy.s.sol accounting with ElisCircuitBreaker companion evidence', async () => {
+    assert.equal(REQUIRED_ELIS_MANIFEST_CONTRACTS.length, 11);
+    assert.equal(COMPANION_SECURITY_CONTRACTS.length, 1);
+    assert.equal(COMPANION_SECURITY_CONTRACTS[0].contractName, 'ElisCircuitBreaker');
+    assert.equal(DEPLOY_SCRIPT_TOTAL_CONTRACTS, 12);
+
+    const sampleGov = '0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B';
+    const sampleGuardian = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
+    const cbAddress = '0x5ef6C01E11889d86803e0B23e3cB3F9E9d97B662';
+    const runtimeHex = '0x608060405234801561001057600080fd5b50';
+    const runtimeHash = ethers.keccak256(runtimeHex);
+    const txHash = ethers.keccak256(ethers.toUtf8Bytes('elis-circuit-breaker-deploy-161'));
+
+    const record: CompanionSecurityContractRecord = {
+      contractName: 'ElisCircuitBreaker',
+      chainId: 11155111,
+      address: cbAddress,
+      deploymentTxHash: txHash,
+      deploymentBlockNumber: 7100001,
+      runtimeBytecodeHash: runtimeHash,
+      expectedGovernanceAddress: sampleGov,
+      expectedEmergencyGuardian: sampleGuardian,
+      verificationStatus: 'VERIFIED',
+      evidenceReferences: [`https://sepolia.etherscan.io/address/${cbAddress}#code`]
+    };
+
+    const staticValid = validateCompanionSecurityContractEvidence(record);
+    assert.equal(staticValid.valid, true, JSON.stringify(staticValid.violations));
+    assert.equal(staticValid.verifiedReady, true);
+
+    const onChainOk = await verifyCompanionContractOnChainEvidence(
+      record,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getTransactionReceipt: async () => ({
+          transactionHash: txHash,
+          status: 1,
+          blockNumber: 7100001,
+          contractAddress: cbAddress
+        }),
+        getGovernanceOwner: async () => sampleGov,
+        getEmergencyGuardian: async () => sampleGuardian
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(onChainOk.verified, true, JSON.stringify(onChainOk.failures));
+
+    const guardianMismatch = await verifyCompanionContractOnChainEvidence(
+      record,
+      {
+        getChainId: async () => 11155111,
+        getCode: async () => runtimeHex,
+        getGovernanceOwner: async () => sampleGov,
+        getEmergencyGuardian: async () => '0x' + 'de'.repeat(20)
+      },
+      (hex) => ethers.keccak256(hex)
+    );
+    assert.equal(guardianMismatch.verified, false);
+    assert.ok(guardianMismatch.failures.some((f) => f.includes('guardian mismatch')));
   });
 });

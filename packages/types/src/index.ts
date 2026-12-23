@@ -43,7 +43,8 @@ export interface ChainCapabilities {
     history: boolean;
     mevProtection: boolean;
     crossChain: boolean;
-    elisLiquidity: boolean;    api: boolean;
+    elisLiquidity: boolean;
+    api: boolean;
     sdk: boolean;
     supportsEIP1559?: boolean;
     supportsPermit2?: boolean;
@@ -148,59 +149,59 @@ export interface BridgeStep {
     relayerFee: string;
 }
 export interface CrossChainQuote {
-  provider: BridgeProtocol;
-  providerName: string;
-  bridgeName?: string;
-  sourceChainId: string;
-  destinationChainId: string;
-  sourceToken: Token;
-  destinationToken: Token;
-  sourceAmountRaw: string;
-  destinationAmountRaw: string;
-  minDestinationAmountRaw: string;
-  bridgeFeeUSD: number;
-  relayerFee: string;
-  gasEstimateUSD: number;
-  recipient: string;
-  expiration: number;
-  routeIdentifier: string;
-  executionTarget: string;
-  calldata: string;
-  value: string;
-  approvalTarget: string;
-  quoteTimestamp: number;
-  protocolTimestampSec?: number;
-  estimatedTransferTimeSec: number;
-  estimatedDurationSeconds?: number;
-  securityRating: 'A+' | 'A' | 'B' | 'EXPERIMENTAL';
-  isExecutable?: boolean;
-  unexecutableReason?: string;
-  diagnostics?: ExecutionPlanDiagnostic[];
-  sourceDexQuote?: DEXQuote;
-  destDexQuote?: DEXQuote;
-  underlyingBridgeQuote?: CrossChainQuote;
-  sourceConnectorToken?: Token;
-  destConnectorToken?: Token;
-  compositeExecutionMode?: CompositeExecutionMode;
-  approvalTxns?: CrossChainApprovalTx[];
-  swapTx?: CrossChainSwapTx;
+    provider: BridgeProtocol;
+    providerName: string;
+    bridgeName?: string;
+    sourceChainId: string;
+    destinationChainId: string;
+    sourceToken: Token;
+    destinationToken: Token;
+    sourceAmountRaw: string;
+    destinationAmountRaw: string;
+    minDestinationAmountRaw: string;
+    bridgeFeeUSD: number;
+    relayerFee: string;
+    gasEstimateUSD: number;
+    recipient: string;
+    expiration: number;
+    routeIdentifier: string;
+    executionTarget: string;
+    calldata: string;
+    value: string;
+    approvalTarget: string;
+    quoteTimestamp: number;
+    protocolTimestampSec?: number;
+    estimatedTransferTimeSec: number;
+    estimatedDurationSeconds?: number;
+    securityRating: 'A+' | 'A' | 'B' | 'EXPERIMENTAL';
+    isExecutable?: boolean;
+    unexecutableReason?: string;
+    diagnostics?: ExecutionPlanDiagnostic[];
+    sourceDexQuote?: DEXQuote;
+    destDexQuote?: DEXQuote;
+    underlyingBridgeQuote?: CrossChainQuote;
+    sourceConnectorToken?: Token;
+    destConnectorToken?: Token;
+    compositeExecutionMode?: CompositeExecutionMode;
+    approvalTxns?: CrossChainApprovalTx[];
+    swapTx?: CrossChainSwapTx;
 }
 
 export interface CrossChainApprovalTx {
-  to: string;
-  data: string;
-  value?: string;
-  chainId?: number;
-  tokenAddress?: string;
-  spender?: string;
-  amount?: string;
+    to: string;
+    data: string;
+    value?: string;
+    chainId?: number;
+    tokenAddress?: string;
+    spender?: string;
+    amount?: string;
 }
 
 export interface CrossChainSwapTx {
-  to: string;
-  data: string;
-  value?: string;
-  chainId?: number;
+    to: string;
+    data: string;
+    value?: string;
+    chainId?: number;
 }
 
 export interface DEXExecution {
@@ -1026,6 +1027,10 @@ export interface ProviderEndpointConfig {
     weight?: number;
     supportsSimulation?: boolean;
     isPrivate?: boolean;
+    role?: 'READ_ONLY' | 'PREFLIGHT' | 'BROADCAST';
+    allowBroadcast?: boolean;
+    isReadOnlyFallback?: boolean;
+    operatorId?: string;
 }
 export interface ProviderEndpointHealth {
     id: string;
@@ -1034,6 +1039,10 @@ export interface ProviderEndpointHealth {
     url: string;
     priority: number;
     weight: number;
+    role?: 'READ_ONLY' | 'PREFLIGHT' | 'BROADCAST';
+    allowBroadcast?: boolean;
+    isReadOnlyFallback?: boolean;
+    operatorId?: string;
     status: ProviderHealthStatus;
     circuitState: RpcCircuitBreakerState;
     consecutiveFailures: number;

@@ -3418,7 +3418,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
         category: 'LAYER_1',
         tier: 'TIER_1',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
         rpcEndpoints: [
             { url: 'https://ethereum-sepolia-rpc.publicnode.com', priority: 1, status: 'HEALTHY' },
@@ -3431,7 +3431,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
             swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
+            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EXPERIMENTAL',
@@ -3478,7 +3478,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
         category: 'OPTIMISTIC_ROLLUP',
         tier: 'TIER_1',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
         rpcEndpoints: [
             { url: 'https://sepolia-rollup.arbitrum.io/rpc', priority: 1, status: 'HEALTHY' }
@@ -3490,7 +3490,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
             swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: true
+            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: true
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EXPERIMENTAL',
@@ -3537,7 +3537,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
         category: 'OPTIMISTIC_ROLLUP',
         tier: 'TIER_1',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
         rpcEndpoints: [
             { url: 'https://sepolia.base.org', priority: 1, status: 'HEALTHY' }
@@ -3549,7 +3549,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
             swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
+            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EXPERIMENTAL',
@@ -3587,7 +3587,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
         category: 'OPTIMISTIC_ROLLUP',
         tier: 'TIER_1',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/279/small/ethereum.png' },
         rpcEndpoints: [
             { url: 'https://sepolia.optimism.io', priority: 1, status: 'HEALTHY' }
@@ -3599,7 +3599,7 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
             swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: false, crossChain: true, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
+            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EXPERIMENTAL',
@@ -3634,22 +3634,22 @@ export const ELIS_TESTNET_CHAINS: Record<string, ChainConfig> = {
         canonicalName: 'Polygon Amoy Testnet',
         shortName: 'Amoy',
         executionEnvironment: 'EVM',
-        category: 'OPTIMISTIC_ROLLUP',
+        category: 'LAYER_1',
         tier: 'TIER_2',
         operationalStatus: 'HEALTHY',
-        supportedStandards: ['ERC-20', 'Permit2'],
+        supportedStandards: ['ERC-20'],
         nativeCurrency: { name: 'Polygon Ecosystem Token', symbol: 'POL', decimals: 18, logoURI: 'https://assets.coingecko.com/coins/images/4713/small/polygon.png' },
         rpcEndpoints: [
-            { url: 'https://polygon-amoy-bor-rpc.publicnode.com', priority: 1, status: 'HEALTHY' }
+            { url: 'https://rpc-amoy.polygon.technology', priority: 1, status: 'HEALTHY' }
         ],
-        explorer: { name: 'PolygonScan Amoy', baseUrl: 'https://amoy.polygonscan.com', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
-        finality: { reorgSafetyBlocks: 64, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 128 },
+        explorer: { name: 'OKLink Polygon Amoy', baseUrl: 'https://www.oklink.com/amoy', txPath: '/tx/', addressPath: '/address/', tokenPath: '/token/' },
+        finality: { reorgSafetyBlocks: 128, instantFinality: false, typicalBlockTimeSec: 2, safeFinalityTimeSec: 256 },
         capabilities: {
             wallet: true, tokenDiscovery: true, tokenRisk: true, priceData: true, liquidityDiscovery: true,
             swap: true, smartRouting: true, simulation: true, portfolio: true, history: true,
             mevProtection: false, crossChain: false, elisLiquidity: true,
             api: true, sdk: true,
-            supportsEIP1559: true, supportsPermit2: true, hasSubSecondBlocks: false
+            supportsEIP1559: true, supportsPermit2: false, hasSubSecondBlocks: false
         },
         regulatoryScope: { jurisdictionGated: false },
         liquidityMaturity: 'EXPERIMENTAL',

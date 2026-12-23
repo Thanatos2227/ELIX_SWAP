@@ -409,7 +409,8 @@ test('PHASE 0 / TASK 4 — Comprehensive Failure Injection', async (t) => {
                 to: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
                 data: '0x1234',
                 userAddress: mockUserAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, /Pre-flight simulation/);
     });
@@ -428,7 +429,8 @@ test('PHASE 0 / TASK 4 — Comprehensive Failure Injection', async (t) => {
                 to: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
                 data: '0x1234',
                 userAddress: mockUserAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, BroadcastUncertainError);
     });
@@ -446,7 +448,8 @@ test('PHASE 0 / TASK 4 — Comprehensive Failure Injection', async (t) => {
                 to: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
                 data: '0x1234',
                 userAddress: mockUserAddress,
-                signer: mockSigner
+                signer: mockSigner,
+                maxGasCeiling: 1000000n
             });
         }, ReceiptRevertedError);
     });

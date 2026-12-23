@@ -34,6 +34,7 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
         routeType: 'CROSS_CHAIN_COMPOSITE',
         sourceChainId: 'polygon',
         destinationChainId: 'arbitrum',
+        approvalTarget: '0xFD03AbCAdaF3F930fA4E37Eb2f6ea3A44a41b7F0',
         tokenIn: {
             address: '0x0000000000000000000000000000000000001010',
             name: 'Polygon Ecosystem Token',
@@ -64,6 +65,10 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
+                outputTokenAddress: POLYGON_USDC,
+                outputTokenSymbol: 'USDC',
+                expectedAmountOutRaw: '553197',
+                minimumAmountOutRaw: '500000',
                 status: 'NOT_STARTED',
                 dependencies: [],
                 retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
@@ -88,6 +93,7 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'OFF_CHAIN',
+                requiredTokenAddress: POLYGON_USDC,
                 status: 'NOT_STARTED',
                 dependencies: ['step-2-output-extract'],
                 retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
@@ -100,6 +106,8 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
+                requiredTokenAddress: POLYGON_USDC,
+                approvalTarget: '0xFD03AbCAdaF3F930fA4E37Eb2f6ea3A44a41b7F0',
                 status: 'NOT_STARTED',
                 dependencies: ['step-3-quote-refresh'],
                 retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
@@ -112,6 +120,8 @@ function createMockGoldenPlan(planId: string): ExecutionPlan {
                 chainId: 'polygon',
                 numericChainId: 137,
                 executionEnvironment: 'EVM',
+                requiredTokenAddress: POLYGON_USDC,
+                approvalTarget: '0xFD03AbCAdaF3F930fA4E37Eb2f6ea3A44a41b7F0',
                 status: 'NOT_STARTED',
                 dependencies: ['step-4-token-approval'],
                 retryPolicy: { maxRetries: 1, backoffMs: 1000, timeoutMs: 2000 }
@@ -157,29 +167,34 @@ function createMockAdapter(counts: {
 }): GoldenPathAdapter {
     const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
     const transferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', OPERATOR_WALLET, 553197n]);
+    const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x7E63A5f1a8F0B4d0934B2f2327DAED3F6bb2ee75', OPERATOR_WALLET, 542968n]);
+    const minedSourceReceipt = {
+        status: 1,
+        transactionHash: MINED_SOURCE_SWAP_TX,
+        blockNumber: 94206631,
+        logs: [
+            {
+                address: POLYGON_USDC,
+                topics: transferLog.topics,
+                data: transferLog.data
+            }
+        ]
+    };
     return {
         executeSourceSwap: async () => {
             counts.swapCalls++;
             return {
                 hash: MINED_SOURCE_SWAP_TX,
-                receipt: {
-                    status: 1,
-                    blockNumber: 94206631,
-                    logs: [
-                        {
-                            address: POLYGON_USDC,
-                            topics: transferLog.topics,
-                            data: transferLog.data
-                        }
-                    ]
-                }
+                receipt: minedSourceReceipt
             };
         },
+        fetchSourceReceipt: async () => minedSourceReceipt,
         fetchFreshBridgeQuote: async (_minedAmountRaw: string) => {
             counts.quoteCalls++;
             return {
                 calldata: '0xmock_across_deposit_calldata_fresh',
-                expectedOutput: '542968'
+                expectedOutput: '542968',
+                minDestinationAmountRaw: '505151'
             };
         },
         executeApproval: async (_spender: string, _amount: bigint) => {
@@ -210,11 +225,41 @@ function createMockAdapter(counts: {
             counts.verifyCalls++;
             return {
                 status: 1,
+                transactionHash: MINED_DESTINATION_FILL_TX,
                 blockNumber: 440381615,
-                gasUsed: 89124n
+                gasUsed: 89124n,
+                logs: [
+                    {
+                        address: ARBITRUM_USDC,
+                        topics: destTransferLog.topics,
+                        data: destTransferLog.data
+                    }
+                ]
             };
         }
     };
+}
+function seedGoldenIntent(repo: SQLiteCrossChainStateRepository, plan: ExecutionPlan, nonce: string): Promise<void> {
+    return repo.createIntent({
+        intentId: plan.planId,
+        userAddress: OPERATOR_WALLET,
+        sourceChainId: plan.sourceChainId,
+        destinationChainId: plan.destinationChainId,
+        sourceTokenAddress: POLYGON_USDC,
+        sourceTokenSymbol: 'USDC',
+        destinationTokenAddress: ARBITRUM_USDC,
+        destinationTokenSymbol: 'USDC',
+        amountInRaw: plan.expectedAmountInRaw,
+        expectedAmountOutRaw: plan.expectedAmountOutRaw,
+        minAmountOutRaw: plan.minimumAmountOutRaw,
+        provider: 'ACROSS',
+        routeId: plan.routeId,
+        nonce,
+        deadline: Math.floor(Date.now() / 1000) + 3600,
+        status: 'CREATED',
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+    });
 }
 test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', async (t) => {
     await t.test('1. Phase 1 Crash Recovery: Crashed after source swap mined -> restart recovers and NEVER rebroadcasts swap', async () => {
@@ -227,6 +272,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-1');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-1', { stopAfterPhase: 'PHASE_1_SOURCE_SWAP_MINED' });
             assert.equal(res1.phase, 'PHASE_1_SOURCE_SWAP_MINED');
@@ -260,6 +306,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-2');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-2', { stopAfterPhase: 'PHASE_2_OUTPUT_EXTRACTED' });
             assert.equal(res1.phase, 'PHASE_2_OUTPUT_EXTRACTED');
@@ -288,6 +335,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-3');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-3', { stopAfterPhase: 'PHASE_3_QUOTE_REFRESHED' });
             assert.equal(res1.phase, 'PHASE_3_QUOTE_REFRESHED');
@@ -316,6 +364,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-4');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-4', { stopAfterPhase: 'PHASE_4_APPROVAL_MINED' });
             assert.equal(res1.phase, 'PHASE_4_APPROVAL_MINED');
@@ -345,6 +394,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-5');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-5', { stopAfterPhase: 'PHASE_5_DEPOSIT_MINED' });
             assert.equal(res1.phase, 'PHASE_5_DEPOSIT_MINED');
@@ -374,6 +424,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-6');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-6', { stopAfterPhase: 'PHASE_6_RELAY_WAITING' });
             assert.equal(res1.phase, 'PHASE_6_RELAY_WAITING');
@@ -402,6 +453,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-7');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-7', { stopAfterPhase: 'PHASE_7_DESTINATION_VERIFIED' });
             assert.equal(res1.phase, 'PHASE_7_DESTINATION_VERIFIED');
@@ -433,6 +485,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo1.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo1.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo1, plan, 'nonce-phase-8');
             const coord1 = new GoldenPathCrashRecoveryCoordinator({ repository: repo1, adapter });
             const res1 = await coord1.executeOrResume('plan-phase-8');
             assert.equal(res1.status, 'DESTINATION_SETTLED');
@@ -463,6 +516,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo, plan, 'nonce-idempotency');
             const coord = new GoldenPathCrashRecoveryCoordinator({ repository: repo, adapter });
             const run1 = await coord.executeOrResume('plan-idempotency');
             assert.equal(run1.status, 'DESTINATION_SETTLED');
@@ -507,6 +561,7 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             await repo.saveExecutionPlan(plan);
             for (const s of plan.steps)
                 await repo.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo, plan, 'nonce-fail-closed');
             const defectiveAdapter: GoldenPathAdapter = {};
             const coord = new GoldenPathCrashRecoveryCoordinator({ repository: repo, adapter: defectiveAdapter });
             await assert.rejects(async () => {
@@ -515,6 +570,224 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
             const storedPlan = await repo.getExecutionPlan('plan-fail-closed');
             assert.notEqual(storedPlan?.overallStatus, 'COMPLETED');
             assert.equal(storedPlan?.overallStatus, 'IDLE');
+            repo.close();
+        }
+        finally {
+            removeTempDb(dbPath);
+        }
+    });
+
+    await t.test('11. Task 106: Missing source receipt on submission or crash resume fails closed without fabricating 553197', async () => {
+        const dbPath = getTempDbPath('task106_missing_source_receipt');
+        try {
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const plan = createMockGoldenPlan('plan-t106-missing-src');
+            await repo.saveExecutionPlan(plan);
+            for (const s of plan.steps)
+                await repo.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo, plan, 'nonce-t106-1');
+
+            const pendingAdapter: GoldenPathAdapter = {
+                executeSourceSwap: async () => ({ hash: MINED_SOURCE_SWAP_TX, receipt: null }),
+                fetchSourceReceipt: async () => null
+            };
+            const coord = new GoldenPathCrashRecoveryCoordinator({ repository: repo, adapter: pendingAdapter });
+            const res = await coord.executeOrResume(plan.planId);
+            assert.equal(res.status, 'IN_PROGRESS');
+            assert.equal(res.sourceTxStatus, 'SUBMITTED');
+            assert.equal(res.actualMinedOutputRaw, undefined);
+            assert.equal(res.settled, false);
+
+            // Re-run resume: fetchSourceReceipt still null -> STATUS_UNKNOWN, never '553197'
+            await repo.updatePlanStep(plan.planId, 'step-1-source-swap', { status: 'SUCCESS', txHash: MINED_SOURCE_SWAP_TX });
+            const resumeRes = await coord.executeOrResume(plan.planId);
+            assert.equal(resumeRes.status, 'STATUS_UNKNOWN');
+            assert.equal(resumeRes.actualMinedOutputRaw, undefined);
+            assert.equal(resumeRes.settled, false);
+            assert.equal(await repo.getSettlement(plan.planId), null);
+            repo.close();
+        }
+        finally {
+            removeTempDb(dbPath);
+        }
+    });
+
+    await t.test('12. Task 106: Reverted source swap and reverted destination receipt produce FAILED with zero settlement recorded', async () => {
+        const dbPath = getTempDbPath('task106_reverted');
+        try {
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const planSrcRev = createMockGoldenPlan('plan-t106-src-rev');
+            await repo.saveExecutionPlan(planSrcRev);
+            for (const s of planSrcRev.steps)
+                await repo.savePlanStep(planSrcRev.planId, s);
+            await seedGoldenIntent(repo, planSrcRev, 'nonce-t106-2a');
+            const srcRevertCoord = new GoldenPathCrashRecoveryCoordinator({
+                repository: repo,
+                adapter: {
+                    executeSourceSwap: async () => ({
+                        hash: MINED_SOURCE_SWAP_TX,
+                        receipt: { status: 0, transactionHash: MINED_SOURCE_SWAP_TX, blockNumber: 94206631, logs: [] }
+                    })
+                }
+            });
+            const srcRevRes = await srcRevertCoord.executeOrResume(planSrcRev.planId);
+            assert.equal(srcRevRes.status, 'FAILED');
+            assert.equal(srcRevRes.sourceTxStatus, 'REVERTED');
+            assert.equal(srcRevRes.settled, false);
+            assert.equal(await repo.getSettlement(planSrcRev.planId), null);
+
+            const planDstRev = createMockGoldenPlan('plan-t106-dst-rev');
+            await repo.saveExecutionPlan(planDstRev);
+            for (const s of planDstRev.steps)
+                await repo.savePlanStep(planDstRev.planId, s);
+            await seedGoldenIntent(repo, planDstRev, 'nonce-t106-2b');
+            const counts = { swapCalls: 0, quoteCalls: 0, approvalCalls: 0, depositCalls: 0, relayCalls: 0, verifyCalls: 0 };
+            const baseAdapter = createMockAdapter(counts);
+            const dstRevertCoord = new GoldenPathCrashRecoveryCoordinator({
+                repository: repo,
+                adapter: {
+                    ...baseAdapter,
+                    fetchDestinationReceipt: async () => ({
+                        status: 0,
+                        transactionHash: MINED_DESTINATION_FILL_TX,
+                        blockNumber: 440381615,
+                        logs: []
+                    })
+                }
+            });
+            const dstRevRes = await dstRevertCoord.executeOrResume(planDstRev.planId);
+            assert.equal(dstRevRes.status, 'FAILED');
+            assert.equal(dstRevRes.destinationTxStatus, 'REVERTED');
+            assert.equal(dstRevRes.settled, false);
+            assert.equal(await repo.getSettlement(planDstRev.planId), null);
+            repo.close();
+        }
+        finally {
+            removeTempDb(dbPath);
+        }
+    });
+
+    await t.test('13. Task 106: Missing or empty-log destination receipt yields STATUS_UNKNOWN without fabricating 542968', async () => {
+        const dbPath = getTempDbPath('task106_missing_dest');
+        try {
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const plan = createMockGoldenPlan('plan-t106-empty-dst');
+            await repo.saveExecutionPlan(plan);
+            for (const s of plan.steps)
+                await repo.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo, plan, 'nonce-t106-3');
+            const counts = { swapCalls: 0, quoteCalls: 0, approvalCalls: 0, depositCalls: 0, relayCalls: 0, verifyCalls: 0 };
+            const baseAdapter = createMockAdapter(counts);
+
+            const pendingDstCoord = new GoldenPathCrashRecoveryCoordinator({
+                repository: repo,
+                adapter: {
+                    ...baseAdapter,
+                    fetchDestinationReceipt: async () => null
+                }
+            });
+            const pendingRes = await pendingDstCoord.executeOrResume(plan.planId);
+            assert.equal(pendingRes.status, 'STATUS_UNKNOWN');
+            assert.equal(pendingRes.actualDestinationOutputRaw, undefined);
+            assert.equal(pendingRes.settled, false);
+            assert.equal(await repo.getSettlement(plan.planId), null);
+
+            const emptyLogsDstCoord = new GoldenPathCrashRecoveryCoordinator({
+                repository: repo,
+                adapter: {
+                    ...baseAdapter,
+                    fetchDestinationReceipt: async () => ({
+                        status: 1,
+                        transactionHash: MINED_DESTINATION_FILL_TX,
+                        blockNumber: 440381615,
+                        logs: []
+                    })
+                }
+            });
+            const emptyRes = await emptyLogsDstCoord.executeOrResume(plan.planId);
+            assert.equal(emptyRes.status, 'STATUS_UNKNOWN');
+            assert.equal(emptyRes.actualDestinationOutputRaw, undefined);
+            assert.equal(emptyRes.settled, false);
+            assert.equal(await repo.getSettlement(plan.planId), null);
+            repo.close();
+        }
+        finally {
+            removeTempDb(dbPath);
+        }
+    });
+
+    await t.test('14. Task 106: Dynamic verified non-fixture output (612345 -> 601234) is preserved and unverified settlement is not promoted', async () => {
+        const dbPath = getTempDbPath('task106_dynamic_output');
+        try {
+            const repo = new SQLiteCrossChainStateRepository(dbPath);
+            const plan = createMockGoldenPlan('plan-t106-dynamic');
+            await repo.saveExecutionPlan(plan);
+            for (const s of plan.steps)
+                await repo.savePlanStep(plan.planId, s);
+            await seedGoldenIntent(repo, plan, 'nonce-t106-4');
+
+            const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
+            const srcLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', OPERATOR_WALLET, 612345n]);
+            const dstLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x7E63A5f1a8F0B4d0934B2f2327DAED3F6bb2ee75', OPERATOR_WALLET, 601234n]);
+            let quoteInput: string | undefined;
+            const srcReceipt = {
+                status: 1,
+                transactionHash: MINED_SOURCE_SWAP_TX,
+                blockNumber: 94206631,
+                gasUsed: 141000n,
+                logs: [{ address: POLYGON_USDC, topics: srcLog.topics, data: srcLog.data }]
+            };
+            const dynamicCoord = new GoldenPathCrashRecoveryCoordinator({
+                repository: repo,
+                adapter: {
+                    executeSourceSwap: async () => ({ hash: MINED_SOURCE_SWAP_TX, receipt: srcReceipt }),
+                    fetchSourceReceipt: async () => srcReceipt,
+                    fetchFreshBridgeQuote: async (amt) => {
+                        quoteInput = amt;
+                        return { calldata: '0xabcdef01', expectedOutput: '601000', minDestinationAmountRaw: '595000' };
+                    },
+                    checkAllowance: async () => 1000000n,
+                    executeBridgeDeposit: async () => ({ hash: MINED_BRIDGE_DEPOSIT_TX, receipt: { status: 1, blockNumber: 94206635 } }),
+                    pollAcrossRelay: async () => ({ fillTxHash: MINED_DESTINATION_FILL_TX, status: 'filled' }),
+                    fetchDestinationReceipt: async () => ({
+                        status: 1,
+                        transactionHash: MINED_DESTINATION_FILL_TX,
+                        blockNumber: 440381616,
+                        gasUsed: 91000n,
+                        logs: [{ address: ARBITRUM_USDC, topics: dstLog.topics, data: dstLog.data }]
+                    })
+                }
+            });
+
+            const res1 = await dynamicCoord.executeOrResume(plan.planId);
+            assert.equal(quoteInput, '612345');
+            assert.equal(res1.status, 'DESTINATION_SETTLED');
+            assert.equal(res1.actualMinedOutputRaw, '612345');
+            assert.equal(res1.actualDestinationOutputRaw, '601234');
+            assert.equal(res1.settlementVerified, true);
+            const settlement = await repo.getSettlement(plan.planId);
+            assert.equal(settlement?.actualAmountRaw, '601234');
+
+            // Unverified existing settlement must never be promoted on retry
+            const unverifiedPlan = createMockGoldenPlan('plan-t106-unverified-seed');
+            await repo.saveExecutionPlan(unverifiedPlan);
+            await seedGoldenIntent(repo, unverifiedPlan, 'nonce-t106-unverified');
+            await repo.recordSettlement({
+                intentId: unverifiedPlan.planId,
+                destinationTxHash: MINED_DESTINATION_FILL_TX,
+                destinationChainId: 'arbitrum',
+                tokenAddress: ARBITRUM_USDC,
+                tokenSymbol: 'USDC',
+                recipient: OPERATOR_WALLET,
+                expectedAmountRaw: '542968',
+                actualAmountRaw: '542968',
+                verified: false,
+                verifiedAt: Date.now()
+            });
+            const retryRes = await dynamicCoord.executeOrResume(unverifiedPlan.planId);
+            assert.equal(retryRes.status, 'STATUS_UNKNOWN');
+            assert.equal(retryRes.settled, false);
+            assert.equal(retryRes.settlementVerified, false);
             repo.close();
         }
         finally {

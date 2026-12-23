@@ -1,5 +1,10 @@
 import { QuoteResponse, TransactionStatus } from '@elis/types';
 import { SignerRequiredError, ConfigurationError } from '@elis/contracts';
+
+const SOLANA_ADDRESS_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+export type SolanaCommitmentLevel = 'confirmed' | 'finalized';
+
 export interface SolanaExecutionParams {
     quote: QuoteResponse;
     userPublicKey: string;
@@ -9,23 +14,33 @@ export interface SolanaExecutionParams {
 }
 export interface SolanaExecutionResult {
     isSuccess: boolean;
+    verified: boolean;
     txSignature: string;
+    commitment: SolanaCommitmentLevel;
     slot: number;
+    blockTime?: number;
     computeUnitsUsed: number;
     priorityFeeLamports: number;
+    actualAmountOutRaw: string;
+    actualAmountOutBig: bigint;
+    actualDecimals?: number;
+    outputMint: string;
+    outputTokenAccount?: string;
     revertReason?: string;
 }
 export class SolanaExecutionAdapter {
     public async checkAssociatedTokenAccount(_params: {
         walletPublicKey: string;
         tokenMintAddress: string;
+        connection?: any;
     }): Promise<boolean> {
         throw new ConfigurationError('Solana Associated Token Account verification is not implemented and fails closed.', 'SOLANA_ATA_CHECK_UNSUPPORTED');
     }
+
     public async executeSwap(params: SolanaExecutionParams): Promise<SolanaExecutionResult> {
         const { userPublicKey, walletProvider } = params;
-        if (!userPublicKey) {
-            throw new SignerRequiredError('Solana public key / wallet connection is required.');
+        if (!userPublicKey || !SOLANA_ADDRESS_REGEX.test(userPublicKey.trim())) {
+            throw new SignerRequiredError('Valid Solana Base58 public key / wallet connection is required.');
         }
         const quoteInstructions = (params.quote as any)?.executableTransaction?.instructions || (params.quote?.bestRoute?.execution as any)?.instructions;
         const swapInstructions = params.instructions !== undefined ? params.instructions : quoteInstructions;

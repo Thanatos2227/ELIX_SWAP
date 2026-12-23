@@ -452,12 +452,14 @@ function createGoldenMockAdapter(onCall?: () => void) {
         executeSourceSwap: async () => {
             if (onCall)
                 onCall();
-            return { hash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.sourceSwapTxHash, receipt: goldenSourceSwapReceipt };
+            return { hash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.sourceSwapTxHash, receipt: { ...goldenSourceSwapReceipt, transactionHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.sourceSwapTxHash } };
         },
+        fetchSourceReceipt: async () => ({ ...goldenSourceSwapReceipt, transactionHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.sourceSwapTxHash }),
         fetchFreshBridgeQuote: async (minedAmountRaw: string) => ({
             provider: 'ACROSS',
+            calldata: '0x12345678',
             destinationAmountRaw: minedAmountRaw,
-            minDestinationAmountRaw: minedAmountRaw
+            minDestinationAmountRaw: '550000'
         }),
         executeApproval: async () => ({ hash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.approvalTxHash, receipt: { status: 1 } }),
         checkAllowance: async () => 1000000000000000000n,
@@ -470,13 +472,17 @@ function createGoldenMockAdapter(onCall?: () => void) {
             fillTxHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.destinationFillTxHash,
             status: 'filled'
         }),
-        fetchDestinationReceipt: async () => goldenDestinationReceipt,
+        fetchDestinationReceipt: async () => ({ ...goldenDestinationReceipt, transactionHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.destinationFillTxHash }),
         getRecipientDestinationBalanceDelta: async () => '553195'
     };
 }
 function createGoldenPathPlan(planId: string): ExecutionPlan {
+    const srcStep = createValidStep('step-1-source-swap', 'SOURCE_SWAP');
+    srcStep.outputTokenAddress = POLYGON_USDC.address;
+    srcStep.outputTokenSymbol = 'USDC';
+    srcStep.minimumAmountOutRaw = '550000';
     const steps: ExecutionPlanStep[] = [
-        createValidStep('step-1-source-swap', 'SOURCE_SWAP'),
+        srcStep,
         createValidStep('step-2-output-extract', 'DESTINATION_VERIFY'),
         createValidStep('step-3-quote-refresh', 'DESTINATION_VERIFY'),
         createValidStep('step-4-token-approval', 'APPROVAL'),
@@ -486,8 +492,11 @@ function createGoldenPathPlan(planId: string): ExecutionPlan {
     ];
     return {
         ...createValidPlan(planId),
+        recipient: TEST_USER,
+        expectedAmountOutRaw: '553195',
+        minimumAmountOutRaw: '550000',
         steps
-    };
+    } as any;
 }
 describe('Part 6 — Idempotency & 1,000-Run Recovery Benchmark', () => {
     it('6.1 Single recovery (1x) executes correctly and records settlement', async () => {

@@ -1056,7 +1056,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             sourceReceipt: {
                 status: 1,
                 blockNumber: 94120000,
-                transactionHash: '0xsource_e2e_tx',
+                transactionHash: '0x1111111111111111111111111111111111111111111111111111111111111111',
                 gasUsed: 120000n,
                 logs: [
                     {
@@ -1073,7 +1073,7 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
             destReceipt: {
                 status: 1,
                 blockNumber: 250000000,
-                transactionHash: '0xdest_e2e_tx',
+                transactionHash: '0x2222222222222222222222222222222222222222222222222222222222222222',
                 gasUsed: 65000n,
                 logs: [
                     {

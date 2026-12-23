@@ -272,7 +272,8 @@ test('E. Insufficient balance throws InsufficientBalanceError before simulation'
         await adapter.executeSwap({
             quote: quoteResponse,
             userAddress: USER_ADDR,
-            signer: mockSigner as any
+            signer: mockSigner as any,
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof InsufficientBalanceError || err.message.includes('Insufficient balance'));
@@ -365,7 +366,8 @@ test('F. Insufficient allowance triggers approve() transaction and verifies rece
         quote: quoteResponse,
         userAddress: USER_ADDR,
         signer: mockSigner as any,
-        onStatusChange: (s) => statuses.push(s)
+        onStatusChange: (s) => statuses.push(s),
+        maxGasCeiling: 1000000n
     });
     assert.ok(approvedBroadcasted, 'Approve transaction must be broadcasted');
     assert.ok(statuses.includes('APPROVING'), 'APPROVING status emitted');
@@ -447,7 +449,8 @@ test('G. eth_call simulation revert prevents transaction dispatch', async () => 
         await adapter.executeSwap({
             quote: quoteResponse,
             userAddress: USER_ADDR,
-            signer: mockSigner as any
+            signer: mockSigner as any,
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof ElisSimulationFailedError);
@@ -528,7 +531,8 @@ test('H. eth_estimateGas failure prevents transaction dispatch', async () => {
         await adapter.executeSwap({
             quote: quoteResponse,
             userAddress: USER_ADDR,
-            signer: mockSigner as any
+            signer: mockSigner as any,
+            maxGasCeiling: 1000000n
         });
     }, (err: any) => {
         assert.ok(err instanceof ElisSimulationFailedError);
@@ -609,7 +613,8 @@ test('I. Successful source transaction sets status to BRIDGE_IN_FLIGHT (not sett
         userAddress: USER_ADDR,
         signer: mockSigner as any,
         stateMachine,
-        skipDestinationWait: true
+        skipDestinationWait: true,
+        maxGasCeiling: 1000000n
     });
     assert.equal(receipt.status, 'BRIDGE_IN_FLIGHT');
     assert.equal(receipt.bridgeDetails?.destinationVerified, false);
@@ -686,7 +691,8 @@ test('J. Provider reports destination fill: State transitions to DESTINATION_FIL
     };
     tracker.verifyDestinationSettlement = async () => ({
         isVerified: true,
-        receipt: { status: 1 }
+        receipt: { status: 1 },
+        actualDeliveredAmountRaw: '999500000'
     });
     const states: string[] = [];
     const res = await tracker.trackUntilSettled({
