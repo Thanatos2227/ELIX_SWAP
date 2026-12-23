@@ -26,7 +26,6 @@ export const ConfirmSheet: React.FC = () => {
               <p className="text-xs text-slate-400">Non-custodial pre-flight verification</p>
             </div>
           </div>
-        </div>
 
         {!isExecuting && (<button onClick={closeConfirmSheet} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors">
           <X className="w-5 h-5" />
@@ -134,7 +133,9 @@ export const ConfirmSheet: React.FC = () => {
                   {step.title}
                 </span>
               </div>
-            </div>)}
+            </div>))}
+          </div>
+        </div>)}
 
           {executionError && (<div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-mono">
               <ShieldAlert className="w-4 h-4 shrink-0 text-red-400 mt-0.5"/>
