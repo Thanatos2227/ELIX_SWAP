@@ -1,9 +1,7 @@
 import { QuoteResponse, TransactionStatus } from '@elis/types';
-import { SignerRequiredError, ConfigurationError, SourceSwapFailedError, SourceSwapUnavailableError, AmountMismatchError, StatusConflictError } from '@elis/contracts';
+import { SignerRequiredError, ConfigurationError } from '@elis/contracts';
 
 const SOLANA_ADDRESS_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-const SOLANA_TX_HASH_REGEX = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
-const NON_NEGATIVE_INT_REGEX = /^(0|[1-9][0-9]*)$/;
 
 export type SolanaCommitmentLevel = 'confirmed' | 'finalized';
 
@@ -39,24 +37,8 @@ export interface SolanaExecutionResult {
     outputTokenAccount?: string;
     revertReason?: string;
 }
-
-function parseUiAmountStringToScaledBigInt(uiAmountStr: string, decimals: number): bigint | null {
-    const trimmed = uiAmountStr.trim();
-    if (!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(trimmed)) {
-        return null;
-    }
-    const [wholePart, fracPart = ''] = trimmed.split('.');
-    if (fracPart.length > decimals) {
-        const extra = fracPart.slice(decimals);
-        if (!/^0*$/.test(extra)) {
-            return null;
-        }
-    }
-    const paddedFrac = fracPart.slice(0, decimals).padEnd(decimals, '0');
-    return BigInt(`${wholePart}${paddedFrac}`);
-}
 export class SolanaExecutionAdapter {
-    public async checkAssociatedTokenAccount(params: {
+    public async checkAssociatedTokenAccount(_params: {
         walletPublicKey: string;
         tokenMintAddress: string;
         connection?: any;

@@ -30,6 +30,7 @@ import { ExecutionPlanBuilder } from '../packages/execution/src/executionPlanBui
 import { ExecutionStateMachine } from '../packages/execution/src/stateMachine';
 import {
     AuthorizationBoundaryBreachError,
+    ConfigurationError,
     TurnkeySigningNotAuthorizedError
 } from '../packages/contracts/src';
 
@@ -898,7 +899,9 @@ describe('ELIS SWAP — Task 160 Turnkey Dual-Chain KMS Integration Test Suite (
                 } as never,
                 stateMachine: new ExecutionStateMachine()
             }),
-            (err: unknown) => err instanceof TurnkeySigningNotAuthorizedError && err.code === 'TURNKEY_SIGNING_NOT_AUTHORIZED'
+            (err: unknown) =>
+                (err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED') ||
+                (err instanceof TurnkeySigningNotAuthorizedError && err.code === 'TURNKEY_SIGNING_NOT_AUTHORIZED')
         );
     });
 

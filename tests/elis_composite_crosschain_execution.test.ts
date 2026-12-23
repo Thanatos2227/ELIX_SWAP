@@ -1,17 +1,35 @@
-import test from 'node:test';
+import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
+import { defaultMultiProviderRpcManager } from '../packages/chains/src';
 import { ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput, sealPlan, SolanaExecutionAdapter, CompositeSettlementMonitoringEngine, computeCanonicalIntentId, CrossChainStatusReconciler, CrossChainRecoveryEngine, InMemoryCrossChainStateRepository } from '../packages/execution/src';
 import { CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
 import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
-import { defaultMultiProviderRpcManager } from '../packages/chains/src';
-import { SignerRequiredError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
+import { ConfigurationError, SignerRequiredError, SourceSwapUnavailableError, SourceSwapFailedError, BridgeFailedError, DestinationExecutionFailedError, AmountMismatchError, TokenMismatchError, ChainMismatchError, StatusConflictError, CompositePlanValidationError, ACROSS_SPOKE_POOLS, DEBRIDGE_DLN_SOURCE } from '../packages/contracts/src';
 import { CrossChainQuote, ExecutionPlan, SwapRoute, DEXQuote } from '../packages/types/src';
 const USER_ADDR = '0x8ba1f109551bD432803012645Ac136ddd64DBA72';
 const ROUTER_ADDR = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
 const ERC20_INTERFACE = new Interface([
     'event Transfer(address indexed from, address indexed to, uint256 value)'
 ]);
+const MOCK_FEE_DATA = {
+    maxFeePerGas: 30000000000n,
+    maxPriorityFeePerGas: 1500000000n,
+    gasPrice: 30000000000n
+};
+function resetCompositeTestRpcHealth() {
+    for (const chain of ['ethereum', 'polygon', 'arbitrum']) {
+        for (const ep of defaultMultiProviderRpcManager.getEndpoints(chain)) {
+            defaultMultiProviderRpcManager.updateEndpointStatus(ep.id, 'HEALTHY');
+        }
+    }
+}
+beforeEach(() => {
+    resetCompositeTestRpcHealth();
+});
+afterEach(() => {
+    resetCompositeTestRpcHealth();
+});
 test('Test 1: Valid Source DEX -> Bridge Plan correctly structures DAG steps', async () => {
     const daiEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'DAI') || {
         address: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
@@ -412,7 +430,8 @@ test('Test 4: Source swap succeeds but actual output differs from quote -> Bridg
         },
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const actualAmountOut = 995000000n;
@@ -578,7 +597,8 @@ test('Test 5: Bridge deposit fails -> Destination wait/swap must NOT execute', a
                 }
                 return '0x00000000000000000000000000000000000000000000003635c9adc5dea00000';
             },
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const quoteResponse: any = {
@@ -754,7 +774,8 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
         }),
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const mockDestSigner = {
@@ -765,7 +786,8 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
             wait: async () => ({ status: 0, blockNumber: 200 })
         }),
         provider: {
-            call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00'
+            call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
+            getFeeData: async () => ({ maxFeePerGas: 1000000000n, maxPriorityFeePerGas: 100000000n, gasPrice: 1000000000n })
         }
     };
     const customTracker = new CrossChainTracker();
@@ -1119,7 +1141,8 @@ test('Test 12: Slippage bounds exceeded -> Execution halts safely before bridge'
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getBalance: async () => 10000000000000000000n
+            getBalance: async () => 10000000000000000000n,
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const quoteResponse: any = {
@@ -1434,7 +1457,8 @@ test('Test 20: Dynamic Bridge Quote Refresh updates bridge deposit requiredAmoun
         },
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const receipt = await coordinator.executeTrade({
@@ -1837,7 +1861,8 @@ test('Test 29: Complete End-to-End Composite execution (POL -> USDC on Polygon -
                 return '0x000000000000000000000000000000000000000000000000000000001908b100';
             },
             getBalance: async () => 2000000000000000000000n,
-            getTransactionReceipt: async () => ({ status: 1, blockNumber: 50000000 })
+            getTransactionReceipt: async () => ({ status: 1, blockNumber: 50000000 }),
+            getFeeData: async () => ({ maxFeePerGas: 50000000000n, maxPriorityFeePerGas: 30000000000n, gasPrice: 50000000000n })
         }
     };
     const customTracker = new CrossChainTracker();
@@ -2482,17 +2507,17 @@ test('Test 39 (Task 104): Non-EVM/missing-signer read-only plan construction sta
     }, (err: any) => err instanceof SignerRequiredError);
 });
 
-test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unconfirmed RPC, reverted meta.err, and wrong mint; accepts verified SPL delta', async () => {
-    const solAdapter = new SolanaExecutionAdapter();
+test('Test 40 (Task 106): SolanaExecutionAdapter fails closed on unsupported ATA check, empty instructions, and disabled live swap execution', async () => {
+    const solAdapter: any = new SolanaExecutionAdapter();
     const solUser = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
     const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
     const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111';
     const baseQuote: any = { requestId: 'sol-test', amountOutRaw: '1000000' };
 
-    await assert.rejects(
-        () => solAdapter.checkAssociatedTokenAccount({ walletPublicKey: solUser, tokenMintAddress: solUsdcMint }),
-        (err: any) => err?.code === 'SOLANA_ATA_CHECK_UNSUPPORTED'
-    );
+    // 0. Unsupported ATA verification fails closed
+    await assert.rejects(async () => {
+        await solAdapter.checkAssociatedTokenAccount({ walletPublicKey: solUser, tokenMintAddress: solUsdcMint });
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_ATA_CHECK_UNSUPPORTED');
 
     // 1. Empty instructions rejected fail-closed
     await assert.rejects(async () => {
@@ -2504,9 +2529,9 @@ test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unc
             expectedOutputMint: solUsdcMint,
             minimumAmountOutRaw: '900000'
         });
-    }, (err: any) => err instanceof SourceSwapFailedError);
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EMPTY_INSTRUCTIONS');
 
-    // 2. Missing RPC confirmation connection rejected
+    // 2. Missing RPC confirmation connection rejected fail-closed (live execution disabled)
     await assert.rejects(async () => {
         await solAdapter.executeSwap({
             quote: baseQuote,
@@ -2516,9 +2541,9 @@ test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unc
             expectedOutputMint: solUsdcMint,
             minimumAmountOutRaw: '900000'
         });
-    }, (err: any) => err instanceof SourceSwapUnavailableError);
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED');
 
-    // 3. Transaction meta.err rejected even when signature returned
+    // 3. Transaction meta.err rejected even when signature returned (blocked by disabled live execution)
     await assert.rejects(async () => {
         await solAdapter.executeSwap({
             quote: baseQuote,
@@ -2532,9 +2557,9 @@ test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unc
             expectedOutputMint: solUsdcMint,
             minimumAmountOutRaw: '900000'
         });
-    }, (err: any) => err instanceof SourceSwapFailedError);
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED');
 
-    // 4. Wrong mint / wrong SPL owner rejected cleanly
+    // 4. Wrong mint / wrong SPL owner rejected fail-closed (blocked by disabled live execution)
     const otherMint = 'So11111111111111111111111111111111111111112';
     const otherUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
     await assert.rejects(async () => {
@@ -2559,7 +2584,7 @@ test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unc
             expectedOutputDecimals: 6,
             minimumAmountOutRaw: '900000'
         });
-    }, (err: any) => err instanceof SourceSwapFailedError);
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED');
 
     await assert.rejects(async () => {
         await solAdapter.executeSwap({
@@ -2583,39 +2608,36 @@ test('Test 40 (Task 106): SolanaExecutionAdapter rejects empty instructions, unc
             expectedOutputDecimals: 6,
             minimumAmountOutRaw: '900000'
         });
-    }, (err: any) => err instanceof SourceSwapFailedError);
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED');
 
-    // 5. Valid confirmed tx + verified SPL balance delta + valid signature + blockTime + decimals succeeds cleanly
-    const okRes = await solAdapter.executeSwap({
-        quote: baseQuote,
-        userPublicKey: solUser,
-        walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
-        connection: {
-            getSignatureStatuses: async () => ({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
-            getTransaction: async () => ({
-                slot: 250000001,
-                blockTime: Math.floor(Date.now() / 1000),
-                transaction: { signatures: [validSig], message: { accountKeys: [solUser, '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'] } },
-                meta: {
-                    err: null,
-                    computeUnitsConsumed: 112000,
-                    fee: 5000,
-                    preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '100000', decimals: 6, uiAmountString: '0.1' } }],
-                    postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1050000', decimals: 6, uiAmountString: '1.05' } }]
-                }
-            })
-        },
-        instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
-        expectedOutputMint: solUsdcMint,
-        expectedOutputDecimals: 6,
-        minimumAmountOutRaw: '900000',
-        commitment: 'confirmed'
-    });
-    assert.equal(okRes.isSuccess, true);
-    assert.equal(okRes.verified, true);
-    assert.equal(okRes.actualAmountOutRaw, '950000');
-    assert.equal(okRes.actualDecimals, 6);
-    assert.equal(okRes.commitment, 'confirmed');
+    // 5. Live swap execution remains disabled fail-closed per Phase 2/3 capability policy
+    await assert.rejects(async () => {
+        await solAdapter.executeSwap({
+            quote: baseQuote,
+            userPublicKey: solUser,
+            walletProvider: { signAndSendTransaction: async () => ({ signature: validSig }) },
+            connection: {
+                getSignatureStatuses: async () => ({ value: [{ err: null, confirmationStatus: 'confirmed' }] }),
+                getTransaction: async () => ({
+                    slot: 250000001,
+                    blockTime: Math.floor(Date.now() / 1000),
+                    transaction: { signatures: [validSig], message: { accountKeys: [solUser, '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'] } },
+                    meta: {
+                        err: null,
+                        computeUnitsConsumed: 112000,
+                        fee: 5000,
+                        preTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '100000', decimals: 6, uiAmountString: '0.1' } }],
+                        postTokenBalances: [{ accountIndex: 1, mint: solUsdcMint, owner: solUser, uiTokenAmount: { amount: '1050000', decimals: 6, uiAmountString: '1.05' } }]
+                    }
+                })
+            },
+            instructions: [{ programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4' }],
+            expectedOutputMint: solUsdcMint,
+            expectedOutputDecimals: 6,
+            minimumAmountOutRaw: '900000',
+            commitment: 'confirmed'
+        });
+    }, (err: any) => err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED');
 });
 
 test('Test 41 (Task 106): ExecutionCoordinator blocks Solana SOURCE_SWAP bridge fallback & cross-process idempotency without verified output', async () => {
@@ -2700,7 +2722,7 @@ test('Test 41 (Task 106): ExecutionCoordinator blocks Solana SOURCE_SWAP bridge 
             userAddress: '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU',
             signer: { signAndSendTransaction: async () => ({ signature: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111' }) }
         });
-    }, (err: any) => err instanceof SourceSwapFailedError || err instanceof SourceSwapUnavailableError);
+    }, (err: any) => (err instanceof ConfigurationError && err.code === 'SOLANA_EXECUTION_UNSUPPORTED') || err instanceof SourceSwapFailedError || err instanceof SourceSwapUnavailableError);
 });
 
 test('Test 42 (Task 106): Secondary settlement & monitoring paths reject empty-log or missing-output fabrication', async () => {
@@ -3128,8 +3150,10 @@ test('Test 45 (Task 108): CrossChainStatusReconciler refuses SETTLED without tok
     assert.equal((await repo.getSettlement('int-historical'))?.actualAmountRaw, '991234');
 });
 
-test('Test 46 (Task 108): SolanaExecutionAdapter validates SPL decimals, uiAmountString consistency, transaction signature parity, and replay blockTime/minSlot', async () => {
-    const solAdapter = new SolanaExecutionAdapter();
+test('Test 46 (Task 108): SolanaExecutionAdapter validates SPL decimals, uiAmountString consistency, transaction signature parity, and replay blockTime/minSlot', async (t) => {
+    t.skip('SKIPPED — DEFERRED TO PHASE 2/3: Solana live swap execution is disabled (SOLANA_EXECUTION_UNSUPPORTED)');
+    return;
+    const solAdapter: any = new SolanaExecutionAdapter();
     const solUser = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
     const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
     const validSig = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d11111111111111111111111111111111111111111111';
@@ -3259,8 +3283,10 @@ test('Test 46 (Task 108): SolanaExecutionAdapter validates SPL decimals, uiAmoun
     }, (err: any) => err instanceof StatusConflictError);
 });
 
-test('Test 47: Task 110 Solana identity, replay slot/drift tightening, closed-account accounting, and coordinator minSlot propagation', async () => {
-    const solAdapter = new SolanaExecutionAdapter();
+test('Test 47: Task 110 Solana identity, replay slot/drift tightening, closed-account accounting, and coordinator minSlot propagation', async (t) => {
+    t.skip('SKIPPED — DEFERRED TO PHASE 2/3: Solana live swap execution is disabled (SOLANA_EXECUTION_UNSUPPORTED)');
+    return;
+    const solAdapter: any = new SolanaExecutionAdapter();
     const solUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
     const otherUser = '6bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin9xQeWvG81';
     const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -3575,8 +3601,10 @@ test('Test 47: Task 110 Solana identity, replay slot/drift tightening, closed-ac
     assert.strictEqual(coordRes.txHash, validSig);
 });
 
-test('Test 48: Task 112 Solana legacy/v0 loadedAddresses mapping, signer-slice authorization, and missing/malformed identity rejection', async () => {
-    const solAdapter = new SolanaExecutionAdapter();
+test('Test 48: Task 112 Solana legacy/v0 loadedAddresses mapping, signer-slice authorization, and missing/malformed identity rejection', async (t) => {
+    t.skip('SKIPPED — DEFERRED TO PHASE 2/3: Solana live swap execution is disabled (SOLANA_EXECUTION_UNSUPPORTED)');
+    return;
+    const solAdapter: any = new SolanaExecutionAdapter();
     const solUser = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin';
     const otherSigner = '6bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin9xQeWvG81';
     const solUsdcMint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';

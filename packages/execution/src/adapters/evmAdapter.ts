@@ -2,7 +2,7 @@ import { Contract, Interface, JsonRpcSigner, BrowserProvider, formatUnits } from
 import { QuoteResponse, TransactionStatus, DEXExecution, CrossChainExecution } from '@elis/types';
 import { defaultChainRegistry } from '@elis/chains';
 import { SignerRequiredError, CANONICAL_NATIVE_ADDRESS, PERMIT2_CANONICAL_ADDRESS, isPermit2Supported, getUniswapUniversalRouter, validateEvmAddress, validateExecutionTarget, validateTokenAddress, InvalidCalldataError, ElisSimulationFailedError, ElisRouteExecutionMismatchError, ElisApprovalTargetMismatchError, InvalidExecutionTargetError, InsufficientBalanceError, GasEstimationFailedError, FeeDataUnavailableError, ReceiptRevertedError, ConfirmationTimeoutError, GasLimitOverflowError, TransactionRejectedError, BroadcastUncertainError, getAcrossSpokePool, getStargateRouter, getDeBridgeSourceContract } from '@elis/contracts';
-import { defaultDEXAggregator, defaultCrossChainAggregator, isNativeToken } from '@elis/routing';
+import { defaultDEXAggregator, defaultCrossChainAggregator, isDeterministicQuoteTestMode, isNativeToken } from '@elis/routing';
 import { defaultMultiProviderRpcClient } from '../providers/multiProviderRpcClient';
 export interface EVMExecutionParams {
     quote: QuoteResponse;
@@ -114,23 +114,25 @@ export class EVMExecutionAdapter {
         catch (err: any) {
             console.warn(`[ELIS EVMAdapter] Fee resolution note on chain ${chainId}:`, err?.message || err);
         }
-        try {
-            const multiFee = await defaultMultiProviderRpcClient.getFeeData(chainId);
-            if (supportsEIP1559 && (multiFee.maxFeePerGas != null || multiFee.maxPriorityFeePerGas != null)) {
-                return {
-                    type: 'EIP1559',
-                    maxFeePerGas: multiFee.maxFeePerGas,
-                    maxPriorityFeePerGas: multiFee.maxPriorityFeePerGas
-                };
+        if (!isDeterministicQuoteTestMode()) {
+            try {
+                const multiFee = await defaultMultiProviderRpcClient.getFeeData(chainId);
+                if (supportsEIP1559 && (multiFee.maxFeePerGas != null || multiFee.maxPriorityFeePerGas != null)) {
+                    return {
+                        type: 'EIP1559',
+                        maxFeePerGas: multiFee.maxFeePerGas,
+                        maxPriorityFeePerGas: multiFee.maxPriorityFeePerGas
+                    };
+                }
+                if (multiFee.gasPrice != null) {
+                    return {
+                        type: 'LEGACY',
+                        gasPrice: multiFee.gasPrice
+                    };
+                }
             }
-            if (multiFee.gasPrice != null) {
-                return {
-                    type: 'LEGACY',
-                    gasPrice: multiFee.gasPrice
-                };
-            }
+            catch { }
         }
-        catch { }
         return { type: 'UNAVAILABLE' };
     }
     public async checkAllowance(params: {
