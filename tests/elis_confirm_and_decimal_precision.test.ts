@@ -287,18 +287,25 @@ test('Issue 1: Confirm Transaction triggers wallet signing, handles rejection/fa
     const sentTxs: any[] = [];
     let shouldReject = true;
     const txHash = '0x' + 'b'.repeat(64);
+    const transferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+    const transferLog = {
+        address: ETH_USDC.address,
+        topics: [transferTopic, '0x' + '0'.repeat(24) + '1111111111111111111111111111111111111111', '0x' + '0'.repeat(24) + TEST_USER.slice(2).toLowerCase()],
+        data: '0x' + BigInt('25').toString(16).padStart(64, '0')
+    };
     const mockProvider: any = {
         getBalance: async () => 10n ** 18n,
         call: async () => '0x',
         estimateGas: async () => 140000n,
         getFeeData: async () => ({ maxFeePerGas: 20000000000n, maxPriorityFeePerGas: 1000000000n }),
-        getTransactionReceipt: async () => ({ status: 1, blockNumber: 123, gasUsed: 120000n, effectiveGasPrice: 20000000000n }),
+        getTransactionReceipt: async () => ({ status: 1, hash: txHash, transactionHash: txHash, blockNumber: 123, gasUsed: 120000n, effectiveGasPrice: 20000000000n, logs: [transferLog] }),
         getBlockNumber: async () => 125
     };
     const mockSigner: any = {
         provider: mockProvider,
         getNonce: async () => 1,
         estimateGas: async () => 140000n,
+        kmsSigner: { getSignerPolicy: () => ({ maxGasLimit: 500_000n }) },
         sendTransaction: async (tx: any) => {
             sentTxs.push(tx);
             if (shouldReject) {
@@ -308,7 +315,7 @@ test('Issue 1: Confirm Transaction triggers wallet signing, handles rejection/fa
             }
             return {
                 hash: txHash,
-                wait: async () => ({ status: 1, blockNumber: 123, gasUsed: 120000n, gasPrice: 20000000000n })
+                wait: async () => ({ status: 1, hash: txHash, transactionHash: txHash, blockNumber: 123, gasUsed: 120000n, gasPrice: 20000000000n, logs: [transferLog] })
             };
         }
     };

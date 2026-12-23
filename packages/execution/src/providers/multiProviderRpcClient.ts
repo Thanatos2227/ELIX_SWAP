@@ -1,6 +1,20 @@
 import { RequestCategory, ErrorCategory } from '@elis/types';
-import { MultiProviderRpcManager, defaultMultiProviderRpcManager, defaultAuthoritativeRpcProviderRegistry } from '@elis/chains';
-import { AllProvidersUnavailableError, RpcTimeoutError, RpcRateLimitError, BroadcastUncertainError, ChainIdMismatchError } from '@elis/contracts';
+import {
+    MultiProviderRpcManager,
+    defaultMultiProviderRpcManager,
+    defaultAuthoritativeRpcProviderRegistry,
+    CURATED_TESTNET_NETWORK_INVENTORY,
+    validateTestnetRpcQuorumConfig
+} from '@elis/chains';
+import {
+    AllProvidersUnavailableError,
+    RpcTimeoutError,
+    RpcRateLimitError,
+    BroadcastUncertainError,
+    ChainIdMismatchError,
+    isManifestReadyForExecution,
+    TestnetDeploymentManifest
+} from '@elis/contracts';
 export interface RpcClientOptions {
     manager?: MultiProviderRpcManager;
     defaultTimeoutMs?: number;

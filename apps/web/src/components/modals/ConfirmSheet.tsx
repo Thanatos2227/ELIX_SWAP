@@ -26,12 +26,11 @@ export const ConfirmSheet: React.FC = () => {
               <p className="text-xs text-slate-400">Non-custodial pre-flight verification</p>
             </div>
           </div>
-        </div>
 
-        {!isExecuting && (<button onClick={closeConfirmSheet} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors">
-          <X className="w-5 h-5" />
-        </button>)}
-      </div>
+          {!isExecuting && (<button onClick={closeConfirmSheet} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors">
+            <X className="w-5 h-5" />
+          </button>)}
+        </div>
 
       <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
         <div className="flex items-center justify-between px-1">
@@ -134,7 +133,12 @@ export const ConfirmSheet: React.FC = () => {
                   {step.title}
                 </span>
               </div>
-            </div>)}
+              {step.txHash && (<span className="font-mono text-[10px] text-cyan-400">
+                {step.txHash.slice(0, 8)}...{step.txHash.slice(-6)}
+              </span>)}
+            </div>))}
+          </div>
+        </div>)}
 
           {executionError && (<div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs font-mono">
               <ShieldAlert className="w-4 h-4 shrink-0 text-red-400 mt-0.5"/>

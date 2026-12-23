@@ -124,14 +124,6 @@ export const SwapCard: React.FC = () => {
           </button>
         </div>
 
-        <button onClick={() => setExecutionMode(executionMode === 'INSTANT_AMM' ? 'GASLESS_INTENT' : 'INSTANT_AMM')} className={`px-2.5 py-1 rounded-xl text-[11px] font-mono font-bold flex items-center gap-1.5 transition-all border ${executionMode === 'GASLESS_INTENT'
-          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 shadow-glow-emerald'
-          : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-300'}`} title="Toggle between Gasless Intent (UniswapX RFQ) and Instant AMM">
-          <Sparkles className="w-3 h-3" />
-          {executionMode === 'GASLESS_INTENT' ? '⚡ Gasless (UniswapX)' : '⚡ Instant AMM'}
-        </button>
-      </div>
-
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800/60">
         <div className="flex items-center gap-2 flex-wrap">
 

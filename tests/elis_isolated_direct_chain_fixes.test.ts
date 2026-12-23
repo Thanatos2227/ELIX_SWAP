@@ -232,6 +232,7 @@ test('Fix 4 (ERC-20 -> Native Permit2): resolves Permit2 approvalTarget and appr
     const mockSigner = {
         provider: mockProvider,
         getAddress: async () => TEST_USER,
+        kmsSigner: { getSignerPolicy: () => ({ maxGasLimit: 500_000n }) },
         sendTransaction: async (tx: { to?: string; data?: string }) => {
             const target = (tx.to || '').toLowerCase();
             const data = tx.data || '0x';

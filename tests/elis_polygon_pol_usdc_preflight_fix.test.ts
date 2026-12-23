@@ -332,16 +332,27 @@ test('Case 2, 3, 4: Reproduces Too little received revert cleanly when stale SIM
         provider: mockLiveProvider,
         getAddress: async () => USER_ADDRESS,
         estimateGas: async () => 148660n,
+        kmsSigner: { getSignerPolicy: () => ({ maxGasLimit: 500_000n }) },
         sendTransaction: async () => {
             sendInvokedOnFresh = true;
             return {
                 hash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                 wait: async () => ({
                     status: 1,
+                    hash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    transactionHash: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
                     blockNumber: 98725925,
                     gasUsed: 135000n,
                     gasPrice: 30000000000n,
-                    logs: []
+                    logs: [{
+                        address: USDC_TOKEN.address,
+                        topics: [
+                            '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                            '0x' + '0'.repeat(24) + UNIVERSAL_ROUTER.slice(2).toLowerCase(),
+                            '0x' + '0'.repeat(24) + USER_ADDRESS.slice(2).toLowerCase()
+                        ],
+                        data: '0x' + BigInt(liveQuote.amountOut).toString(16).padStart(64, '0')
+                    }]
                 })
             };
         }
