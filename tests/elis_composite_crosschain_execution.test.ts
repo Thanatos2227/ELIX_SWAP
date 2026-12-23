@@ -1,6 +1,7 @@
-import test from 'node:test';
+import test, { beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Interface } from 'ethers';
+import { defaultMultiProviderRpcManager } from '../packages/chains/src';
 import { ExecutionCoordinator, CrossChainTracker, ExecutionStateMachine, ActiveCrossChainOrder, ExecutionPlanBuilder, ExecutionPlanValidator, extractActualSourceSwapOutput, sealPlan, SolanaExecutionAdapter, CompositeSettlementMonitoringEngine, computeCanonicalIntentId, CrossChainStatusReconciler, CrossChainRecoveryEngine, InMemoryCrossChainStateRepository } from '../packages/execution/src';
 import { CrossChainAggregator, defaultAcrossProvider, defaultDeBridgeProvider, validateCrossChainQuoteExecutability } from '../packages/routing/src';
 import { defaultTokenService, DEFAULT_TOKENS } from '../packages/tokens/src';
@@ -11,6 +12,24 @@ const ROUTER_ADDR = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
 const ERC20_INTERFACE = new Interface([
     'event Transfer(address indexed from, address indexed to, uint256 value)'
 ]);
+const MOCK_FEE_DATA = {
+    maxFeePerGas: 30000000000n,
+    maxPriorityFeePerGas: 1500000000n,
+    gasPrice: 30000000000n
+};
+function resetCompositeTestRpcHealth() {
+    for (const chain of ['ethereum', 'polygon', 'arbitrum']) {
+        for (const ep of defaultMultiProviderRpcManager.getEndpoints(chain)) {
+            defaultMultiProviderRpcManager.updateEndpointStatus(ep.id, 'HEALTHY');
+        }
+    }
+}
+beforeEach(() => {
+    resetCompositeTestRpcHealth();
+});
+afterEach(() => {
+    resetCompositeTestRpcHealth();
+});
 test('Test 1: Valid Source DEX -> Bridge Plan correctly structures DAG steps', async () => {
     const daiEth = defaultTokenService.getTokensForChain('ethereum').find((t) => t.symbol === 'DAI') || {
         address: '0x6B175474E89094C44Da98b954EedeAC495271d0F',
@@ -412,7 +431,7 @@ test('Test 4: Source swap succeeds but actual output differs from quote -> Bridg
         provider: {
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const actualAmountOut = 995000000n;
@@ -579,11 +598,7 @@ test('Test 5: Bridge deposit fails -> Destination wait/swap must NOT execute', a
                 return '0x00000000000000000000000000000000000000000000003635c9adc5dea00000';
             },
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getFeeData: async () => ({
-                maxFeePerGas: 30000000000n,
-                maxPriorityFeePerGas: 1500000000n,
-                gasPrice: 30000000000n
-            })
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const quoteResponse: any = {
@@ -760,7 +775,7 @@ test('Test 6: Bridge succeeds but destination DEX swap fails -> Final state is D
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const mockDestSigner = {
@@ -1126,7 +1141,7 @@ test('Test 12: Slippage bounds exceeded -> Execution halts safely before bridge'
             call: async () => '0x00000000000000000000000000000000000000000000003635c9adc5dea00000',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
             getBalance: async () => 10000000000000000000n,
-            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const quoteResponse: any = {
@@ -1442,7 +1457,7 @@ test('Test 20: Dynamic Bridge Quote Refresh updates bridge deposit requiredAmoun
         provider: {
             call: async () => '0x000000000000000000000000000000000000000000000000000000003b9aca00',
             getTransactionReceipt: async () => ({ status: 1, blockNumber: 100 }),
-            getFeeData: async () => ({ maxFeePerGas: 30000000000n, maxPriorityFeePerGas: 1500000000n, gasPrice: 30000000000n })
+            getFeeData: async () => MOCK_FEE_DATA
         }
     };
     const receipt = await coordinator.executeTrade({
