@@ -18,7 +18,8 @@ function baseRequest(): QuoteRequest {
       symbol: 'USDC',
       name: 'USD Coin',
       decimals: 6,
-      isNative: false
+      isNative: false,
+      verificationTier: 'VERIFIED_CANONICAL'
     },
     tokenOut: {
       chainId: 'arbitrum',
@@ -26,10 +27,11 @@ function baseRequest(): QuoteRequest {
       symbol: 'USDC',
       name: 'USD Coin',
       decimals: 6,
-      isNative: false
+      isNative: false,
+      verificationTier: 'VERIFIED_CANONICAL'
     },
     amountInRaw: '1000000',
-    slippageToleranceBps: 50,
+    slippageTolerancePercent: 0.5,
     userWalletAddress: '0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF'
   };
 }
