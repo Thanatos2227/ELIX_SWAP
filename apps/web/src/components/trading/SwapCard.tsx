@@ -64,7 +64,7 @@ export const SwapCard: React.FC = () => {
         ? resolveTokenBalance(sourceChain.id, tokenIn, walletBalances)
         : '0.00';
     const tokenInBalanceRaw = BigInt(parseTokenUnits(tokenInBalanceStr, tokenInDecimals));
-    const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && tokenInBalanceRaw > 0n && isAmountValid && compareHumanAmountsWithDecimals(currentValidation.sanitized, tokenInBalanceStr, tokenInDecimals) > 0;
+    const isInsufficientBalance = isWalletConnected && !isNetworkMismatch && !isBalanceLoading && isAmountValid && compareHumanAmountsWithDecimals(currentValidation.sanitized, tokenInBalanceStr, tokenInDecimals) > 0;
     const handlePercentage = (pct: number) => {
         if (tokenInBalanceRaw <= 0n) {
             setAmountIn('0.0');

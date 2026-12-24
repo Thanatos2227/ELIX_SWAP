@@ -116,28 +116,72 @@ contract UsdtStyleToken164CP is IERC20 {
 
 contract MockAcrossSpokePool164CP {
     uint256 public depositCount;
+    address public lastInputToken;
     uint256 public lastInputAmount;
+    uint256 public lastMsgValue;
     uint256 public lastDestinationChainId;
+    bool public shouldRevert;
+
+    function setShouldRevert(bool v) external {
+        shouldRevert = v;
+    }
 
     // Decode authoritative depositV3 selector via fallback to avoid Solc 0.8.24 via_ir=false
     // 12-argument calldata decoder stack-too-deep inside the test mock contract.
     fallback() external payable {
+        require(!shouldRevert, "mock revert");
         require(bytes4(msg.data[:4]) == IAcrossV3SpokePool.depositV3.selector, "bad selector");
         (, , address inputToken, , uint256 inputAmount, , uint256 destinationChainId) = abi.decode(
             msg.data[4:],
             (address, address, address, address, uint256, uint256, uint256)
         );
-        if (inputToken != address(0)) {
-            IERC20(inputToken).transferFrom(msg.sender, address(this), inputAmount);
-        } else {
-            require(msg.value == inputAmount, "eth");
-        }
+        require(inputToken != address(0), "live spokepool rejects zero inputToken");
+        IERC20(inputToken).transferFrom(msg.sender, address(this), inputAmount);
         depositCount += 1;
+        lastInputToken = inputToken;
         lastInputAmount = inputAmount;
+        lastMsgValue = msg.value;
         lastDestinationChainId = destinationChainId;
     }
 
     receive() external payable {}
+}
+
+contract FailingApproveToken164CX is IERC20 {
+    uint256 public override totalSupply;
+    mapping(address => uint256) public override balanceOf;
+    mapping(address => mapping(address => uint256)) public override allowance;
+    bool public allowUserApprove = true;
+
+    function mint(address to, uint256 amount) external {
+        totalSupply += amount;
+        balanceOf[to] += amount;
+    }
+
+    function setAllowUserApprove(bool v) external {
+        allowUserApprove = v;
+    }
+
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function approve(address spender, uint256 amount) external override returns (bool) {
+        if (!allowUserApprove) {
+            return false;
+        }
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external override returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
 }
 
 contract MockWeth164CP is IWETH9, StandardToken164CP {
@@ -208,7 +252,8 @@ contract Task164CPArchitectureAndPolicyTest is Test {
         ccRouter.configureAcrossToken(address(stdA), true);
         ccRouter.configureAcrossToken(address(usdt), true);
         ccRouter.configureAcrossToken(address(fot), true);
-        ccRouter.configureAcrossToken(address(0), true);
+        ccRouter.configureAcrossToken(address(weth), true);
+        ccRouter.configureAcrossWrappedNative(block.chainid, address(weth));
         vm.stopPrank();
     }
 
@@ -385,6 +430,21 @@ contract Task164CPArchitectureAndPolicyTest is Test {
         pool.mint(user);
         vm.stopPrank();
         assertGt(pool.balanceOf(address(treasury)), tresBefore);
+
+        // Task 164CZ: Default 5 bps pool with protocolFeeBps == 5 must NOT confiscate 100% of LP fees
+        address pool5Addr = v2Factory.createPool(address(stdA), address(stdB), 5);
+        ElisV2Pool pool5 = ElisV2Pool(pool5Addr);
+        vm.startPrank(user);
+        stdA.transfer(pool5Addr, 1000 ether);
+        stdB.transfer(pool5Addr, 1000 ether);
+        pool5.mint(user);
+        stdA.transfer(pool5Addr, 100 ether);
+        pool5.swap(80 ether, 0, user, "");
+        stdA.transfer(pool5Addr, 10 ether);
+        stdB.transfer(pool5Addr, 10 ether);
+        pool5.mint(user);
+        vm.stopPrank();
+        assertEq(pool5.balanceOf(address(treasury)), 0);
     }
 
     function test_ADR04_TwoStepRotationAndCancel() public {
@@ -561,6 +621,145 @@ contract Task164CPArchitectureAndPolicyTest is Test {
             })
         );
         vm.stopPrank();
+    }
+
+    function _acrossParams(
+        address inputToken,
+        uint256 amount,
+        uint256 nonce
+    ) internal view returns (ElisCrossChainRouter.AcrossV3DepositParams memory) {
+        return ElisCrossChainRouter.AcrossV3DepositParams({
+            inputToken: inputToken,
+            outputToken: address(weth),
+            inputAmount: amount,
+            outputAmount: amount > 0 ? amount - 1 : 0,
+            destinationChainId: 421614,
+            recipient: user,
+            exclusiveRelayer: address(0),
+            quoteTimestamp: uint32(block.timestamp),
+            fillDeadline: uint32(block.timestamp + 300),
+            exclusivityDeadline: 0,
+            nonce: nonce,
+            message: ""
+        });
+    }
+
+    function test_164CX_AcrossV3WethAndNativeWrapHardening() public {
+        // 1. Direct WETH deposit path (msg.value == 0, allowance reset to 0)
+        vm.startPrank(user);
+        weth.deposit{value: 2 ether}();
+        weth.approve(address(ccRouter), 1 ether);
+        ccRouter.initiateAcrossV3Deposit(_acrossParams(address(weth), 1 ether, 1001));
+        assertEq(spokePool.lastInputToken(), address(weth));
+        assertEq(spokePool.lastInputAmount(), 1 ether);
+        assertEq(spokePool.lastMsgValue(), 0);
+        assertEq(weth.allowance(address(ccRouter), address(spokePool)), 0);
+        assertEq(weth.balanceOf(address(ccRouter)), 0);
+
+        // Double-wrap guard: supplying msg.value alongside WETH inputToken reverts
+        weth.approve(address(ccRouter), 1 ether);
+        vm.expectRevert("ElisCrossChainRouter: Unexpected ETH value");
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(weth), 1 ether, 1002));
+        vm.stopPrank();
+
+        // 2. Native ETH wrap path -> wraps ONCE into WETH, calls depositV3 with inputToken=WETH & msg.value=0
+        uint256 depositsBefore = spokePool.depositCount();
+        vm.prank(user);
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(0), 1 ether, 1003));
+        assertEq(spokePool.depositCount(), depositsBefore + 1);
+        assertEq(spokePool.lastInputToken(), address(weth));
+        assertEq(spokePool.lastInputAmount(), 1 ether);
+        assertEq(spokePool.lastMsgValue(), 0);
+        assertEq(weth.balanceOf(address(ccRouter)), 0);
+        assertEq(address(ccRouter).balance, 0);
+        assertEq(weth.allowance(address(ccRouter), address(spokePool)), 0);
+
+        // 3. Zero-address token allowlist & unconfigured wrapped-native handling fail closed
+        vm.prank(gov);
+        vm.expectRevert("ElisTokenPolicy: ZERO_TOKEN");
+        ccRouter.configureAcrossToken(address(0), true);
+
+        vm.prank(gov);
+        ccRouter.configureAcrossWrappedNative(block.chainid, address(0));
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: ZERO_INPUT_TOKEN_UNSUPPORTED");
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(0), 1 ether, 1004));
+
+        // Mismatched msg.value rejected
+        vm.prank(gov);
+        ccRouter.configureAcrossWrappedNative(block.chainid, address(weth));
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: Mismatched msg.value");
+        ccRouter.initiateAcrossV3Deposit{value: 0.5 ether}(_acrossParams(address(0), 1 ether, 1005));
+
+        // Wrapping blocked if WETH is NOT allowlisted
+        vm.prank(gov);
+        ccRouter.configureAcrossToken(address(weth), false);
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: Unsupported input token");
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(0), 1 ether, 1006));
+        vm.prank(gov);
+        ccRouter.configureAcrossToken(address(weth), true);
+
+        // 4. Insufficient WETH balance reverts cleanly without consuming nonce
+        vm.startPrank(user);
+        weth.approve(address(ccRouter), 50 ether);
+        vm.expectRevert("ElisTokenPolicy: TRANSFER_FROM_FAILED");
+        ccRouter.initiateAcrossV3Deposit(_acrossParams(address(weth), 50 ether, 1007));
+        vm.stopPrank();
+        assertFalse(ccRouter.executedNonces(user, 1007));
+
+        // 5. Approval failure reverts cleanly
+        FailingApproveToken164CX badApprove = new FailingApproveToken164CX();
+        badApprove.mint(user, 10 ether);
+        vm.prank(gov);
+        ccRouter.configureAcrossToken(address(badApprove), true);
+        vm.prank(user);
+        badApprove.approve(address(ccRouter), 10 ether);
+        badApprove.setAllowUserApprove(false);
+        vm.prank(user);
+        vm.expectRevert("ElisTokenPolicy: APPROVE_FAILED");
+        ccRouter.initiateAcrossV3Deposit(_acrossParams(address(badApprove), 1 ether, 1008));
+
+        // 6. Residual token balance on native wrap path reverts & leaves 0 ETH / 0 WETH
+        PartialPullSpokePool164CQ partialPool = new PartialPullSpokePool164CQ();
+        vm.prank(gov);
+        ccRouter.configureAcrossSpokePool(block.chainid, address(partialPool));
+        uint256 ethBefore = user.balance;
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: Residual token balance");
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(0), 1 ether, 1009));
+        assertEq(user.balance, ethBefore);
+        assertEq(weth.balanceOf(address(ccRouter)), 0);
+        assertEq(address(ccRouter).balance, 0);
+
+        // 7. Reverted SpokePool deposit reverts atomically (native wrap & WETH paths)
+        vm.prank(gov);
+        ccRouter.configureAcrossSpokePool(block.chainid, address(spokePool));
+        spokePool.setShouldRevert(true);
+        vm.prank(user);
+        vm.expectRevert("ElisCrossChainRouter: ACROSS_DEPOSIT_FAILED");
+        ccRouter.initiateAcrossV3Deposit{value: 1 ether}(_acrossParams(address(0), 1 ether, 1010));
+        assertEq(user.balance, ethBefore);
+        assertFalse(ccRouter.executedNonces(user, 1010));
+        spokePool.setShouldRevert(false);
+
+        // 8. Direct plain ETH transfer rejected
+        vm.prank(user);
+        (bool directOk, ) = address(ccRouter).call{value: 1 wei}("");
+        assertFalse(directOk);
+    }
+
+    function test_164CX_CircuitBreakerAcceptGovernanceBlocksGuardianOverlap() public {
+        address candidate = address(0x7777);
+        vm.prank(gov);
+        cb.transferGovernance(candidate);
+        vm.prank(gov);
+        vm.expectRevert("ElisCB: Duplicate pending governance and guardian");
+        cb.updateGuardian(candidate);
+        assertEq(cb.governance(), gov);
+        assertEq(cb.pendingGovernance(), candidate);
+        assertEq(cb.emergencyGuardian(), guardian);
     }
 }
 

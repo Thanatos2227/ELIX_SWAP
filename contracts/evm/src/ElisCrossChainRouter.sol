@@ -1,6 +1,7 @@
 pragma solidity 0.8.24;
 
 import "./interfaces/IERC20.sol";
+import "./interfaces/IWETH9.sol";
 import "./interfaces/IElisCrossChainRouter.sol";
 import "./interfaces/IPermit2.sol";
 import "./interfaces/IAcrossV3SpokePool.sol";
@@ -24,6 +25,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     // Task 164CP / ADR-01: Wave 1 Across V3 direct configuration & legacy fail-closed gate
     bool public legacyCustomCrossChainEnabled = false;
     mapping(uint256 => address) public acrossSpokePools;
+    mapping(uint256 => address) public acrossWrappedNative;
     mapping(uint256 => bool) public supportedDestinationChains;
     mapping(address => bool) public supportedAcrossTokens;
 
@@ -42,6 +44,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     event OwnershipTransferCancelled(address indexed currentOwner, address indexed cancelledPendingOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event AcrossSpokePoolConfigured(uint256 indexed chainId, address indexed spokePool);
+    event AcrossWrappedNativeConfigured(uint256 indexed chainId, address indexed wrappedNative);
     event DestinationChainConfigured(uint256 indexed chainId, bool supported);
     event AcrossTokenConfigured(address indexed token, bool supported);
     event AcrossV3DepositInitiated(
@@ -118,7 +121,10 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         _status = _NOT_ENTERED;
     }
 
-    receive() external payable {}
+    receive() external payable {
+        address wrappedNative = acrossWrappedNative[block.chainid];
+        require(wrappedNative != address(0) && msg.sender == wrappedNative, "ElisCrossChainRouter: Direct ETH rejected");
+    }
 
     function setSolverAuthorization(address solver, bool isAuthorized) external onlyOwner {
         require(solver != address(0), "ElisCrossChainRouter: Zero solver");
@@ -160,6 +166,15 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         emit AcrossSpokePoolConfigured(chainId, spokePool);
     }
 
+    function configureAcrossWrappedNative(uint256 chainId, address wrappedNative) external onlyOwner {
+        require(chainId != 0, "ElisCrossChainRouter: Invalid chainId");
+        if (wrappedNative != address(0)) {
+            ElisTokenPolicy.requireContractToken(wrappedNative);
+        }
+        acrossWrappedNative[chainId] = wrappedNative;
+        emit AcrossWrappedNativeConfigured(chainId, wrappedNative);
+    }
+
     function configureDestinationChain(uint256 chainId, bool supported) external onlyOwner {
         require(chainId != 0 && chainId != block.chainid, "ElisCrossChainRouter: Invalid destination chain");
         supportedDestinationChains[chainId] = supported;
@@ -167,7 +182,9 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     }
 
     function configureAcrossToken(address token, bool supported) external onlyOwner {
-        if (token != address(0) && supported) {
+        // Task 164CX / Workstream C: Live Across V3 SpokePool.depositV3 requires WETH (not address(0)).
+        // Never allow address(0) to be allowlisted as a raw inputToken.
+        if (supported) {
             ElisTokenPolicy.requireContractToken(token);
         }
         supportedAcrossTokens[token] = supported;
@@ -206,7 +223,6 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         address spokePool = acrossSpokePools[block.chainid];
         require(spokePool != address(0) && spokePool.code.length > 0, "ElisCrossChainRouter: SpokePool unconfigured");
         require(params.destinationChainId != block.chainid && supportedDestinationChains[params.destinationChainId], "ElisCrossChainRouter: Unsupported destination");
-        require(supportedAcrossTokens[params.inputToken], "ElisCrossChainRouter: Unsupported input token");
         require(params.inputAmount > 0 && params.outputAmount > 0, "ElisCrossChainRouter: Zero amount");
         require(params.recipient != address(0), "ElisCrossChainRouter: Zero recipient");
         require(params.quoteTimestamp <= block.timestamp, "ElisCrossChainRouter: Future quote");
@@ -214,13 +230,26 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
         require(params.exclusivityDeadline == 0 || params.exclusivityDeadline <= params.fillDeadline, "ElisCrossChainRouter: Invalid exclusivity deadline");
         require(!executedNonces[msg.sender][params.nonce], "ElisCrossChainRouter: Nonce already used");
 
+        bool isNativeWrap = (params.inputToken == address(0));
+        address effectiveInputToken = params.inputToken;
+        if (isNativeWrap) {
+            require(msg.value == params.inputAmount, "ElisCrossChainRouter: Mismatched msg.value");
+            address wrappedNative = acrossWrappedNative[block.chainid];
+            require(wrappedNative != address(0), "ElisCrossChainRouter: ZERO_INPUT_TOKEN_UNSUPPORTED");
+            ElisTokenPolicy.requireContractToken(wrappedNative);
+            effectiveInputToken = wrappedNative;
+        } else {
+            require(msg.value == 0, "ElisCrossChainRouter: Unexpected ETH value");
+        }
+        require(supportedAcrossTokens[effectiveInputToken], "ElisCrossChainRouter: Unsupported input token");
+
         executedNonces[msg.sender][params.nonce] = true;
         depositKey = keccak256(
             abi.encode(
                 block.chainid,
                 address(this),
                 msg.sender,
-                params.inputToken,
+                effectiveInputToken,
                 params.outputToken,
                 params.inputAmount,
                 params.outputAmount,
@@ -231,35 +260,48 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
             )
         );
 
-        if (params.inputToken == address(0)) {
-            require(msg.value == params.inputAmount, "ElisCrossChainRouter: Mismatched msg.value");
-            _callAcrossDepositV3(spokePool, params, params.inputAmount);
-        } else {
-            require(msg.value == 0, "ElisCrossChainRouter: Unexpected ETH value");
-            uint256 balBefore = IERC20(params.inputToken).balanceOf(address(this));
-            ElisTokenPolicy.safeTransferFromExact(params.inputToken, msg.sender, address(this), params.inputAmount);
-            ElisTokenPolicy.safeApprove(params.inputToken, spokePool, params.inputAmount);
-            _callAcrossDepositV3(spokePool, params, 0);
-            ElisTokenPolicy.safeApprove(params.inputToken, spokePool, 0);
+        uint256 balBefore = IERC20(effectiveInputToken).balanceOf(address(this));
+        if (isNativeWrap) {
+            IWETH9(effectiveInputToken).deposit{value: params.inputAmount}();
             require(
-                IERC20(params.inputToken).balanceOf(address(this)) == balBefore,
-                "ElisCrossChainRouter: Residual token balance"
+                IERC20(effectiveInputToken).balanceOf(address(this)) - balBefore == params.inputAmount,
+                "ElisCrossChainRouter: WETH wrap mismatch"
             );
+        } else {
+            ElisTokenPolicy.safeTransferFromExact(effectiveInputToken, msg.sender, address(this), params.inputAmount);
         }
 
-        _emitAcrossV3Deposit(depositKey, spokePool, params);
+        _approveAndCallAcrossDepositV3(spokePool, params, effectiveInputToken, balBefore);
+        _emitAcrossV3Deposit(depositKey, spokePool, effectiveInputToken, params);
+    }
+
+    function _approveAndCallAcrossDepositV3(
+        address spokePool,
+        AcrossV3DepositParams memory p,
+        address effectiveInputToken,
+        uint256 balBefore
+    ) private {
+        ElisTokenPolicy.safeApprove(effectiveInputToken, spokePool, p.inputAmount);
+        // Always pass ethValue=0 with WETH/ERC-20 inputToken to prevent double-wrapping or raw ETH loss.
+        _callAcrossDepositV3(spokePool, p, effectiveInputToken, 0);
+        ElisTokenPolicy.safeApprove(effectiveInputToken, spokePool, 0);
+        require(
+            IERC20(effectiveInputToken).balanceOf(address(this)) == balBefore,
+            "ElisCrossChainRouter: Residual token balance"
+        );
     }
 
     function _callAcrossDepositV3(
         address spokePool,
         AcrossV3DepositParams memory p,
+        address effectiveInputToken,
         uint256 ethValue
     ) private {
         bytes memory callData = abi.encodeWithSelector(
             IAcrossV3SpokePool.depositV3.selector,
             msg.sender,
             p.recipient,
-            p.inputToken,
+            effectiveInputToken,
             p.outputToken,
             p.inputAmount,
             p.outputAmount,
@@ -277,6 +319,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     function _emitAcrossV3Deposit(
         bytes32 depositKey,
         address spokePool,
+        address effectiveInputToken,
         AcrossV3DepositParams calldata p
     ) private {
         emit AcrossV3DepositInitiated(
@@ -284,7 +327,7 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
             msg.sender,
             p.recipient,
             spokePool,
-            p.inputToken,
+            effectiveInputToken,
             p.outputToken,
             p.inputAmount,
             p.outputAmount,
