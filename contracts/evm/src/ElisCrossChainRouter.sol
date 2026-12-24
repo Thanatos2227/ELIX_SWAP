@@ -59,27 +59,47 @@ contract ElisCrossChainRouter is IElisCrossChainRouter {
     );
 
     modifier nonReentrant() {
-        require(_status != _ENTERED, "ElisCrossChainRouter: Reentrant call");
-        _status = _ENTERED;
+        _enterNonReentrant();
         _;
-        _status = _NOT_ENTERED;
+        _exitNonReentrant();
     }
 
     modifier whenNotPaused() {
-        if (address(circuitBreaker) != address(0)) {
-            require(!circuitBreaker.isPaused(), "ElisCrossChainRouter: Circuit breaker active");
-        }
+        _checkNotPaused();
         _;
     }
 
     modifier checkDeadline(uint256 deadline) {
-        require(block.timestamp <= deadline, "ElisCrossChainRouter: Order deadline expired");
+        _checkDeadline(deadline);
         _;
     }
 
     modifier onlyOwner() {
-        require(msg.sender == owner, "ElisCrossChainRouter: Only owner");
+        _checkOwner();
         _;
+    }
+
+    function _enterNonReentrant() private {
+        require(_status != _ENTERED, "ElisCrossChainRouter: Reentrant call");
+        _status = _ENTERED;
+    }
+
+    function _exitNonReentrant() private {
+        _status = _NOT_ENTERED;
+    }
+
+    function _checkNotPaused() private view {
+        if (address(circuitBreaker) != address(0)) {
+            require(!circuitBreaker.isPaused(), "ElisCrossChainRouter: Circuit breaker active");
+        }
+    }
+
+    function _checkDeadline(uint256 deadline) private view {
+        require(block.timestamp <= deadline, "ElisCrossChainRouter: Order deadline expired");
+    }
+
+    function _checkOwner() private view {
+        require(msg.sender == owner, "ElisCrossChainRouter: Only owner");
     }
 
     constructor(

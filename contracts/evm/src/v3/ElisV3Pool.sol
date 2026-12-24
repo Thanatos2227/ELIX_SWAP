@@ -17,6 +17,7 @@ interface IElisV3SwapCallback {
 }
 
 contract ElisV3Pool {
+    error PoolErr();
     using TickBitmap for mapping(int16 => uint256);
 
     address public immutable factory;
@@ -58,7 +59,7 @@ contract ElisV3Pool {
     mapping(bytes32 => PositionInfo) public positions;
 
     modifier lock() {
-        require(slot0.unlocked, "ElisV3Pool: LOCKED");
+        if (!slot0.unlocked) revert PoolErr();
         slot0.unlocked = false;
         _;
         slot0.unlocked = true;
@@ -114,7 +115,7 @@ contract ElisV3Pool {
     }
 
     function initialize(uint160 sqrtPriceX96) external {
-        require(slot0.sqrtPriceX96 == 0, "ElisV3Pool: ALREADY_INITIALIZED");
+        if (slot0.sqrtPriceX96 != 0) revert PoolErr();
         int24 tick = TickMath.getTickAtSqrtRatio(sqrtPriceX96);
         slot0 = Slot0({
             sqrtPriceX96: sqrtPriceX96,
@@ -125,11 +126,11 @@ contract ElisV3Pool {
     }
 
     function _checkTicks(int24 tickLower, int24 tickUpper) private view {
-        require(tickLower < tickUpper, "ElisV3Pool: TL_TU");
-        require(tickLower >= TickMath.MIN_TICK, "ElisV3Pool: TL_BOUND");
-        require(tickUpper <= TickMath.MAX_TICK, "ElisV3Pool: TU_BOUND");
-        require(tickLower % tickSpacing == 0, "ElisV3Pool: TL_MOD");
-        require(tickUpper % tickSpacing == 0, "ElisV3Pool: TU_MOD");
+        if (tickLower >= tickUpper) revert PoolErr();
+        if (tickLower < TickMath.MIN_TICK) revert PoolErr();
+        if (tickUpper > TickMath.MAX_TICK) revert PoolErr();
+        if (tickLower % tickSpacing != 0) revert PoolErr();
+        if (tickUpper % tickSpacing != 0) revert PoolErr();
     }
 
     function _updateTick(
@@ -226,7 +227,7 @@ contract ElisV3Pool {
         uint128 amount,
         bytes calldata data
     ) external lock returns (uint256 amount0, uint256 amount1) {
-        require(amount > 0, "ElisV3Pool: ZERO_AMOUNT");
+        if (amount == 0) revert PoolErr();
         int128 liquidityDelta = _toInt128(amount);
         (, int256 amount0Int, int256 amount1Int) = _modifyPosition(
             recipient,
@@ -246,8 +247,8 @@ contract ElisV3Pool {
 
         IElisV3MintCallback(msg.sender).elisV3MintCallback(amount0, amount1, data);
 
-        if (amount0 > 0) require(balance0Before + amount0 <= IERC20(token0).balanceOf(address(this)), "ElisV3Pool: M0");
-        if (amount1 > 0) require(balance1Before + amount1 <= IERC20(token1).balanceOf(address(this)), "ElisV3Pool: M1");
+        if (amount0 > 0 && balance0Before + amount0 > IERC20(token0).balanceOf(address(this))) revert PoolErr();
+        if (amount1 > 0 && balance1Before + amount1 > IERC20(token1).balanceOf(address(this))) revert PoolErr();
 
         emit Mint(msg.sender, recipient, tickLower, tickUpper, amount, amount0, amount1);
     }
@@ -327,15 +328,13 @@ contract ElisV3Pool {
         uint160 sqrtPriceLimitX96,
         bytes calldata data
     ) external lock returns (int256 amount0, int256 amount1) {
-        require(amountSpecified != 0, "ElisV3Pool: ZERO_SPECIFIED");
+        if (amountSpecified == 0) revert PoolErr();
         Slot0 memory _slot0 = slot0;
 
-        require(
-            zeroForOne
-                ? sqrtPriceLimitX96 < _slot0.sqrtPriceX96 && sqrtPriceLimitX96 > TickMath.MIN_SQRT_RATIO
-                : sqrtPriceLimitX96 > _slot0.sqrtPriceX96 && sqrtPriceLimitX96 < TickMath.MAX_SQRT_RATIO,
-            "ElisV3Pool: LIMIT_BOUND"
-        );
+        if (zeroForOne
+            ? (sqrtPriceLimitX96 >= _slot0.sqrtPriceX96 || sqrtPriceLimitX96 <= TickMath.MIN_SQRT_RATIO)
+            : (sqrtPriceLimitX96 <= _slot0.sqrtPriceX96 || sqrtPriceLimitX96 >= TickMath.MAX_SQRT_RATIO)
+        ) revert PoolErr();
 
         bool exactInput = amountSpecified > 0;
 
@@ -415,12 +414,12 @@ contract ElisV3Pool {
             if (amount1 < 0) _safeTransfer(token1, recipient, uint256(-amount1));
             uint256 balance0Before = IERC20(token0).balanceOf(address(this));
             IElisV3SwapCallback(msg.sender).elisV3SwapCallback(amount0, amount1, data);
-            require(balance0Before + uint256(amount0) <= IERC20(token0).balanceOf(address(this)), "ElisV3Pool: SWAP0");
+            if (balance0Before + uint256(amount0) > IERC20(token0).balanceOf(address(this))) revert PoolErr();
         } else {
             if (amount0 < 0) _safeTransfer(token0, recipient, uint256(-amount0));
             uint256 balance1Before = IERC20(token1).balanceOf(address(this));
             IElisV3SwapCallback(msg.sender).elisV3SwapCallback(amount0, amount1, data);
-            require(balance1Before + uint256(amount1) <= IERC20(token1).balanceOf(address(this)), "ElisV3Pool: SWAP1");
+            if (balance1Before + uint256(amount1) > IERC20(token1).balanceOf(address(this))) revert PoolErr();
         }
 
         emit Swap(msg.sender, recipient, amount0, amount1, state.sqrtPriceX96, state.liquidity, state.tick);
@@ -430,6 +429,6 @@ contract ElisV3Pool {
         (bool success, bytes memory data) = token.call(
             abi.encodeWithSelector(IERC20.transfer.selector, to, value)
         );
-        require(success && (data.length == 0 || abi.decode(data, (bool))), "ElisV3Pool: TF");
+        if (!(success && (data.length == 0 || abi.decode(data, (bool))))) revert PoolErr();
     }
 }

@@ -26,12 +26,12 @@ contract ElisV3Factory {
     event OwnerChanged(address indexed oldOwner, address indexed newOwner);
 
     modifier onlyOwner() {
-        require(msg.sender == owner, "ElisV3Factory: FORBIDDEN");
+        require(msg.sender == owner, "F");
         _;
     }
 
     constructor(address _owner) {
-        require(_owner != address(0), "ElisV3Factory: Zero owner");
+        require(_owner != address(0), "Z");
         owner = _owner;
 
         _enableFeeAmount(100, 1);
@@ -46,9 +46,9 @@ contract ElisV3Factory {
     }
 
     function enableFeeAmount(uint24 fee, int24 tickSpacing) external onlyOwner {
-        require(fee < 1000000, "ElisV3Factory: FEE_BOUND");
-        require(tickSpacing > 0 && tickSpacing < 16384, "ElisV3Factory: TICK_SPACING_BOUND");
-        require(feeAmountTickSpacing[fee] == 0, "ElisV3Factory: FEE_ALREADY_ENABLED");
+        require(fee < 1000000, "FB");
+        require(tickSpacing > 0 && tickSpacing < 16384, "TSB");
+        require(feeAmountTickSpacing[fee] == 0, "FAE");
         _enableFeeAmount(fee, tickSpacing);
     }
 
@@ -57,17 +57,17 @@ contract ElisV3Factory {
         address tokenB,
         uint24 fee
     ) external returns (address pool) {
-        require(tokenA != tokenB, "ElisV3Factory: IDENTICAL_ADDRESSES");
+        require(tokenA != tokenB, "ID");
         (address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
-        require(token0 != address(0), "ElisV3Factory: ZERO_ADDRESS");
-        require(token1 != address(0), "ElisV3Factory: ZERO_ADDRESS");
+        require(token0 != address(0), "Z0");
+        require(token1 != address(0), "Z1");
         int24 tickSpacing = feeAmountTickSpacing[fee];
-        require(tickSpacing != 0, "ElisV3Factory: FEE_NOT_ENABLED");
-        require(getPool[token0][token1][fee] == address(0), "ElisV3Factory: POOL_EXISTS");
+        require(tickSpacing != 0, "FNE");
+        require(getPool[token0][token1][fee] == address(0), "PE");
 
         bytes32 salt = keccak256(abi.encode(token0, token1, fee));
         pool = address(new ElisV3Pool{salt: salt}(token0, token1, fee, tickSpacing));
-        require(pool != address(0), "ElisV3Factory: DEPLOY_FAILED");
+        require(pool != address(0), "DF");
 
         getPool[token0][token1][fee] = pool;
         getPool[token1][token0][fee] = pool;
@@ -80,7 +80,7 @@ contract ElisV3Factory {
     }
 
     function setOwner(address _owner) external onlyOwner {
-        require(_owner != address(0), "ElisV3Factory: ZERO_ADDRESS");
+        require(_owner != address(0), "Z");
         emit OwnerChanged(owner, _owner);
         owner = _owner;
     }
