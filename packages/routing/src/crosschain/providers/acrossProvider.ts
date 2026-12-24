@@ -17,7 +17,7 @@ import {
   ProviderUnavailableError,
   ExecutionUnavailableError
 } from '@elis/contracts';
-import { isNativeToken } from '../../dex/dexMath';
+import { isNativeToken, WRAPPED_NATIVE_ADDRESSES } from '../../dex/dexMath';
 import { validateCrossChainQuoteExecutability } from '../quoteValidator';
 import { defaultQuoteDiagnosticLogger } from '../quoteDiagnostics';
 
@@ -186,11 +186,11 @@ export class AcrossProvider implements CrossChainProvider {
     const isDstNative = isNativeToken(request.tokenOut.address) || Boolean(request.tokenOut.isNative);
 
     const acrossInputToken = isSrcNative
-      ? (request.tokenIn.wrappedAddress || (srcChain.nativeCurrency as any)?.wrappedAddress || validatedInputToken)
+      ? (request.tokenIn.wrappedAddress || (srcChain.chainId ? WRAPPED_NATIVE_ADDRESSES[srcChain.chainId] : undefined) || (srcChain.nativeCurrency as any)?.wrappedAddress || validatedInputToken)
       : validatedInputToken;
 
     const acrossOutputToken = isDstNative
-      ? (request.tokenOut.wrappedAddress || (dstChain.nativeCurrency as any)?.wrappedAddress || validatedOutputToken)
+      ? (request.tokenOut.wrappedAddress || (dstChain.chainId ? WRAPPED_NATIVE_ADDRESSES[dstChain.chainId] : undefined) || (dstChain.nativeCurrency as any)?.wrappedAddress || validatedOutputToken)
       : validatedOutputToken;
 
     const quoteArrivalTimestamp = Date.now();
@@ -1121,10 +1121,11 @@ export class AcrossProvider implements CrossChainProvider {
     }
 
     return {
-      state: 'FULFILLING',
+      state: 'TRACKING_UNAVAILABLE',
       sourceTxHash,
       isComplete: false,
       isFailed: false,
+      errorMessage: 'Across tracking API returned non-OK or unrecognized status',
       timestamp: Date.now()
     };
   }

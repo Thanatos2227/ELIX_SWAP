@@ -106,6 +106,8 @@ jobs:
         run: |
           set -euo pipefail
           REPO_ROOT="$(pwd)"
+          STORAGE_DIR="/tmp/ci-reports/storage-layout"
+          mkdir -p "${STORAGE_DIR}"
           if ! git cat-file -e e460633^{commit}; then
             echo "Baseline commit e460633 is unavailable in git history" >&2
             exit 1
@@ -114,11 +116,11 @@ jobs:
           test -f contracts/evm/src/treasury/ElisTreasury.sol
           (
             cd contracts/evm
-            forge inspect ElisFeeController storageLayout --json > /tmp/post_ElisFeeController_storage.json
-            forge inspect ElisTreasury storageLayout --json > /tmp/post_ElisTreasury_storage.json
+            forge inspect ElisFeeController storageLayout --json > "${STORAGE_DIR}/post_ElisFeeController_storage.json"
+            forge inspect ElisTreasury storageLayout --json > "${STORAGE_DIR}/post_ElisTreasury_storage.json"
           )
-          test -s /tmp/post_ElisFeeController_storage.json
-          test -s /tmp/post_ElisTreasury_storage.json
+          test -s "${STORAGE_DIR}/post_ElisFeeController_storage.json"
+          test -s "${STORAGE_DIR}/post_ElisTreasury_storage.json"
           git worktree add /tmp/elix_e460633 e460633
           trap 'git worktree remove --force /tmp/elix_e460633' EXIT
           LEGACY_PREFIX="$(node -e "console.log(['Z','e','n','i','t','h'].join(''))")"
@@ -128,14 +130,15 @@ jobs:
           test -f "/tmp/elix_e460633/contracts/evm/src/treasury/${BASELINE_TRES}.sol"
           (
             cd /tmp/elix_e460633/contracts/evm
-            forge inspect "${BASELINE_FEE}" storageLayout --json > /tmp/pre_FeeController_storage.json
-            forge inspect "${BASELINE_TRES}" storageLayout --json > /tmp/pre_Treasury_storage.json
+            forge inspect "${BASELINE_FEE}" storageLayout --json > "${STORAGE_DIR}/pre_FeeController_storage.json"
+            forge inspect "${BASELINE_TRES}" storageLayout --json > "${STORAGE_DIR}/pre_Treasury_storage.json"
           )
-          test -s /tmp/pre_FeeController_storage.json
-          test -s /tmp/pre_Treasury_storage.json
+          test -s "${STORAGE_DIR}/pre_FeeController_storage.json"
+          test -s "${STORAGE_DIR}/pre_Treasury_storage.json"
           node "${REPO_ROOT}/scripts/verify-ci-storage-layout.mjs" \
-            --pair "FeeController,/tmp/pre_FeeController_storage.json,/tmp/post_ElisFeeController_storage.json" \
-            --pair "Treasury,/tmp/pre_Treasury_storage.json,/tmp/post_ElisTreasury_storage.json"
+            --pair "FeeController,${STORAGE_DIR}/pre_FeeController_storage.json,${STORAGE_DIR}/post_ElisFeeController_storage.json" \
+            --pair "Treasury,${STORAGE_DIR}/pre_Treasury_storage.json,${STORAGE_DIR}/post_ElisTreasury_storage.json" \
+            | tee "${STORAGE_DIR}/storage-layout-comparison.txt"
 
       - name: Compiled ABI Canonical Selector Verification (Forge Artifacts)
         run: node scripts/verify-ci-abi-selectors.mjs --out-dir contracts/evm/out
@@ -149,6 +152,14 @@ jobs:
           path: |
             /tmp/ci-reports/
             contracts/evm/out/
+
+      - name: Upload Compiler Storage-Layout Comparison Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elixswap-storage-layout-evidence-${{ github.sha }}
+          retention-days: 30
+          path: /tmp/ci-reports/storage-layout/
 
       - name: Production Web Application Build Gate
         run: npm run build

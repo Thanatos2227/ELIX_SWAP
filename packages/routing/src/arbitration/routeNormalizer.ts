@@ -61,7 +61,7 @@ export class RouteNormalizer {
             quotedAt,
             expiresAt,
             capabilityLevel,
-            isExecutable: Boolean(quote.isExecutable ?? true),
+            isExecutable: Boolean(quote.isExecutable ?? false),
             routeType,
             unexecutableReason: quote.unexecutableReason,
             diagnostics: quote.diagnostics,
@@ -101,7 +101,7 @@ export class RouteNormalizer {
         let quotedAt = Date.now();
         let expiresAt = Date.now() + 15000;
         let capabilityLevel: ProviderCapabilityLevel = 'UNSUPPORTED';
-        let isExecutable = Boolean(route.isExecutable ?? true);
+        let isExecutable = Boolean(route.isExecutable ?? false);
         let unexecutableReason = route.unexecutableReason;
         let calldata = route.execution?.data || (route.execution as any)?.calldata;
         let executionTarget = route.execution?.to || (route.execution as any)?.targetAddress;

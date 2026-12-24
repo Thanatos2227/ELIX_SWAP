@@ -114,9 +114,9 @@ export const ConfirmSheet: React.FC = () => {
 
           <div className="flex items-center justify-between">
             <span className="text-slate-400">MEV Protection</span>
-            <span className="font-mono text-cyan-400 flex items-center gap-1 font-semibold">
+            <span className={`font-mono flex items-center gap-1 font-semibold ${mevProtection === 'NONE' ? 'text-slate-400' : 'text-amber-400'}`}>
               <Lock className="w-3 h-3" />
-              Enabled (Private Relay)
+              {mevProtection === 'NONE' ? 'Disabled (Standard Mempool)' : `Preference: ${mevProtection} (Wallet RPC)`}
             </span>
           </div>
         </div>

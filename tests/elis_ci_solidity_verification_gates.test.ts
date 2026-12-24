@@ -353,5 +353,31 @@ describe('ELIS — CI Storage Layout, ABI Selector & Workflow Gate Verification'
     assert.match(ciText, /forge build --sizes --use 0\.8\.24/);
     assert.match(ciText, /verify-ci-storage-layout\.mjs/);
     assert.match(ciText, /verify-ci-abi-selectors\.mjs/);
+    assert.match(ciText, /STORAGE_DIR="\/tmp\/ci-reports\/storage-layout"/);
+    assert.match(ciText, /storage-layout-comparison\.txt/);
+    assert.match(ciText, /name:\s*elixswap-storage-layout-evidence-\$\{\{\s*github\.sha\s*\}\}/);
+  });
+
+  it('5. Task 164CN and 164CQ security/closure suites are included in package.json test script without duplicates', () => {
+    const pkgPath = path.join(REPO_ROOT, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: { test?: string } };
+    const testCmd = pkg.scripts?.test ?? '';
+    const tokens = testCmd.split(/\s+/).filter((t) => t.startsWith('tests/'));
+
+    const requiredSuites = [
+      'tests/elis_task164cn_security_remediation.test.ts',
+      'tests/elis_task164cq_closure.test.ts'
+    ];
+    for (const suite of requiredSuites) {
+      assert.ok(fs.existsSync(path.join(REPO_ROOT, suite)), `Missing suite on disk: ${suite}`);
+      const count = tokens.filter((t) => t === suite).length;
+      assert.equal(count, 1, `Expected ${suite} exactly once in package.json scripts.test, found ${count}`);
+    }
+
+    const seen = new Set<string>();
+    for (const t of tokens) {
+      assert.equal(seen.has(t), false, `Duplicate test entry in package.json scripts.test: ${t}`);
+      seen.add(t);
+    }
   });
 });

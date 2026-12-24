@@ -50,7 +50,7 @@
 The repository is configured as an npm workspace monorepo dividing business logic into modular, independently versioned packages, smart contracts, and frontend applications:
 
 ```
-ELIS/
+ELIX_SWAP/
 ├── apps/
 │   └── web/                            # Production Web Client (React 18, Vite 5, TailwindCSS)
 │       ├── src/
@@ -105,18 +105,19 @@ ELIS/
 
 ### Contract Locations & Roles
 
-All smart contracts are located in [`contracts/evm/`](file:///e:/APEX/ELIS/contracts/evm/):
+All smart contracts are located in `contracts/evm/` (12 deployment targets in `Deploy.s.sol`; custom V3 contracts are deferred under ADR-02 with `CUSTOM_V3_NOT_DEPLOYABLE = true`):
 
-| Contract | File Path | Role & Constructor Parameters |
-| :--- | :--- | :--- |
-| **ElisTreasury** | [`ElisTreasury.sol`](file:///e:/APEX/ELIS/contracts/evm/src/treasury/ElisTreasury.sol) | Sovereign protocol revenue vault (`address _governance`) |
-| **ElisFeeController** | [`ElisFeeController.sol`](file:///e:/APEX/ELIS/contracts/evm/src/treasury/ElisFeeController.sol) | Fee ceilings & AMM tier parameters (`address _governance`, `address _treasury`) |
-| **ElisV1Factory / Router** | [`ElisV1Factory.sol`](file:///e:/APEX/ELIS/contracts/evm/src/v1/ElisV1Factory.sol) | V1 Constant product AMM suite |
-| **ElisV2Factory / Router** | [`ElisV2Factory.sol`](file:///e:/APEX/ELIS/contracts/evm/src/v2/ElisV2Factory.sol) | V2 Multi-tier configurable fee AMM suite |
-| **ElisV3Factory / Router** | [`ElisV3Factory.sol`](file:///e:/APEX/ELIS/contracts/evm/src/v3/ElisV3Factory.sol) | V3 Concentrated liquidity AMM suite |
-| **ElisRouter (Unified)** | [`ElisRouter.sol`](file:///e:/APEX/ELIS/contracts/evm/src/router/ElisRouter.sol) | Unified AMM router with automatic treasury fee routing |
-| **ElisCrossChainRouter** | [`ElisCrossChainRouter.sol`](file:///e:/APEX/ELIS/contracts/evm/src/ElisCrossChainRouter.sol) | Cross-chain intent execution with treasury deposit |
-| **ElisCircuitBreaker** | [`ElisCircuitBreaker.sol`](file:///e:/APEX/ELIS/contracts/evm/src/ElisCircuitBreaker.sol) | Emergency guardian & protocol pause control |
+| Contract | File Path | Scope | Role & Constructor Parameters |
+| :--- | :--- | :--- | :--- |
+| **ElisTreasury** | `contracts/evm/src/treasury/ElisTreasury.sol` | Wave 1 | Sovereign protocol revenue vault (`address _governance`) |
+| **ElisCircuitBreaker** | `contracts/evm/src/ElisCircuitBreaker.sol` | Wave 1 | Emergency guardian & protocol pause control (`address _governance, address _emergencyGuardian`) |
+| **ElisFeeController** | `contracts/evm/src/treasury/ElisFeeController.sol` | Wave 1 | Fee ceilings & AMM tier parameters (`address _governance, address _treasury`) |
+| **ElisV1Factory / ElisV1Router** | `contracts/evm/src/v1/ElisV1Factory.sol`, `ElisV1Router.sol` | Wave 1 | V1 constant-product AMM suite |
+| **ElisV2Factory / ElisV2Router** | `contracts/evm/src/v2/ElisV2Factory.sol`, `ElisV2Router.sol` | Wave 1 | V2 multi-tier configurable-fee AMM suite (integrated with `ElisFeeController`) |
+| **ElisV3Factory / ElisV3Router / ElisV3PositionManager** | `contracts/evm/src/v3/ElisV3Factory.sol`, `ElisV3Router.sol`, `ElisV3PositionManager.sol` | Deferred (ADR-02) | Custom V3 concentrated liquidity suite (`CUSTOM_V3_NOT_DEPLOYABLE = true` until audited) |
+| **ElisRouter (Unified)** | `contracts/evm/src/router/ElisRouter.sol` | Wave 1 | Unified AMM router (`_governance, _weth9, _treasury, _feeController, _v1Router, _v2Router, _v3Router`) |
+| **ElisCrossChainRouter** | `contracts/evm/src/ElisCrossChainRouter.sol` | Wave 1 | Across V3 direct deposit router (`_owner, _treasury, _feeController, _circuitBreaker, _permit2`); legacy custom path disabled |
+| **ElisTimelockController** | `contracts/evm/src/governance/ElisTimelockController.sol` | Primitive (not yet deployed) | Minimal role-separated timelock controller (configuration pending owner approval) |
 
 ### Deployment Dependency Order
 
@@ -124,15 +125,16 @@ Contracts **must** be deployed in the following strict order:
 
 ```mermaid
 graph TD
-    A[1. Deploy ElisTreasury] --> B[2. Deploy ElisFeeController]
-    B --> C[3. Deploy ElisV1 Suite]
-    B --> D[4. Deploy ElisV2 Suite]
-    B --> E[5. Deploy ElisV3 Suite]
-    C --> F[6. Deploy ElisRouter Unified]
+    A[1. Deploy ElisTreasury] --> CB[2. Deploy ElisCircuitBreaker]
+    A --> B[3. Deploy ElisFeeController]
+    B --> C[4. Deploy ElisV1Factory & ElisV1Router]
+    B --> D[5. Deploy ElisV2Factory & ElisV2Router]
+    B -. Deferred ADR-02 .-> E[6. Custom V3 Suite]
+    C --> F[7. Deploy ElisRouter Unified]
     D --> F
-    E --> F
-    B --> G[7. Deploy ElisCrossChainRouter]
-    F --> H[8. Transfer Governance to Safe Multisig]
+    B --> G[8. Deploy ElisCrossChainRouter]
+    CB --> G
+    F --> H[9. Wire Authorizations & Initiate Safe Governance Handoff]
     G --> H
 ```
 
@@ -178,11 +180,13 @@ forge script script/Deploy.s.sol:DeployElis \
 1. **Verify Contract Sources:**
    If deploying to networks without automated verification during broadcast:
    ```bash
-   forge verify-contract <DEPLOYED_ROUTER_ADDRESS> src/ElisRouter.sol:ElisRouter --etherscan-api-key $ETHERSCAN_API_KEY --constructor-args $(cast abi-encode "constructor(address,address)" <FEE_MANAGER_ADDRESS> <CIRCUIT_BREAKER_ADDRESS>)
+   forge verify-contract <DEPLOYED_ROUTER_ADDRESS> src/router/ElisRouter.sol:ElisRouter \
+     --etherscan-api-key $ETHERSCAN_API_KEY \
+     --constructor-args $(cast abi-encode "constructor(address,address,address,address,address,address,address)" <GOVERNANCE> <WETH9> <TREASURY> <FEE_CONTROLLER> <V1_ROUTER> <V2_ROUTER> <V3_ROUTER>)
    ```
 
 2. **Multisig Governance Confirmation:**
-   Ensure governance permissions are transferred to the protocol's 4-of-7 Safe Multisig governance structure.
+   Ensure governance permissions are transferred via two-step handoff (`transferGovernance` / `acceptGovernance`) to the approved Sepolia **3-of-4** Governance Safe Multisig structure (see `deployments/multisig/verify_governance.sh`). Note that Wave 1 deployment and live Safe acceptance remain gated pending `INP-07` ratification, `G-6.8` independent review, and explicit `INP-08` authorization.
 
 ---
 
@@ -192,18 +196,7 @@ The frontend is a high-performance React 18 single-page application built with V
 
 ### Environment Variables
 
-Copy `apps/web/.env.example` to `apps/web/.env`:
-```ini
-VITE_APP_ENV=production
-VITE_APP_NAME="ElixSwap"
-VITE_APP_URL="https://elixswap.com"
-VITE_WALLETCONNECT_PROJECT_ID="your_walletconnect_id"
-VITE_ALCHEMY_API_KEY="your_alchemy_key"
-VITE_SOLANA_RPC_URL="https://api.mainnet-beta.solana.com"
-VITE_ELIS_ROUTER_ETHEREUM="0x..."
-VITE_ELIS_ROUTER_ARBITRUM="0x..."
-VITE_ELIS_ROUTER_BASE="0x..."
-```
+Copy `apps/web/.env.example` to `apps/web/.env` and configure the documented variables (see `apps/web/.env.example` for the authoritative list; router addresses are read from the shared network/manifest configuration rather than `VITE_ELIS_ROUTER_*` overrides).
 
 ### Build Commands
 
@@ -316,7 +309,7 @@ npm run test
 ```bash
 npm run test
 ```
-The automated suite covers the protocol's routing, execution, persistence/recovery, security, network capability, and authoritative token-registry certification suites. Use the CI workflow as the source of truth for the current gate sequence and results.
+The automated suite covers the protocol's routing, execution, persistence/recovery, security, network capability, token-registry, and Task 164 security/closure regression suites (see `package.json` `"test"` script and `.github/workflows/ci.yml` for the authoritative gate sequence, pinned Foundry `v1.10.1` / Solc `0.8.24` checks, ABI selector verification, and storage-layout comparison artifacts).
 
 ---
 

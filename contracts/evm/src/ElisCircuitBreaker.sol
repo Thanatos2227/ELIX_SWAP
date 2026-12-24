@@ -52,6 +52,7 @@ contract ElisCircuitBreaker {
     function updateGuardian(address newGuardian) external onlyGovernance {
         require(newGuardian != address(0), "ElisCB: Zero guardian");
         require(newGuardian != governance, "ElisCB: Duplicate governance and guardian");
+        require(newGuardian != pendingGovernance, "ElisCB: Duplicate pending governance and guardian");
         emit EmergencyGuardianUpdated(emergencyGuardian, newGuardian);
         emergencyGuardian = newGuardian;
     }
@@ -75,6 +76,7 @@ contract ElisCircuitBreaker {
     function acceptGovernance() external {
         address pending = pendingGovernance;
         require(pending != address(0) && msg.sender == pending, "ElisCB: Not pending governance");
+        require(pending != emergencyGuardian, "ElisCB: Duplicate governance and guardian");
         address prev = governance;
         governance = pending;
         pendingGovernance = address(0);

@@ -153,7 +153,8 @@ contract ElisV2Pool is IERC20 {
         address fc = IElisV2Factory(factory).feeController();
         // Task 164CP / ADR-03: Derive protocol fee share dynamically from ElisFeeController.protocolFeeBps()
         uint256 protocolFeeBps = (fc != address(0)) ? IElisV2FeeController(fc).protocolFeeBps() : 0;
-        feeOn = treasury != address(0) && protocolFeeBps > 0 && feeBps > 0;
+        // Task 164CZ: Prevent 100% LP yield confiscation when protocolFeeBps >= feeBps (e.g., default 5 bps pool with 5 bps protocol fee).
+        feeOn = treasury != address(0) && protocolFeeBps > 0 && feeBps > 0 && protocolFeeBps < feeBps;
         uint256 _kLast = kLast;
         if (feeOn) {
             if (_kLast != 0) {

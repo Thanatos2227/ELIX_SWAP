@@ -8,6 +8,13 @@ export interface RouteArbitrationOptions extends RouteFilterOptions {
 }
 export class RouteArbitrator {
     private static selectionCounter: number = 1000;
+    private static parseRawIntegerOrZero(val: string | undefined): bigint {
+        if (!val) {
+            return 0n;
+        }
+        const trimmed = val.trim();
+        return /^\d+$/.test(trimmed) ? BigInt(trimmed) : 0n;
+    }
     public static arbitrate(routes: NormalizedRoute[], request: QuoteRequest, options?: RouteArbitrationOptions): RouteArbitrationResult {
         const startMs = Date.now();
         const healthRegistry = options?.healthRegistry ?? defaultProviderHealthRegistry;
@@ -90,18 +97,18 @@ export class RouteArbitrator {
             if (minOutA !== minOutB) {
                 return minOutB > minOutA ? 1 : -1;
             }
-            const totalCostA = BigInt(a.totalFeeRaw || '0') + BigInt(a.estimatedGasCostRaw || '0');
-            const totalCostB = BigInt(b.totalFeeRaw || '0') + BigInt(b.estimatedGasCostRaw || '0');
+            const totalCostA = RouteArbitrator.parseRawIntegerOrZero(a.totalFeeRaw) + RouteArbitrator.parseRawIntegerOrZero(a.estimatedGasCostRaw);
+            const totalCostB = RouteArbitrator.parseRawIntegerOrZero(b.totalFeeRaw) + RouteArbitrator.parseRawIntegerOrZero(b.estimatedGasCostRaw);
             if (totalCostA !== totalCostB) {
                 return totalCostA > totalCostB ? 1 : -1;
             }
-            const gasA = BigInt(a.estimatedGasCostRaw || a.estimatedGasRaw || '0');
-            const gasB = BigInt(b.estimatedGasCostRaw || b.estimatedGasRaw || '0');
+            const gasA = RouteArbitrator.parseRawIntegerOrZero(a.estimatedGasCostRaw || a.estimatedGasRaw);
+            const gasB = RouteArbitrator.parseRawIntegerOrZero(b.estimatedGasCostRaw || b.estimatedGasRaw);
             if (gasA !== gasB) {
                 return gasA > gasB ? 1 : -1;
             }
-            const feeA = BigInt(a.totalFeeRaw || '0');
-            const feeB = BigInt(b.totalFeeRaw || '0');
+            const feeA = RouteArbitrator.parseRawIntegerOrZero(a.totalFeeRaw);
+            const feeB = RouteArbitrator.parseRawIntegerOrZero(b.totalFeeRaw);
             if (feeA !== feeB) {
                 return feeA > feeB ? 1 : -1;
             }

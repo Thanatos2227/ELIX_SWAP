@@ -12,6 +12,7 @@ export const TokenPickerModal: React.FC = () => {
     const [customAddress, setCustomAddress] = useState('');
     const [customSymbol, setCustomSymbol] = useState('');
     const [customDecimals, setCustomDecimals] = useState('18');
+    const [customError, setCustomError] = useState<string | null>(null);
     if (!isTokenPickerOpen)
         return null;
     const targetChain = tokenPickerTarget === 'IN' ? sourceChain : destChain;
@@ -49,20 +50,31 @@ export const TokenPickerModal: React.FC = () => {
     };
     const handleImportCustom = (e: React.FormEvent) => {
         e.preventDefault();
+        setCustomError(null);
         if (!customAddress || !customSymbol)
             return;
+        const trimmedDecimals = customDecimals.trim();
+        if (!/^\d+$/.test(trimmedDecimals)) {
+            setCustomError('Decimals must be a whole integer between 0 and 36.');
+            return;
+        }
+        const parsedDecimals = Number(trimmedDecimals);
+        if (!Number.isInteger(parsedDecimals) || parsedDecimals < 0 || parsedDecimals > 36) {
+            setCustomError('Decimals must be between 0 and 36.');
+            return;
+        }
         try {
             const imported = defaultTokenService.importCustomToken({
                 chainId: targetChain.id,
                 address: customAddress,
                 name: customSymbol.toUpperCase(),
                 symbol: customSymbol.toUpperCase(),
-                decimals: parseInt(customDecimals, 10) || 18
+                decimals: parsedDecimals
             });
             handleSelectToken(imported);
         }
         catch (err: any) {
-            alert(err.message);
+            setCustomError(err?.message || 'Failed to import custom token.');
         }
     };
     const chainTokens = defaultTokenService.getTokensForChain(targetChain.id);
@@ -197,8 +209,10 @@ export const TokenPickerModal: React.FC = () => {
 
             <div className="grid grid-cols-2 gap-2">
               <input type="text" value={customSymbol} onChange={(e) => setCustomSymbol(e.target.value)} placeholder="Symbol (e.g. CUSTOM)" className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required/>
-              <input type="number" value={customDecimals} onChange={(e) => setCustomDecimals(e.target.value)} placeholder="Decimals (18)" className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"/>
+              <input type="number" min={0} max={36} step={1} value={customDecimals} onChange={(e) => setCustomDecimals(e.target.value)} placeholder="Decimals (0-36)" className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required/>
             </div>
+
+            {customError && (<p className="text-xs text-red-400 font-medium">{customError}</p>)}
 
             <button type="submit" className="w-full py-2 rounded-lg gradient-brand text-slate-950 font-bold text-xs shadow-glow-cyan transition-all">
               Verify & Import Token

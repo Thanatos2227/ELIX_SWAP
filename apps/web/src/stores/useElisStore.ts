@@ -473,12 +473,16 @@ export const useElisStore = create<ElisState>((set, get) => {
             get().fetchQuote();
         },
         switchTokens: () => {
-            const { tokenIn, tokenOut, sourceChain, destChain } = get();
+            const { tokenIn, tokenOut, sourceChain, destChain, isWalletConnected, chainId } = get();
+            const isWrongNetwork = isWalletConnected && chainId !== null && destChain.chainId !== undefined
+                ? chainId !== destChain.chainId
+                : false;
             set({
                 tokenIn: tokenOut,
                 tokenOut: tokenIn,
                 sourceChain: destChain,
-                destChain: sourceChain
+                destChain: sourceChain,
+                isWrongNetwork
             });
             get().fetchQuote();
             get().refreshBalance();
@@ -770,6 +774,11 @@ export const useElisStore = create<ElisState>((set, get) => {
         },
         disconnectWallet: async () => {
             console.log('[Wallet] Disconnect requested');
+            activeQuoteRequestId++;
+            if (quoteDebounceTimer) {
+                clearTimeout(quoteDebounceTimer);
+                quoteDebounceTimer = null;
+            }
             const providerToRevoke = activeInjectedProvider ||
                 (typeof window !== 'undefined' ? (window as any).ethereum : null);
             setExplicitlyDisconnected(true);
@@ -788,7 +797,11 @@ export const useElisStore = create<ElisState>((set, get) => {
                 isWrongNetwork: false,
                 walletBalances: {},
                 isBalanceLoading: false,
-                walletError: null
+                walletError: null,
+                quote: null,
+                quoteError: null,
+                isQuoteLoading: false,
+                isConfirmSheetOpen: false
             });
             get().addNotification({
                 title: 'Wallet Disconnected',
