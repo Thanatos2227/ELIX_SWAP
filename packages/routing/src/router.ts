@@ -5,7 +5,7 @@ import { defaultCrossChainAggregator, CrossChainAggregator } from './crosschain/
 import { defaultScoringService, ScoringService } from './scoring';
 import { defaultSimulationEngine, SimulationEngine } from '@elis/security';
 import { MAX_SWAP_AMOUNT_NUM } from './amountValidation';
-import { ConfigurationError, AggregateCrossChainQuoteError, ExecutionUnavailableError } from '@elis/contracts';
+import { ConfigurationError, AggregateCrossChainQuoteError, ExecutionUnavailableError, ZERO_ADDRESS, validateEvmAddress } from '@elis/contracts';
 import { parseTokenUnits, formatTokenUnits } from './tokenDecimals';
 import { defaultQuoteDiagnosticLogger } from './crosschain/quoteDiagnostics';
 import { WRAPPED_NATIVE_ADDRESSES } from './dex/dexMath';
@@ -31,6 +31,97 @@ export class ElisRouter {
     }
     public setPlanBuilder(planBuilder: PlanBuilderFn): void {
         this.planBuilder = planBuilder;
+    }
+    private evaluateDirectSameChainExecutability(params: {
+        sourceChainExecutionEnvironment: string;
+        sourceChainIdNum: number;
+        effectiveTokenIn: Token;
+        effectiveTokenOut: Token;
+        dQuote: DEXQuote;
+        callerAddress?: string;
+        execution?: {
+            to?: string;
+            data?: string;
+            approvalTarget?: string;
+        };
+        executionError?: string;
+    }): {
+        isExecutable: boolean;
+        unexecutableReason?: string;
+    } {
+        const { sourceChainExecutionEnvironment, sourceChainIdNum, effectiveTokenIn, effectiveTokenOut, dQuote, callerAddress, execution, executionError } = params;
+        if (sourceChainExecutionEnvironment !== 'EVM' || !sourceChainIdNum || sourceChainIdNum <= 0) {
+            return { isExecutable: false, unexecutableReason: 'UNSUPPORTED_EXECUTION_ENVIRONMENT: Non-EVM direct DEX route.' };
+        }
+        if (dQuote.chainId !== sourceChainIdNum) {
+            return {
+                isExecutable: false,
+                unexecutableReason: `CHAIN_MISMATCH: Quote chainId ${dQuote.chainId} does not match source chainId ${sourceChainIdNum}.`
+            };
+        }
+        if (!dQuote.tokenIn?.address || dQuote.tokenIn.address.toLowerCase() !== effectiveTokenIn.address.toLowerCase()) {
+            return { isExecutable: false, unexecutableReason: 'TOKEN_IN_MISMATCH: Quote tokenIn does not match requested tokenIn.' };
+        }
+        if (!dQuote.tokenOut?.address || dQuote.tokenOut.address.toLowerCase() !== effectiveTokenOut.address.toLowerCase()) {
+            return { isExecutable: false, unexecutableReason: 'TOKEN_OUT_MISMATCH: Quote tokenOut does not match requested tokenOut.' };
+        }
+        if (typeof dQuote.amountIn !== 'bigint' || dQuote.amountIn <= 0n || typeof dQuote.amountOut !== 'bigint' || dQuote.amountOut <= 0n) {
+            return { isExecutable: false, unexecutableReason: 'INVALID_QUOTE_AMOUNTS: Quote amounts must be positive.' };
+        }
+        if (typeof dQuote.minimumAmountOut !== 'bigint' || dQuote.minimumAmountOut < 0n || dQuote.minimumAmountOut > dQuote.amountOut) {
+            return { isExecutable: false, unexecutableReason: 'INVALID_MINIMUM_OUTPUT: Quote minimumAmountOut is invalid or exceeds amountOut.' };
+        }
+        if (!dQuote.executionTarget || dQuote.executionTarget === ZERO_ADDRESS || dQuote.executionTarget.trim() === '') {
+            return { isExecutable: false, unexecutableReason: 'INVALID_EXECUTION_TARGET: Quote executionTarget is missing or ZeroAddress.' };
+        }
+        try {
+            validateEvmAddress(dQuote.executionTarget, 'Quote Execution Target');
+        }
+        catch (err: any) {
+            return { isExecutable: false, unexecutableReason: `INVALID_EXECUTION_TARGET: ${err?.message || err}` };
+        }
+        if (!callerAddress) {
+            return { isExecutable: false, unexecutableReason: 'WALLET_NOT_CONNECTED: Connect wallet for executable signing calldata.' };
+        }
+        if (executionError) {
+            return { isExecutable: false, unexecutableReason: `EXECUTION_BUILD_FAILED: ${executionError}` };
+        }
+        if (!execution) {
+            return { isExecutable: false, unexecutableReason: 'EXECUTION_CALLDATA_UNAVAILABLE: Executable transaction was not constructed.' };
+        }
+        if (!execution.to || execution.to === ZERO_ADDRESS || execution.to.trim() === '') {
+            return { isExecutable: false, unexecutableReason: 'INVALID_EXECUTION_TARGET: Execution target is missing or ZeroAddress.' };
+        }
+        try {
+            validateEvmAddress(execution.to, 'Execution Target');
+        }
+        catch (err: any) {
+            return { isExecutable: false, unexecutableReason: `INVALID_EXECUTION_TARGET: ${err?.message || err}` };
+        }
+        if (execution.to.toLowerCase() !== dQuote.executionTarget.toLowerCase()) {
+            return {
+                isExecutable: false,
+                unexecutableReason: `EXECUTION_TARGET_MISMATCH: Execution target ${execution.to} does not match quote target ${dQuote.executionTarget}.`
+            };
+        }
+        if (!execution.data || !/^0x[0-9a-fA-F]+$/.test(execution.data) || execution.data.length < 10 || execution.data.length % 2 !== 0) {
+            return {
+                isExecutable: false,
+                unexecutableReason: `INVALID_CALLDATA: Execution calldata is missing, empty, or malformed (got "${execution.data || ''}").`
+            };
+        }
+        if (!effectiveTokenIn.isNative && execution.approvalTarget !== undefined) {
+            if (!execution.approvalTarget || execution.approvalTarget === ZERO_ADDRESS || execution.approvalTarget.trim() === '') {
+                return { isExecutable: false, unexecutableReason: 'INVALID_APPROVAL_TARGET: Approval target is missing or ZeroAddress for non-native token.' };
+            }
+            try {
+                validateEvmAddress(execution.approvalTarget, 'Approval Target');
+            }
+            catch (err: any) {
+                return { isExecutable: false, unexecutableReason: `INVALID_APPROVAL_TARGET: ${err?.message || err}` };
+            }
+        }
+        return { isExecutable: true };
     }
     public async getQuote(request: QuoteRequest): Promise<QuoteResponse> {
         const sourceChain = defaultChainRegistry.getChain(request.sourceChainId);
@@ -219,13 +310,25 @@ export class ElisRouter {
             });
             for (const dQuote of dexQuotes) {
                 let execution = undefined;
+                let executionError: string | undefined = undefined;
                 if (callerAddress) {
                     try {
                         execution = await this.dexAggregator.buildExecution(dQuote, callerAddress, targetRecipient || callerAddress, deadlineSeconds, reqMode);
                     }
-                    catch {
+                    catch (err: any) {
+                        executionError = err?.message || String(err);
                     }
                 }
+                const executability = this.evaluateDirectSameChainExecutability({
+                    sourceChainExecutionEnvironment: sourceChain.executionEnvironment,
+                    sourceChainIdNum,
+                    effectiveTokenIn,
+                    effectiveTokenOut,
+                    dQuote,
+                    callerAddress,
+                    execution,
+                    executionError
+                });
                 routes.push({
                     id: `route-direct-${dQuote.provider.toLowerCase()}-${sourceChain.id}`,
                     routeType: 'DIRECT',
@@ -243,7 +346,9 @@ export class ElisRouter {
                     dexQuote: dQuote,
                     execution,
                     gasCostUSD: defaultChainRegistry.getEstimatedGasCostUSD(sourceChain.id, 'SWAP', request.gasPreset),
-                    estimatedGasUnits: dQuote.gasEstimate
+                    estimatedGasUnits: dQuote.gasEstimate,
+                    isExecutable: executability.isExecutable,
+                    unexecutableReason: executability.unexecutableReason
                 });
             }
             if (dexQuotes.length >= 2 && amountInBig > 10n * 10n ** 18n) {
@@ -272,7 +377,9 @@ export class ElisRouter {
                     ],
                     dexQuote: dexQuotes[0],
                     gasCostUSD: defaultChainRegistry.getEstimatedGasCostUSD(sourceChain.id, 'SWAP', request.gasPreset),
-                    estimatedGasUnits: dexQuotes[0].gasEstimate + dexQuotes[1].gasEstimate
+                    estimatedGasUnits: dexQuotes[0].gasEstimate + dexQuotes[1].gasEstimate,
+                    isExecutable: false,
+                    unexecutableReason: 'SPLIT_ROUTE_EXECUTION_UNAVAILABLE: Split-route execution calldata is not constructed.'
                 });
             }
             const connectorAddress = WRAPPED_NATIVE_ADDRESSES[sourceChainIdNum] || '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
@@ -371,7 +478,9 @@ export class ElisRouter {
                             ],
                             dexQuote: multihopQuote,
                             gasCostUSD: defaultChainRegistry.getEstimatedGasCostUSD(sourceChain.id, 'SWAP', request.gasPreset),
-                            estimatedGasUnits: multihopQuote.gasEstimate
+                            estimatedGasUnits: multihopQuote.gasEstimate,
+                            isExecutable: false,
+                            unexecutableReason: 'MULTI_HOP_EXECUTION_UNAVAILABLE: Multi-hop execution calldata is not constructed.'
                         });
                     }
                 }
