@@ -193,7 +193,8 @@ export function verifyDestinationSettlement(
     let txHashMismatch = false;
     let txHashMismatchReason: string | undefined;
     let confirmations: number | undefined;
-    const requiredConfirmations = params.requiredConfirmations || 1;
+    const requiredConfirmations = params.requiredConfirmations ?? 1;
+    const validRequiredConfirmations = Number.isSafeInteger(requiredConfirmations) && requiredConfirmations >= 1;
     let isFinalized = false;
 
     if (params.receipt || params.transaction) {
@@ -268,16 +269,32 @@ export function verifyDestinationSettlement(
             }
         }
 
-        if (params.currentBlockNumber !== undefined && params.currentBlockNumber !== null && receiptBlockNumber !== undefined) {
-            if (params.currentBlockNumber < receiptBlockNumber) {
+        const validCurrentBlock =
+            Number.isSafeInteger(params.currentBlockNumber) &&
+            params.currentBlockNumber! >= 0;
+
+        const validReceiptBlock =
+            Number.isSafeInteger(receiptBlockNumber) &&
+            receiptBlockNumber! >= 0;
+
+        if (validCurrentBlock && validReceiptBlock) {
+            if (params.currentBlockNumber! < receiptBlockNumber!) {
                 reorgDetected = true;
                 reorgReason = `Reorg detected: current block ${params.currentBlockNumber} is behind receipt block ${receiptBlockNumber}`;
             }
-            confirmations = params.currentBlockNumber - receiptBlockNumber + 1;
-            isFinalized = confirmations >= requiredConfirmations && !reorgDetected;
+
+            confirmations = Math.max(
+                0,
+                params.currentBlockNumber! - receiptBlockNumber! + 1
+            );
+
+            isFinalized =
+                validRequiredConfirmations &&
+                confirmations >= requiredConfirmations &&
+                !reorgDetected;
         } else {
-            confirmations = 1;
-            isFinalized = true;
+            confirmations = undefined;
+            isFinalized = false;
         }
 
         evidences.push({
@@ -453,12 +470,12 @@ export function verifyDestinationSettlement(
                 res.settlementStatus === 'DESTINATION_SETTLED'
                     ? 'SETTLED'
                     : res.settlementStatus === 'STATUS_CONFLICT'
-                    ? 'CONFLICT'
-                    : res.settlementStatus === 'REORG_DETECTED'
-                    ? 'REORG_DETECTED'
-                    : res.settlementStatus === 'DESTINATION_FAILED'
-                    ? 'FAILED'
-                    : 'PENDING',
+                        ? 'CONFLICT'
+                        : res.settlementStatus === 'REORG_DETECTED'
+                            ? 'REORG_DETECTED'
+                            : res.settlementStatus === 'DESTINATION_FAILED'
+                                ? 'FAILED'
+                                : 'PENDING',
             reorgDetected: res.reorgDetected,
             conflictReason: res.conflictReason || res.revertReason
         });
@@ -683,9 +700,8 @@ export function verifyDestinationSettlement(
             evidences,
             deliveredToExpectedRecipient,
             tokenMatched,
-            conflictReason: `Provider reported filled with tx ${
-                params.destinationTxHash || providerFillTx
-            }, but on-chain receipt is pending or unconfirmed.`,
+            conflictReason: `Provider reported filled with tx ${params.destinationTxHash || providerFillTx
+                }, but on-chain receipt is pending or unconfirmed.`,
             timestamp: now
         });
     }
