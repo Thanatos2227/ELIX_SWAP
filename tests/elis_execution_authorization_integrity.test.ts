@@ -852,7 +852,92 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
 
         assert.notEqual(record.settlementState, 'SETTLED');
     });
+    await t.test('42b. Finality: Successful receipt without current block cannot finalize settlement', () => {
+        const monitor = new CompositeSettlementMonitoringEngine();
+        const intent = makeMonitoringIntent('intent-006');
+        monitor.registerIntent(intent);
 
+        const record = monitor.reconcileDestinationSettlement({
+            intentId: 'intent-006',
+            destinationTxHash: '0xmissing_current_block_tx',
+            receipt: {
+                status: 1,
+                blockNumber: 100,
+                logs: [
+                    {
+                        address: ARBITRUM_USDC,
+                        topics: [
+                            '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                            '0x000000000000000000000000' + SPOKE_POOL_POLYGON.slice(2),
+                            '0x000000000000000000000000' + USER_ADDR.slice(2)
+                        ],
+                        data: '0x0000000000000000000000000000000000000000000000000000000005f5e100'
+                    }
+                ]
+            },
+            requiredConfirmations: 12
+        });
+
+        assert.notEqual(record.finalityState, 'FINAL');
+        assert.notEqual(record.settlementState, 'SETTLED');
+    });
+    await t.test('42c. Finality: Successful receipt without receipt block number cannot finalize settlement', () => {
+        const monitor = new CompositeSettlementMonitoringEngine();
+        const intent = makeMonitoringIntent('intent-007');
+        monitor.registerIntent(intent);
+
+        const record = monitor.reconcileDestinationSettlement({
+            intentId: 'intent-007',
+            destinationTxHash: '0xmissing_receipt_block_tx',
+            receipt: {
+                status: 1,
+                // Deliberately omit blockNumber
+                logs: [
+                    {
+                        address: ARBITRUM_USDC,
+                        topics: [
+                            '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                            '0x000000000000000000000000' + SPOKE_POOL_POLYGON.slice(2),
+                            '0x000000000000000000000000' + USER_ADDR.slice(2)
+                        ],
+                        data: '0x0000000000000000000000000000000000000000000000000000000005f5e100'
+                    }
+                ]
+            },
+            currentBlockNumber: 200,
+            requiredConfirmations: 12
+        });
+
+        assert.notEqual(record.finalityState, 'FINAL');
+        assert.notEqual(record.settlementState, 'SETTLED');
+    });
+
+
+
+    await t.test('42d. Finality: Invalid confirmation thresholds cannot finalize settlement', () => {
+        const invalidThresholds = [0, -1, 1.5];
+
+        for (const threshold of invalidThresholds) {
+            const monitor = new CompositeSettlementMonitoringEngine();
+            const intent = makeMonitoringIntent(`intent-invalid-${threshold}`);
+            monitor.registerIntent(intent);
+
+            const record = monitor.reconcileDestinationSettlement({
+                intentId: `intent-invalid-${threshold}`,
+                destinationTxHash: `0xinvalid_threshold_${threshold}`,
+                receipt: {
+                    status: 1,
+                    blockNumber: 100,
+                    logs: []
+                },
+                currentBlockNumber: 200,
+                requiredConfirmations: threshold
+            });
+
+            assert.notEqual(record.finalityState, 'FINAL');
+            assert.notEqual(record.settlementState, 'SETTLED');
+        }
+    });
     // =========================================================================
     // IX. DATABASE & PERSISTENCE EVIDENCE INTEGRITY (43 - 45)
     // =========================================================================
