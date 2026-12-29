@@ -886,26 +886,24 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
         const intent = makeMonitoringIntent('intent-007');
         monitor.registerIntent(intent);
 
-        const malformedReceipt = {
-            status: 1,
-            // Deliberately omit blockNumber
-            logs: [
-                {
-                    address: ARBITRUM_USDC,
-                    topics: [
-                        '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
-                        '0x000000000000000000000000' + SPOKE_POOL_POLYGON.slice(2),
-                        '0x000000000000000000000000' + USER_ADDR.slice(2)
-                    ],
-                    data: '0x0000000000000000000000000000000000000000000000000000000005f5e100'
-                }
-            ]
-        } as unknown as NonNullable<Parameters<CompositeSettlementMonitoringEngine['reconcileDestinationSettlement']>[0]['receipt']>;
-
         const record = monitor.reconcileDestinationSettlement({
             intentId: 'intent-007',
             destinationTxHash: '0xmissing_receipt_block_tx',
-            receipt: malformedReceipt,
+            receipt: {
+                status: 1,
+                // Deliberately omit blockNumber
+                logs: [
+                    {
+                        address: ARBITRUM_USDC,
+                        topics: [
+                            '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
+                            '0x000000000000000000000000' + SPOKE_POOL_POLYGON.slice(2),
+                            '0x000000000000000000000000' + USER_ADDR.slice(2)
+                        ],
+                        data: '0x0000000000000000000000000000000000000000000000000000000005f5e100'
+                    }
+                ]
+            },
             currentBlockNumber: 200,
             requiredConfirmations: 12
         });
