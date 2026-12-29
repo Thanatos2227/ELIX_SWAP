@@ -141,6 +141,7 @@ test('ELIS — PHASE 1 TASK 24: GOLDEN PATH REGRESSION SUITE', async (t) => {
             providerFillTx: VALID_TX_1,
             preBridgeBalanceRaw: '0',
             currentBalanceRaw: '542968',
+            currentBlockNumber: 507526935,
             receipt: {
                 status: 1,
                 blockNumber: 507526931,

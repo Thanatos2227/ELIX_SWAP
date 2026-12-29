@@ -903,7 +903,9 @@ test('ELIS — END-TO-END EXECUTION AUTHORIZATION & PLAN INTEGRITY MASTER MATRIX
                         data: '0x0000000000000000000000000000000000000000000000000000000005f5e100'
                     }
                 ]
-            },
+            } as unknown as NonNullable<
+                Parameters<CompositeSettlementMonitoringEngine['reconcileDestinationSettlement']>[0]['receipt']
+            >,
             currentBlockNumber: 200,
             requiredConfirmations: 12
         });

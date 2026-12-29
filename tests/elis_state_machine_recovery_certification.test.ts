@@ -473,6 +473,7 @@ function createGoldenMockAdapter(onCall?: () => void) {
             status: 'filled'
         }),
         fetchDestinationReceipt: async () => ({ ...goldenDestinationReceipt, transactionHash: LIVE_ONCHAIN_GOLDEN_PATH_FIXTURE.destinationFillTxHash }),
+        fetchDestinationBlockNumber: async () => goldenDestinationReceipt.blockNumber + 5,
         getRecipientDestinationBalanceDelta: async () => '553195'
     };
 }
@@ -871,6 +872,7 @@ describe('Part 13 — State/Evidence Consistency & Contradiction Resolution', ()
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '990000',
             localCacheStatus: 'PENDING',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,
@@ -920,6 +922,7 @@ describe('Part 13 — State/Evidence Consistency & Contradiction Resolution', ()
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '990000',
             providerStatus: 'pending',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,
@@ -1254,6 +1257,7 @@ describe('Part 19 — Destination Evidence Hierarchy Invariants', () => {
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '990000',
             providerStatus: 'filled',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,
@@ -1280,6 +1284,7 @@ describe('Part 19 — Destination Evidence Hierarchy Invariants', () => {
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '990000',
             localCacheStatus: 'PENDING',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,
@@ -1317,6 +1322,7 @@ describe('Part 20 — Deterministic Final Settlement Certification', () => {
             expectedRecipient: TEST_USER,
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '990000',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,

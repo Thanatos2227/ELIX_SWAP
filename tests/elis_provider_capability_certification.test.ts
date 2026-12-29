@@ -441,6 +441,7 @@ describe('ELIS — Phase 1 Task 26: Cross-Chain Provider Capability Certificatio
                 expectedToken: MOCK_USDC_ARBITRUM.address,
                 expectedMinAmountRaw: '540000',
                 providerStatus: 'pending',
+                currentBlockNumber: 507526935,
                 receipt: {
                     status: 1,
                     blockNumber: 507526931,

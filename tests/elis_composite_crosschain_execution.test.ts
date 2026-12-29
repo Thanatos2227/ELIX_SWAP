@@ -2939,7 +2939,7 @@ test('Test 43 (Task 108): CrossChainTracker requires expectedToken, positive min
         expectedMinAmountRaw: '900000',
         preBridgeBalanceRaw: '1000000',
         currentBalanceRaw: '1950000',
-        provider: { getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
+        provider: { getBlockNumber: async () => 105, getTransactionReceipt: async () => ({ status: 1, blockNumber: 100, logs: [encodeLog(usdcArb.address, USER_ADDR, 950000n)] }) }
     });
     assert.equal(okRes.isVerified, true);
     assert.equal(okRes.txConfirmed, true);

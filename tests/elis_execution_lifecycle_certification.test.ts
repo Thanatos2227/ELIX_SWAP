@@ -637,6 +637,7 @@ describe('11. Authoritative 6-Tier Destination Verification', () => {
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '99000000',
             providerStatus: 'filled',
+            currentBlockNumber: 250000005,
             receipt: {
                 status: 1,
                 blockNumber: 250000000,
@@ -693,6 +694,7 @@ describe('12. Settlement Idempotency (1x, 2x, 5x, 10x, 100x)', () => {
             expectedToken: ARBITRUM_USDC.address,
             expectedMinAmountRaw: '99000000',
             providerStatus: 'filled',
+            currentBlockNumber: 12350,
             receipt: {
                 status: 1,
                 blockNumber: 12345,
@@ -761,6 +763,7 @@ describe('13. Crash Recovery Matrix', () => {
             fetchDestinationReceipt: async () => ({
                 status: 1,
                 transactionHash: '0xfill_mined',
+                blockNumber: 12345,
                 logs: [
                     {
                         address: ARBITRUM_USDC.address,
@@ -769,6 +772,7 @@ describe('13. Crash Recovery Matrix', () => {
                     }
                 ]
             }),
+            fetchDestinationBlockNumber: async () => 12346,
             getRecipientDestinationBalanceDelta: async () => '100000000'
         };
         await repo.createIntent({

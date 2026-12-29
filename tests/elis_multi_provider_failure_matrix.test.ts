@@ -418,6 +418,7 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
             expectedToken: ARBITRUM_USDC,
             expectedMinAmountRaw: '505151',
             providerStatus: 'pending',
+            currentBlockNumber: 440381620,
             receipt: {
                 status: 1,
                 blockNumber: 440381615,
@@ -631,7 +632,8 @@ test('ELIS — PHASE 1 TASK 25: MULTI-PROVIDER RELIABILITY & FAILOVER SUITE', as
                             data: destTransferLog.data
                         }
                     ]
-                })
+                }),
+                fetchDestinationBlockNumber: async () => 440381620
             };
             const coordinator = new GoldenPathCrashRecoveryCoordinator({ repository: repo, adapter });
             const res1 = await coordinator.executeOrResume('plan-golden-recovery', { recipientAddress: OPERATOR_WALLET });

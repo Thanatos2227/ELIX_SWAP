@@ -418,6 +418,7 @@ test('Test 15: Process restart during destination execution -> Recovery resumes 
     const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
     const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', USER_ADDR, 333000000000000000n]);
     const mockRpc = {
+        getBlockNumber: async () => 12350,
         getTransactionReceipt: async () => ({
             status: 1,
             blockNumber: 12345,

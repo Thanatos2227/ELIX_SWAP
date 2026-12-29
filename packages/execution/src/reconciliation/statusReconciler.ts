@@ -119,6 +119,7 @@ export class CrossChainStatusReconciler {
             }
         }
         const destTxHash = providerStatus?.destinationTxHash || order.destinationTxHash;
+        let destCurrentBlockNumber: number | undefined = undefined;
         if (destTxHash && /^0x[0-9a-fA-F]{64}$/.test(destTxHash)) {
             try {
                 const destChain = defaultChainRegistry.getChain(order.destinationChainId);
@@ -127,6 +128,18 @@ export class CrossChainStatusReconciler {
                     if (receipt) {
                         const isMinedSuccess = receipt.status === 1 || receipt.status === '0x1';
                         const isMinedReverted = receipt.status === 0 || receipt.status === '0x0';
+                        if (isMinedSuccess && typeof (this.rpcClient as any)?.getBlockNumber === 'function') {
+                            try {
+                                const bn = await (this.rpcClient as any).getBlockNumber(destChain.id);
+                                const parsedBn = typeof bn === 'number' ? bn : (typeof bn === 'string' && bn.trim() !== '' ? Number(bn) : NaN);
+                                if (Number.isSafeInteger(parsedBn) && parsedBn >= 0) {
+                                    destCurrentBlockNumber = parsedBn;
+                                }
+                            }
+                            catch {
+                                destCurrentBlockNumber = undefined;
+                            }
+                        }
                         const blockNumber = typeof receipt.blockNumber === 'string'
                             ? (receipt.blockNumber.startsWith('0x') ? parseInt(receipt.blockNumber, 16) : Number(receipt.blockNumber))
                             : Number(receipt.blockNumber);
@@ -194,6 +207,7 @@ export class CrossChainStatusReconciler {
                 expectedToken,
                 expectedMinAmountRaw: expectedMinRaw,
                 receipt: receiptEvidence.data,
+                currentBlockNumber: destCurrentBlockNumber,
                 intentId: settlementId
             });
             if (destVerification.settlementStatus === 'STATUS_CONFLICT' || destVerification.settlementStatus === 'REORG_DETECTED') {
@@ -450,6 +464,19 @@ export class CrossChainStatusReconciler {
                                     timestamp: Date.now()
                                 };
                             }
+                            let destCurrentBlockNumber: number | undefined = undefined;
+                            if (typeof (this.rpcClient as any)?.getBlockNumber === 'function') {
+                                try {
+                                    const bn = await (this.rpcClient as any).getBlockNumber(destChain.id);
+                                    const parsedBn = typeof bn === 'number' ? bn : (typeof bn === 'string' && bn.trim() !== '' ? Number(bn) : NaN);
+                                    if (Number.isSafeInteger(parsedBn) && parsedBn >= 0) {
+                                        destCurrentBlockNumber = parsedBn;
+                                    }
+                                }
+                                catch {
+                                    destCurrentBlockNumber = undefined;
+                                }
+                            }
                             const destVerification = verifyDestinationSettlement({
                                 destinationChainId: intent.destinationChainId,
                                 destinationTxHash: intent.destinationTxHash,
@@ -457,6 +484,7 @@ export class CrossChainStatusReconciler {
                                 expectedToken,
                                 expectedMinAmountRaw: expectedMinRaw,
                                 receipt,
+                                currentBlockNumber: destCurrentBlockNumber,
                                 intentId
                             });
                             if (destVerification.settlementStatus === 'STATUS_CONFLICT' || destVerification.settlementStatus === 'REORG_DETECTED') {

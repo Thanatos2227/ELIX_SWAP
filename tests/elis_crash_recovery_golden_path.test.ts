@@ -236,7 +236,8 @@ function createMockAdapter(counts: {
                     }
                 ]
             };
-        }
+        },
+        fetchDestinationBlockNumber: async () => 440381620
     };
 }
 function seedGoldenIntent(repo: SQLiteCrossChainStateRepository, plan: ExecutionPlan, nonce: string): Promise<void> {
@@ -755,7 +756,8 @@ test('ELIS — PHASE 1 TASK 24: CRASH RECOVERY & SETTLEMENT IDEMPOTENCY SUITE', 
                         blockNumber: 440381616,
                         gasUsed: 91000n,
                         logs: [{ address: ARBITRUM_USDC, topics: dstLog.topics, data: dstLog.data }]
-                    })
+                    }),
+                    fetchDestinationBlockNumber: async () => 440381620
                 }
             });
 

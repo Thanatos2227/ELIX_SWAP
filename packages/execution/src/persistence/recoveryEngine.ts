@@ -417,6 +417,7 @@ export class CrossChainRecoveryEngine {
                             const destRpc = this.getRpcRunner(intent.destinationChainId);
                             const destTxState = await this.queryTransactionStatus(providerStatus.destinationTxHash, destRpc, intent.destinationChainId);
                             if (destTxState.status === 'CONFIRMED' && destTxState.receipt) {
+                                const currentBlockNumber = await this.queryCurrentBlockNumber(destRpc, intent.destinationChainId);
                                 const destVerification = verifyDestinationSettlement({
                                     destinationChainId: intent.destinationChainId,
                                     destinationTxHash: providerStatus.destinationTxHash,
@@ -424,6 +425,7 @@ export class CrossChainRecoveryEngine {
                                     expectedToken: intent.destinationTokenAddress,
                                     expectedMinAmountRaw: intent.minAmountOutRaw || '0',
                                     receipt: destTxState.receipt,
+                                    currentBlockNumber,
                                     intentId
                                 });
                                 if (destVerification.settlementStatus === 'DESTINATION_SETTLED' &&
@@ -495,6 +497,7 @@ export class CrossChainRecoveryEngine {
                 const destRpc = this.getRpcRunner(intent.destinationChainId);
                 const destTxState = await this.queryTransactionStatus(intent.destinationTxHash, destRpc, intent.destinationChainId);
                 if (destTxState.status === 'CONFIRMED' && destTxState.receipt) {
+                    const currentBlockNumber = await this.queryCurrentBlockNumber(destRpc, intent.destinationChainId);
                     const destVerification = verifyDestinationSettlement({
                         destinationChainId: intent.destinationChainId,
                         destinationTxHash: intent.destinationTxHash,
@@ -502,6 +505,7 @@ export class CrossChainRecoveryEngine {
                         expectedToken: intent.destinationTokenAddress,
                         expectedMinAmountRaw: intent.minAmountOutRaw || '0',
                         receipt: destTxState.receipt,
+                        currentBlockNumber,
                         intentId
                     });
                     if (destVerification.settlementStatus === 'DESTINATION_SETTLED' &&
@@ -692,5 +696,61 @@ export class CrossChainRecoveryEngine {
             }
         }
         return { status: 'UNKNOWN' };
+    }
+    private async queryCurrentBlockNumber(rpcRunner?: any, chainId?: string): Promise<number | undefined> {
+        if (typeof rpcRunner === 'object' && rpcRunner !== null) {
+            if (typeof rpcRunner.getBlockNumber === 'function') {
+                try {
+                    const bn = await rpcRunner.getBlockNumber();
+                    const parsed = typeof bn === 'number' ? bn : (typeof bn === 'string' && bn.trim() !== '' ? Number(bn) : NaN);
+                    if (Number.isSafeInteger(parsed) && parsed >= 0) {
+                        return parsed;
+                    }
+                }
+                catch {
+                    return undefined;
+                }
+            }
+            return undefined;
+        }
+        if (typeof rpcRunner === 'string') {
+            try {
+                const res = await fetch(rpcRunner, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        jsonrpc: '2.0',
+                        id: 1,
+                        method: 'eth_blockNumber',
+                        params: []
+                    }),
+                    signal: AbortSignal.timeout(3000)
+                });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (typeof json.result === 'string') {
+                        const parsed = parseInt(json.result, 16);
+                        if (Number.isSafeInteger(parsed) && parsed >= 0) {
+                            return parsed;
+                        }
+                    }
+                }
+            }
+            catch {
+                return undefined;
+            }
+        }
+        if (chainId && typeof (this.rpcClient as any)?.getBlockNumber === 'function') {
+            try {
+                const bn = await this.rpcClient.getBlockNumber(chainId);
+                if (typeof bn === 'number' && Number.isSafeInteger(bn) && bn >= 0) {
+                    return bn;
+                }
+            }
+            catch {
+                return undefined;
+            }
+        }
+        return undefined;
     }
 }

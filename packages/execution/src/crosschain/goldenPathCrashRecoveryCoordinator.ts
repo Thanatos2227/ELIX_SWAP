@@ -70,6 +70,7 @@ export interface GoldenPathAdapter {
         status: string;
     }>;
     fetchDestinationReceipt?: (fillTxHash: string) => Promise<any>;
+    fetchDestinationBlockNumber?: () => Promise<number>;
     getRecipientDestinationBalanceDelta?: () => Promise<string>;
 }
 export interface GoldenPathCoordinatorOptions {
@@ -90,6 +91,7 @@ export class GoldenPathCrashRecoveryCoordinator {
     public async executeOrResume(planId: string, options?: {
         stopAfterPhase?: GoldenPathPhase;
         recipientAddress?: string;
+        currentBlockNumber?: number;
     }): Promise<GoldenPathExecutionResult> {
         const startTime = Date.now();
         const actionsPerformed = {
@@ -715,6 +717,19 @@ export class GoldenPathCrashRecoveryCoordinator {
                 refreshedBridgeQuote?.minOutputRaw ||
                 plan.minimumAmountOutRaw ||
                 '0';
+            let currentBlockNumber: number | undefined = options?.currentBlockNumber;
+            if (currentBlockNumber === undefined && typeof this.adapter.fetchDestinationBlockNumber === 'function') {
+                try {
+                    const bn: unknown = await this.adapter.fetchDestinationBlockNumber();
+                    const parsed = typeof bn === 'number' ? bn : (typeof bn === 'string' && bn.trim() !== '' ? Number(bn) : NaN);
+                    if (Number.isSafeInteger(parsed) && parsed >= 0) {
+                        currentBlockNumber = parsed;
+                    }
+                }
+                catch {
+                    currentBlockNumber = undefined;
+                }
+            }
             const destVerification = verifyDestinationSettlement({
                 destinationChainId: plan.destinationChainId,
                 destinationTxHash: fillTxHash,
@@ -722,6 +737,7 @@ export class GoldenPathCrashRecoveryCoordinator {
                 expectedToken: plan.tokenOut?.address || existingIntent?.destinationTokenAddress || '',
                 expectedMinAmountRaw: expectedBridgeMinOut,
                 receipt: destReceipt,
+                currentBlockNumber,
                 planId
             });
 

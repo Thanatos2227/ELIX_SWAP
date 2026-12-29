@@ -101,6 +101,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -204,6 +205,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     to: ARB_SPOKE_POOL,
                     chainId: ARB_CHAIN_ID
                 },
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -219,6 +221,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -255,6 +258,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     to: ARB_SPOKE_POOL,
                     chainId: 'arbitrum'
                 },
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -317,6 +321,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: '0x1',
                     blockNumber: 1000,
@@ -359,6 +364,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -457,6 +463,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -475,6 +482,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -508,6 +516,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -531,6 +540,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedMinAmountRaw: MIN_AMOUNT,
                 preBridgeBalanceRaw: 10000000n,
                 currentBalanceRaw: 110000000n,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -571,6 +581,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
                 currentBalanceRaw: EXPECTED_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -587,6 +598,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedMinAmountRaw: '99500000',
                 preBridgeBalanceRaw: '10000000',
                 currentBalanceRaw: '110000000',
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -605,6 +617,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedMinAmountRaw: MIN_AMOUNT,
                 providerStatus: 'filled',
                 providerFillTx: CANONICAL_TX_HASH,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -654,6 +667,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
                 providerStatus: 'FILLED',
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -731,6 +745,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
                 localCacheStatus: 'FAILED',
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -974,6 +989,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
             expectedRecipient: USER_WALLET,
             expectedToken: ARB_USDC,
             expectedMinAmountRaw: MIN_AMOUNT,
+            currentBlockNumber: 1005,
             receipt: {
                 status: 1,
                 blockNumber: 1000,
@@ -1085,6 +1101,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
         it('13.1 Quorum consensus: Provider A (Success) + Provider B (Success) -> Confirmed', async () => {
             const tracker = new CrossChainTracker();
             const mockProvider = {
+                getBlockNumber: async () => 1005,
                 getTransactionReceipt: async () => ({
                     status: 1,
                     blockNumber: 1000,
@@ -1163,6 +1180,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC.toUpperCase(),
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1224,6 +1242,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1238,6 +1257,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1252,6 +1272,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1295,6 +1316,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: HUGE_AMOUNT - 1000n,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1314,6 +1336,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedMinAmountRaw: MIN_AMOUNT,
                 providerStatus: 'filled',
                 providerFillTx: CANONICAL_TX_HASH,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1333,6 +1356,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedToken: BASE_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
                 providerStatus: 'filled',
+                currentBlockNumber: 2005,
                 receipt: {
                     status: 1,
                     blockNumber: 2000,
@@ -1352,6 +1376,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: compositeMinOutput,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1369,6 +1394,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: compositeMinOutput,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1504,6 +1530,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     to: ARB_SPOKE_POOL,
                     chainId: ARB_CHAIN_ID
                 },
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1530,6 +1557,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     expectedRecipient: USER_WALLET,
                     expectedToken: ARB_USDC,
                     expectedMinAmountRaw: MIN_AMOUNT,
+                    currentBlockNumber: blockNumber + 5,
                     receipt: {
                         status,
                         blockNumber,
@@ -1566,6 +1594,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     expectedRecipient: USER_WALLET,
                     expectedToken: ARB_USDC,
                     expectedMinAmountRaw: MIN_AMOUNT,
+                    currentBlockNumber: 1005,
                     receipt: {
                         status: 1,
                         blockNumber: 1000,
@@ -1641,6 +1670,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     providerStatus,
                     preBridgeBalanceRaw: hasBalanceDelta ? 0n : undefined,
                     currentBalanceRaw: hasBalanceDelta ? EXPECTED_AMOUNT : undefined,
+                    currentBlockNumber: hasReceipt ? 1005 : undefined,
                     receipt: hasReceipt ? {
                         status: receiptStatus,
                         blockNumber: 1000,
@@ -1678,6 +1708,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1777,6 +1808,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1870,6 +1902,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedMinAmountRaw: MIN_AMOUNT,
                 preBridgeBalanceRaw: 10_000_000n,
                 currentBalanceRaw: 10_000_000n + EXPECTED_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1912,6 +1945,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 securityRating: 'A+'
             };
             const rpcClient: any = {
+                getBlockNumber: async () => 1005,
                 getTransactionReceipt: async () => ({
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -2132,6 +2166,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: MIN_AMOUNT,
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -2177,6 +2212,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 securityRating: 'A+'
             };
             const destRpc = {
+                getBlockNumber: async () => 1005,
                 getTransactionReceipt: async () => ({
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -2328,6 +2364,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                 logs: [makeTransferLog(ARB_USDC, RELAYER_WALLET, USER_WALLET, EXPECTED_AMOUNT)]
             };
             const rpcClient: any = {
+                getBlockNumber: async () => 1005,
                 getTransactionReceipt: async (_chainId: string, txHash: string) =>
                     txHash === CANONICAL_TX_HASH ? destReceipt : { status: 1, transactionHash: SOURCE_TX_HASH, blockNumber: 900, logs: [] }
             };
@@ -2380,7 +2417,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
                     repository: repo,
                     aggregator,
                     rpcClient,
-                    rpcProviders: { polygon: { getTransactionReceipt: async () => ({ status: 1 }) }, arbitrum: { getTransactionReceipt: async () => destReceipt } }
+                    rpcProviders: { polygon: { getTransactionReceipt: async () => ({ status: 1 }) }, arbitrum: { getBlockNumber: async () => 1005, getTransactionReceipt: async () => destReceipt } }
                 });
 
                 // 1. Failure during updateIntent after recordSettlement + updateProviderOrder -> SQLite ROLLBACK restores ALL tables
@@ -3855,6 +3892,7 @@ describe('ELIS — PHASE 1 TASK 34: CROSS-CHAIN SETTLEMENT FINALITY & EVIDENCE C
             amountInRaw: EXPECTED_AMOUNT.toString()
         },
         plan: makeStage17Plan(),
+        currentBlockNumber: 1005,
         destReceipt: {
             status: 1,
             transactionHash: txHash,

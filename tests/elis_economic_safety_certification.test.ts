@@ -592,6 +592,7 @@ describe('ELIS — PHASE 1 TASK 33: ECONOMIC SAFETY, SLIPPAGE & VALUE-PROTECTION
                 expectedRecipient: destRecipient,
                 expectedToken: destToken,
                 expectedMinAmountRaw: '990000000',
+                currentBlockNumber: 19000005,
                 receipt: {
                     status: 1,
                     blockNumber: 19000000,
@@ -619,6 +620,7 @@ describe('ELIS — PHASE 1 TASK 33: ECONOMIC SAFETY, SLIPPAGE & VALUE-PROTECTION
                 expectedRecipient: destRecipient,
                 expectedToken: destToken,
                 expectedMinAmountRaw: '990000000',
+                currentBlockNumber: 19000005,
                 receipt: {
                     status: 1,
                     blockNumber: 19000000,

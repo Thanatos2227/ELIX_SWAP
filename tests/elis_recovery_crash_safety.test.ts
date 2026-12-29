@@ -253,6 +253,7 @@ test('Test 4: Provider reports destination filled -> restart -> verify settlemen
     const destIface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
     const destLog = destIface.encodeEventLog(destIface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', '0x8ba1f109551bD432803012645Ac136ddd64DBA72', 999500000n]);
     const mockDestRpc = {
+        getBlockNumber: async () => 12350,
         getTransactionReceipt: async () => ({
             status: 1,
             blockNumber: 12345,
@@ -714,6 +715,7 @@ test('Test 12: Application restart during BRIDGE_IN_FLIGHT -> resumes tracking u
     const destIface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
     const destLog = destIface.encodeEventLog(destIface.getEvent('Transfer')!, ['0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5', '0x8ba1f109551bD432803012645Ac136ddd64DBA72', 999500000n]);
     const mockDestRpc = {
+        getBlockNumber: async () => 12350,
         getTransactionReceipt: async () => ({
             status: 1,
             blockNumber: 12347,

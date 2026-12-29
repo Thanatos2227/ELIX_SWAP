@@ -635,6 +635,8 @@ export class CrossChainTracker {
         bridgeProvider?: string | null;
         transaction?: any;
         provider?: any;
+        currentBlockNumber?: number;
+        requiredConfirmations?: number;
     }): Promise<{
         isVerified: boolean;
         txConfirmed?: boolean;
@@ -695,6 +697,34 @@ export class CrossChainTracker {
                         reason: 'Destination transaction confirmed on-chain, but missing required expectedToken or positive expectedMinAmountRaw for token settlement verification.'
                     };
                 }
+                let resolvedCurrentBlockNumber = params.currentBlockNumber;
+                if (resolvedCurrentBlockNumber === undefined) {
+                    if (params.provider) {
+                        if (typeof params.provider.getBlockNumber === 'function') {
+                            try {
+                                const bn = await params.provider.getBlockNumber();
+                                const parsedBn = typeof bn === 'number' ? bn : (typeof bn === 'string' && bn.trim() !== '' ? Number(bn) : NaN);
+                                if (Number.isSafeInteger(parsedBn) && parsedBn >= 0) {
+                                    resolvedCurrentBlockNumber = parsedBn;
+                                }
+                            }
+                            catch {
+                                resolvedCurrentBlockNumber = undefined;
+                            }
+                        }
+                    }
+                    else {
+                        try {
+                            const bn = await defaultMultiProviderRpcClient.getBlockNumber(destChain.id);
+                            if (typeof bn === 'number' && Number.isSafeInteger(bn) && bn >= 0) {
+                                resolvedCurrentBlockNumber = bn;
+                            }
+                        }
+                        catch {
+                            resolvedCurrentBlockNumber = undefined;
+                        }
+                    }
+                }
                 const authResult = verifyAuthDestinationSettlement({
                     destinationChainId: params.destinationChainId,
                     destinationTxHash: params.destinationTxHash,
@@ -708,7 +738,9 @@ export class CrossChainTracker {
                     providerFillTx: params.providerFillTx,
                     bridgeProvider: params.bridgeProvider,
                     transaction: params.transaction,
-                    receipt
+                    receipt,
+                    currentBlockNumber: resolvedCurrentBlockNumber,
+                    requiredConfirmations: params.requiredConfirmations
                 });
                 if (authResult.settlementStatus === 'DESTINATION_SETTLED' &&
                     authResult.deliveredToExpectedRecipient &&

@@ -371,6 +371,7 @@ test('Test 10: Crash Safety & Process Restart Reconciliation on Testnet State', 
         const erc20Iface = new Interface(['event Transfer(address indexed from, address indexed to, uint256 value)']);
         const destTransferLog = erc20Iface.encodeEventLog(erc20Iface.getEvent('Transfer')!, ['0x3000000000000000000000000000000000000003', USER_TESTNET_ADDR, 912161n]);
         const mockRpc = {
+            getBlockNumber: async () => 310446105,
             getTransactionReceipt: async () => ({
                 status: 1,
                 blockNumber: 310446100,

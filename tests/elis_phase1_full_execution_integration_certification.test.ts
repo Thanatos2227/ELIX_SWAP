@@ -136,6 +136,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -244,6 +245,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                         estimatedGas: 250000
                     }
                 },
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -319,6 +321,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -805,6 +808,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     expectedOutputRaw: '100000000',
                     minOutputRaw: '99700000'
                 },
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1257,6 +1261,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1282,6 +1287,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1578,6 +1584,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: '99500000',
                 localCacheStatus: 'FAILED',
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1609,6 +1616,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: '99500000',
                 providerStatus: 'pending',
+                currentBlockNumber: 1005,
                 receipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1671,6 +1679,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1735,6 +1744,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan: ethBasePlan,
+                currentBlockNumber: 505,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1760,6 +1770,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -1783,6 +1794,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -1871,6 +1883,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     expectedOutputRaw: '100050000',
                     minOutputRaw: '99700000'
                 },
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -2045,6 +2058,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '1000000000000000000'
                 },
                 plan: sameChainPlan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -2095,6 +2109,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan: sameChainPlan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -2390,6 +2405,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -2813,6 +2829,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 expectedRecipient: USER_WALLET,
                 expectedToken: ARB_USDC,
                 expectedMinAmountRaw: '99500000',
+                currentBlockNumber: 1005,
                 receipt
             });
             const elapsed = performance.now() - start;
@@ -2835,6 +2852,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -2889,6 +2907,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                 plan,
                 providerStatus: 'FILLED',
                 providerFillTx: CANONICAL_TX_HASH,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     blockNumber: 1000,
@@ -2961,6 +2980,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     },
                     plan,
                     destReceipt: tc.destReceipt,
+                    currentBlockNumber: 1005,
                     providerFillTx: tc.providerFillTx,
                     providerStatus: tc.providerStatus
                 });
@@ -3157,6 +3177,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,
@@ -3189,6 +3210,7 @@ describe('ELIS — PHASE 1 TASK 35: FULL EXECUTION INTEGRATION & PRODUCTION READ
                     amountInRaw: '100000000'
                 },
                 plan,
+                currentBlockNumber: 1005,
                 destReceipt: {
                     status: 1,
                     transactionHash: CANONICAL_TX_HASH,

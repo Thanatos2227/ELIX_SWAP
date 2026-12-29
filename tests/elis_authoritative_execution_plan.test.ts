@@ -1070,6 +1070,7 @@ describe('ELIS — Phase 0 / Task 2: Authoritative ExecutionPlan Integration Tes
             expectedToken: usdcEth.address,
             expectedMinAmountRaw: '2487500000',
             provider: {
+                getBlockNumber: async () => 55560,
                 getTransactionReceipt: async (h: string) => ({
                     status: 1,
                     hash: h,

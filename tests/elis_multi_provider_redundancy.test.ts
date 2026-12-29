@@ -404,6 +404,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             blockNumber: 123456,
             logs: [{ address: arbUsdc, topics: transferLog.topics, data: transferLog.data }]
         });
+        client.getBlockNumber = async () => 123460;
         const reconciler = new CrossChainStatusReconciler({
             repository: repo,
             rpcClient: client
@@ -447,6 +448,7 @@ test('ELIS — PHASE 0 / TASK 5: MULTI-PROVIDER REDUNDANCY & LIVE STATUS RECONCI
             blockNumber: 100,
             logs: [{ address: arbUsdc, topics: transferLog.topics, data: transferLog.data }]
         });
+        client.getBlockNumber = async () => 105;
         const reconciler = new CrossChainStatusReconciler({ repository: repo, rpcClient: client });
         const mockQuote = {
             sourceChainId: 'ethereum',
